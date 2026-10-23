@@ -1,6 +1,6 @@
 import type { PartDescriptor } from './contracts.ts';
 
-/** Assembly-local ID mapping. Zero always means noninteractive, never a selected part. */
+/** Assembly-local byte IDs: 1–255 for interactive parts, zero for noninteractive parts. */
 export class PartRegistry<K extends string> {
   #keyToId = new Map<K, number>();
   #idToKey: (K | null)[] = [null];
@@ -20,17 +20,15 @@ export class PartRegistry<K extends string> {
       }
 
       const id = part.interactive ? this.#idToKey.length : 0;
+      if (id > 255) {
+        throw new Error('An assembly supports at most 255 interactive parts.');
+      }
 
       this.#keyToId.set(part.key, id);
       if (part.interactive) {
         this.#idToKey.push(part.key);
       }
     }
-  }
-
-  /** Максимальный назначенный ID (для выбора типа буфера) */
-  get maxInteractiveId(): number {
-    return this.#idToKey.length - 1;
   }
 
   /** Returns zero for an absent, noninteractive, or cleared part. */

@@ -2,7 +2,13 @@ import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
-import { BufferAttribute, BufferGeometry, Raycaster, Vector3 } from 'three/webgpu';
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Raycaster,
+  UnsignedByteType,
+  Vector3,
+} from 'three/webgpu';
 import { AssemblyLoader, SPZGeometrySource } from '../src/viewer/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
 import type { AssemblyManifest } from '../src/viewer/contracts.ts';
@@ -182,6 +188,112 @@ test('invalid manifests fail before any network request', async () => {
     /URL/,
   );
   assert.equal(loads, 0);
+});
+
+test('255 interactive parts retain byte IDs with additional noninteractive parts', async (t) => {
+  const compiled = await new AssemblyLoader({ load: async () => geometry(0) }).load(
+    {
+      parts: [
+        { key: 'front-occluder', url: 'front.spz', interactive: false },
+        ...Array.from({ length: 255 }, (_, index) => ({
+          key: `part-${index + 1}`,
+          url: `part-${index + 1}.spz`,
+          interactive: true,
+        })),
+        { key: 'rear-occluder', url: 'rear.spz', interactive: false },
+      ],
+      rootTransform: manifest.rootTransform,
+    },
+    new AbortController().signal,
+  );
+  t.after(() => compiled.dispose());
+  const ids = compiled.mergedGeometry.getAttribute('partId').array;
+  assert.ok(ids instanceof Uint8Array);
+  assert.equal(compiled.partIdLookup.type, UnsignedByteType);
+  assert.equal(ids[0], 0);
+  assert.equal(ids[255], 255);
+  assert.equal(ids[256], 0);
+  assert.equal(compiled.parts.numericIdFor('part-255'), 255);
+  assert.equal(compiled.partKeyAt(255), 'part-255');
+  assert.equal(compiled.partKeyAt(256), null);
+});
+
+test('the 256th interactive part is rejected before any network request', async () => {
+  let loads = 0;
+  const loader = new AssemblyLoader({
+    async load() {
+      loads++;
+      return geometry(0);
+    },
+  });
+  await assert.rejects(
+    loader.load(
+      {
+        parts: [
+          { key: 'first', url: 'first.spz', interactive: true },
+          ...Array.from({ length: 255 }, (_, index) => ({
+            key: `part-${index + 2}`,
+            url: `part-${index + 2}.spz`,
+            interactive: true,
+          })),
+        ],
+        rootTransform: manifest.rootTransform,
+      },
+      new AbortController().signal,
+    ),
+    /at most 255 interactive parts/,
+  );
+  assert.equal(loads, 0);
+});
+
+test('caller cancellation reaches all parts with the original reason', async () => {
+  const controller = new AbortController();
+  const signals: AbortSignal[] = [];
+  const loader = new AssemblyLoader({
+    load(_url, signal) {
+      signals.push(signal);
+      return new Promise<BufferGeometry>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  const reason = new Error('assembly cancelled');
+  const rejected = assert.rejects(
+    loader.load(manifest, controller.signal),
+    (error) => error === reason,
+  );
+  controller.abort(reason);
+  await rejected;
+  assert.equal(signals.length, manifest.parts.length);
+  for (const signal of signals) {
+    assert.equal(signal, signals[0]);
+    assert.equal(signal.aborted, true);
+    assert.equal(signal.reason, reason);
+  }
+});
+
+test('a failed part cancels its siblings without aborting the caller', async () => {
+  const controller = new AbortController();
+  const signals: AbortSignal[] = [];
+  const failure = new Error('broken SPZ');
+  const loader = new AssemblyLoader({
+    load(url, signal) {
+      signals.push(signal);
+      if (url === 'case.spz') {
+        return Promise.reject(failure);
+      }
+      return new Promise<BufferGeometry>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  await assert.rejects(loader.load(manifest, controller.signal), (error) => error === failure);
+  assert.equal(controller.signal.aborted, false);
+  assert.equal(signals.length, manifest.parts.length);
+  for (const signal of signals) {
+    assert.equal(signal, signals[0]);
+    assert.equal(signal.aborted, true);
+  }
 });
 
 test('part names and interactivity belong to the manifest, including an interactive body', async () => {

@@ -61,18 +61,14 @@ export class AssemblyLoader {
     const registry = new PartRegistry(parts);
     const transform = validateTransform(rootTransform);
 
-    // Link external signal with internal for immediate Fast-Fail siblings
+    // All parts share cancellation from the caller or a failed sibling.
     const internalController = new AbortController();
-    const abortHandler = () => internalController.abort();
-    signal.addEventListener('abort', abortHandler, { once: true });
+    const effectiveSignal = AbortSignal.any([signal, internalController.signal]);
 
     const allocatedGeometries = new Set<BufferGeometry>();
 
     try {
       const loadPart = async (key: K, url: string): Promise<BufferGeometry> => {
-        // Abort signal: either from outside, or from sibling
-        const effectiveSignal = AbortSignal.any([signal, internalController.signal]);
-
         const geometry = await this.#source.load(url, effectiveSignal);
 
         // Race: while the promise was resolving, the pipeline could have failed in the sibling branch
@@ -88,11 +84,8 @@ export class AssemblyLoader {
           throw new Error(`Empty or invalid SPZ part: ${key}`);
         }
 
-        // Choose the appropriate array type based on the maximum interactive ID
-        const PartIdArrayType = registry.maxInteractiveId > 255 ? Uint16Array : Uint8Array;
-
         const numericId = registry.numericIdFor(key);
-        const partIds = new PartIdArrayType(posAttr.count).fill(numericId);
+        const partIds = new Uint8Array(posAttr.count).fill(numericId);
         geometry.setAttribute('partId', new BufferAttribute(partIds, 1));
 
         return geometry;
@@ -117,7 +110,6 @@ export class AssemblyLoader {
       internalController.abort();
       throw error;
     } finally {
-      signal.removeEventListener('abort', abortHandler);
       // Clean up intermediate BufferGeometry, they are merged or failed
       for (const geom of allocatedGeometries) {
         geom.dispose();
