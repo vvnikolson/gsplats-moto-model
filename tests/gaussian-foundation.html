@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:," />
+    <title>Gaussian foundation checks</title>
+  </head>
+  <body>
+    <h1>Gaussian foundation checks</h1>
+    <p>
+      Checks all 256 byte IDs, native sorting of two visible splats, and vertex-node ownership. This
+      does not implement an MRT source-index bridge or an outline.
+    </p>
+    <pre id="result">Running WebGPU checks…</pre>
+    <script type="module">
+      import { runGaussianFoundationChecks } from './gaussian-foundation.mjs';
+
+      const output = document.getElementById('result');
+      try {
+        const result = await runGaussianFoundationChecks();
+        output.textContent = JSON.stringify(result, null, 2);
+        output.dataset.status = 'passed';
+      } catch (error) {
+        output.textContent = String(error?.stack ?? error);
+        output.dataset.status = 'failed';
+        console.error(error);
+      }
+    </script>
+  </body>
+</html>

@@ -36,6 +36,11 @@ export class PartRegistry<K extends string> {
     return key === null ? 0 : (this.#keyToId.get(key) ?? 0);
   }
 
+  /** Iterates keys and byte IDs in manifest order without exposing the mutable map. */
+  [Symbol.iterator](): MapIterator<[K, number]> {
+    return this.#keyToId.entries();
+  }
+
   /** Resolves only interactive IDs; zero and unknown IDs yield null. */
   keyForId(id: number): K | null {
     return this.#idToKey[id] ?? null;

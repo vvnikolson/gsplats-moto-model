@@ -56,6 +56,10 @@ export class CameraRig {
 
   /** Fits the narrower view cone and starts a new navigation lifetime atomically. */
   fitToSphere(sphere: Sphere): void {
+    if (this.#navigation === 'disposed') {
+      return;
+    }
+
     const controls = this.#controls;
     // disconnect() removes DOM input only. Hide reset/update events until the pose is final.
     this.#unobserveControls();

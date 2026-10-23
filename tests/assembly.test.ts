@@ -5,12 +5,19 @@ import { gzipSync } from 'node:zlib';
 import {
   BufferAttribute,
   BufferGeometry,
+  DataTexture,
   Raycaster,
+  RedFormat,
+  Sphere,
+  Texture,
   UnsignedByteType,
   Vector3,
 } from 'three/webgpu';
 import { AssemblyLoader, SPZGeometrySource } from '../src/viewer/AssemblyLoader.ts';
+import { compileSplatAssembly } from '../src/viewer/CompiledSplatAssembly.ts';
+import { PartRegistry } from '../src/viewer/PartRegistry.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { SplatPickIndex } from '../src/viewer/SplatPickIndex.ts';
 import type { AssemblyManifest } from '../src/viewer/contracts.ts';
 
 const manifest: AssemblyManifest<MotoPartKey> = {
@@ -22,16 +29,17 @@ const manifest: AssemblyManifest<MotoPartKey> = {
   rootTransform: { rotation: [0, 0, 0] },
 };
 
-function geometry(x: number, z = 0): BufferGeometry {
+function geometry(x: number, z = 0, count = 1): BufferGeometry {
+  const repeat = (values: number[]) => Array.from({ length: count }, () => values).flat();
   const value = new BufferGeometry();
-  value.setAttribute('position', new BufferAttribute(new Float32Array([x, 0, z]), 3));
+  value.setAttribute('position', new BufferAttribute(new Float32Array(repeat([x, 0, z])), 3));
   value.setAttribute(
     'covariance',
-    new BufferAttribute(new Float32Array([0.01, 0, 0, 0.01, 0, 0.01]), 6),
+    new BufferAttribute(new Float32Array(repeat([0.01, 0, 0, 0.01, 0, 0.01])), 6),
   );
   value.setAttribute(
     'color',
-    new BufferAttribute(new Uint8ClampedArray([128, 128, 128, 255]), 4, true),
+    new BufferAttribute(new Uint8ClampedArray(repeat([128, 128, 128, 255])), 4, true),
   );
   return value;
 }
@@ -62,7 +70,9 @@ test('merge order preserves source IDs despite reversed download completion', as
     [...compiled.mergedGeometry.getAttribute('position').array],
     [0, 0, 0, 1, 0, 0, 2, 0, 0],
   );
-  assert.deepEqual([...compiled.mergedGeometry.getAttribute('partId').array], [0, 1, 2]);
+  assert.equal(compiled.mergedGeometry.hasAttribute('partId'), false);
+  assert.ok(inputs.every((input) => !input.hasAttribute('partId')));
+  assert.deepEqual([...compiled.partIdLookup.image.data], [0, 1, 2, 0]);
   assert.deepEqual(
     [compiled.partKeyAt(0), compiled.partKeyAt(1), compiled.partKeyAt(2)],
     [null, 'case', 'exhaust_pipe'],
@@ -73,11 +83,6 @@ test('merge order preserves source IDs despite reversed download completion', as
   assert.equal(compiled.parts.numericIdFor('body'), 0);
   assert.equal(compiled.parts.numericIdFor('right_mirror'), 0);
   assert.deepEqual(disposed, [1, 1, 1]);
-  assert.ok(compiled.partIdLookup.image.data);
-  assert.equal(
-    compiled.partIdLookup.image.data.buffer,
-    compiled.mergedGeometry.getAttribute('partId').array.buffer,
-  );
   let textureDisposals = 0;
   let mergedDisposals = 0;
   compiled.partIdLookup.addEventListener('dispose', () => textureDisposals++);
@@ -86,6 +91,125 @@ test('merge order preserves source IDs despite reversed download completion', as
   compiled.dispose();
   assert.equal(textureDisposals, 1);
   assert.equal(mergedDisposals, 1);
+});
+
+test('compilation aligns unequal part ranges across texture rows in registry order', (t) => {
+  const inputs = new Map<MotoPartKey, BufferGeometry>([
+    ['exhaust_pipe', geometry(20, 0, 3)],
+    ['case', geometry(10, 0, 5)],
+    ['body', geometry(0, 0, 2)],
+  ]);
+  t.after(() => inputs.forEach((input) => input.dispose()));
+  const compiled = compileSplatAssembly(
+    inputs,
+    new PartRegistry(manifest.parts),
+    manifest.rootTransform,
+  );
+  t.after(() => compiled.dispose());
+  assert.equal(compiled.splatCount, 10);
+  assert.equal(compiled.partIdLookup.image.width, 4);
+  assert.equal(compiled.partIdLookup.image.height, 3);
+  assert.deepEqual([...compiled.partIdLookup.image.data], [0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 0, 0]);
+  assert.deepEqual(
+    Array.from({ length: 12 }, (_, index) => compiled.partKeyAt(index)),
+    [
+      null,
+      null,
+      'case',
+      'case',
+      'case',
+      'case',
+      'case',
+      'exhaust_pipe',
+      'exhaust_pipe',
+      'exhaust_pipe',
+      null,
+      null,
+    ],
+  );
+  const positions = compiled.mergedGeometry.getAttribute('position');
+  assert.deepEqual(
+    Array.from({ length: 10 }, (_, index) => positions.getX(index)),
+    [0, 0, 10, 10, 10, 10, 10, 20, 20, 20],
+  );
+  assert.ok(
+    [...inputs.values(), compiled.mergedGeometry].every((input) => !input.hasAttribute('partId')),
+  );
+  assert.equal(inputs.get('case')!.getAttribute('position').count, 5);
+  assert.deepEqual(
+    compiled.getPartLocalBounds('case', new Sphere())!.center,
+    new Vector3(10, 0, 0),
+  );
+  assert.deepEqual(
+    compiled.getPartLocalBounds('exhaust_pipe', new Sphere())!.center,
+    new Vector3(20, 0, 0),
+  );
+});
+
+for (const invalid of ['missing', 'extra'] as const) {
+  test(`compilation rejects ${invalid} source keys without taking ownership`, () => {
+    const input = geometry(0);
+    let disposals = 0;
+    input.addEventListener('dispose', () => disposals++);
+    const inputs = new Map<MotoPartKey, BufferGeometry>([
+      ['body', input],
+      ['case', input],
+      ['exhaust_pipe', input],
+    ]);
+    if (invalid === 'missing') {
+      inputs.delete('case');
+    } else {
+      inputs.set('right_mirror', input);
+    }
+    assert.throws(
+      () => compileSplatAssembly(inputs, new PartRegistry(manifest.parts), manifest.rootTransform),
+      /Missing source geometry|keys must match/,
+    );
+    assert.equal(disposals, 0);
+    assert.equal(input.hasAttribute('partId'), false);
+    input.dispose();
+  });
+}
+
+test('mismatched per-part covariance counts cannot hide behind a matching merged total', async () => {
+  const inputs = [geometry(0), geometry(1)];
+  inputs[0]!.setAttribute('covariance', new BufferAttribute(new Float32Array(12), 6));
+  inputs[1]!.setAttribute('covariance', new BufferAttribute(new Float32Array(0), 6));
+  const disposals = [0, 0];
+  inputs.forEach((input, index) => input.addEventListener('dispose', () => disposals[index]!++));
+  let next = 0;
+  await assert.rejects(
+    new AssemblyLoader({ load: async () => inputs[next++]! }).load(
+      { parts: [manifest.parts[0], manifest.parts[1]!], rootTransform: manifest.rootTransform },
+      new AbortController().signal,
+    ),
+    /matching position, covariance, and color/,
+  );
+  assert.deepEqual(disposals, [1, 1]);
+});
+
+test('factory failure releases the merged geometry, texture, and pick index exactly once', async (t) => {
+  const input = geometry(0);
+  const failure = new Error('texture setup failed');
+  const geometryDisposals = t.mock.method(BufferGeometry.prototype, 'dispose');
+  const textureDisposals = t.mock.method(DataTexture.prototype, 'dispose');
+  const indexDisposals = t.mock.method(SplatPickIndex.prototype, 'dispose');
+  t.mock.setter(Texture.prototype, 'needsUpdate', () => {
+    throw failure;
+  });
+  await assert.rejects(
+    new AssemblyLoader({ load: async () => input }).load(
+      { parts: [manifest.parts[0]], rootTransform: manifest.rootTransform },
+      new AbortController().signal,
+    ),
+    (error) => error === failure,
+  );
+  const disposedGeometries = geometryDisposals.mock.calls.map((call) => call.this);
+  assert.equal(disposedGeometries.length, 2);
+  assert.equal(new Set(disposedGeometries).size, 2);
+  assert.ok(disposedGeometries.includes(input));
+  assert.equal(textureDisposals.mock.callCount(), 1);
+  assert.equal(indexDisposals.mock.callCount(), 1);
 });
 
 test('failure waits for late geometries and disposes every successful sibling', async () => {
@@ -207,9 +331,11 @@ test('255 interactive parts retain byte IDs with additional noninteractive parts
     new AbortController().signal,
   );
   t.after(() => compiled.dispose());
-  const ids = compiled.mergedGeometry.getAttribute('partId').array;
+  const ids = compiled.partIdLookup.image.data;
   assert.ok(ids instanceof Uint8Array);
   assert.equal(compiled.partIdLookup.type, UnsignedByteType);
+  assert.equal(compiled.partIdLookup.format, RedFormat);
+  assert.equal(compiled.mergedGeometry.hasAttribute('partId'), false);
   assert.equal(ids[0], 0);
   assert.equal(ids[255], 255);
   assert.equal(ids[256], 0);
@@ -349,10 +475,11 @@ test('hover and selection have independent uniforms and never rewrite geometry',
   const model = new SplatAssembly(compiled);
   const geometryBefore = compiled.mergedGeometry;
   const positions = geometryBefore.getAttribute('position');
-  const ids = geometryBefore.getAttribute('partId');
+  const lookup = compiled.partIdLookup;
+  const ids = lookup.image.data;
+  const bytesBefore = Uint8Array.from(ids);
   assert.ok(positions instanceof BufferAttribute);
-  assert.ok(ids instanceof BufferAttribute);
-  const versions = [positions.version, ids.version];
+  const versions = [positions.version, lookup.version];
   model.setHighlightedParts({ hovered: 'case', selected: 'exhaust_pipe' });
   assert.equal(model.highlightUniforms.hovered.value, 1);
   assert.equal(model.highlightUniforms.selected.value, 2);
@@ -360,7 +487,9 @@ test('hover and selection have independent uniforms and never rewrite geometry',
   assert.equal(model.highlightUniforms.hovered.value, 0);
   assert.equal(model.highlightUniforms.selected.value, 2);
   assert.equal(model.object.splatGeometry, geometryBefore);
-  assert.deepEqual([positions.version, ids.version], versions);
+  assert.deepEqual([positions.version, lookup.version], versions);
+  assert.equal(lookup.image.data, ids);
+  assert.deepEqual(ids, bytesBefore);
   const disposals = [0, 0, 0, 0];
   [
     model.object.geometry,

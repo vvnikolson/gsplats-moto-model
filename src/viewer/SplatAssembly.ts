@@ -1,5 +1,5 @@
-import { Matrix3, Matrix4, Raycaster, Sphere, Vector3 } from 'three/webgpu';
-import { uniform } from 'three/tsl';
+import { Matrix3, Matrix4, Raycaster, Sphere, Vector3, type Node } from 'three/webgpu';
+import { ivec2, textureLoad, uint, uniform } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
 import type { HighlightState } from './contracts.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
@@ -38,6 +38,15 @@ export class SplatAssembly<K extends string> {
     this.highlightUniforms.selected.value = selected;
   }
 
+  /** Builds a uint ID lookup from an original source index, never a sorted instance index. */
+  partIdNode(sourceIndex: Node<'uint'>): Node<'uint'> {
+    const lookup = this.#compiled.partIdLookup;
+    const width = uint(lookup.image.width);
+    const uv = ivec2(sourceIndex.mod(width).toInt(), sourceIndex.div(width).toInt());
+    // R8 returns normalized floats. An unfiltered load plus rounding recovers the exact byte.
+    return textureLoad(lookup, uv).r.mul(255).round().toUint();
+  }
+
   /** Indexed nearest-ellipsoid query, including noninteractive splats as blockers. */
   pick(raycaster: Raycaster): K | null {
     if (this.#disposed) {
@@ -60,10 +69,20 @@ export class SplatAssembly<K extends string> {
     return hit === null ? null : this.#compiled.partKeyAt(hit);
   }
 
-  /** Returns bounds in world space without exposing the loader's mutable geometry. */
+  /** Copies the complete splat bounds into target in current world coordinates. */
   getWorldBounds(target = new Sphere()): Sphere {
-    const bounds = this.object.splatGeometry.boundingSphere!;
-    return target.copy(bounds).applyMatrix4(this.object.matrixWorld);
+    this.object.updateWorldMatrix(true, false);
+    this.#compiled.getLocalBounds(target);
+    return target.applyMatrix4(this.object.matrixWorld);
+  }
+
+  /** Copies a part's world bounds; unknown and noninteractive keys leave target unchanged and return null. */
+  getPartWorldBounds(key: K, target = new Sphere()): Sphere | null {
+    if (this.#compiled.getPartLocalBounds(key, target) === null) {
+      return null;
+    }
+    this.object.updateWorldMatrix(true, false);
+    return target.applyMatrix4(this.object.matrixWorld);
   }
 
   /** Releases all publicly owned scene, geometry, material, and lookup resources. */

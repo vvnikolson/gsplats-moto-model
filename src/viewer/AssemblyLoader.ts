@@ -1,8 +1,7 @@
-import { BufferAttribute, type BufferGeometry } from 'three/webgpu';
+import type { BufferGeometry } from 'three/webgpu';
 import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyManifest, AssemblyTransform } from './contracts.ts';
-import { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
+import { compileSplatAssembly, type CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 import { PartRegistry } from './PartRegistry.ts';
 
 /** I/O boundary. A successful load transfers one geometry to AssemblyLoader. */
@@ -42,7 +41,7 @@ export class SPZGeometrySource implements SplatGeometrySource {
   }
 }
 
-/** Compiles a complete assembly without touching the currently displayed scene. */
+/** Loads source parts and delegates their compilation without touching the displayed scene. */
 export class AssemblyLoader {
   #source: SplatGeometrySource;
 
@@ -68,10 +67,10 @@ export class AssemblyLoader {
     const allocatedGeometries = new Set<BufferGeometry>();
 
     try {
-      const loadPart = async (key: K, url: string): Promise<BufferGeometry> => {
+      const loadPart = async (key: K, url: string): Promise<readonly [K, BufferGeometry]> => {
         const geometry = await this.#source.load(url, effectiveSignal);
 
-        // Race: while the promise was resolving, the pipeline could have failed in the sibling branch
+        // A source may finish decoding after cancellation or a sibling's failure.
         if (effectiveSignal.aborted) {
           geometry.dispose();
           effectiveSignal.throwIfAborted();
@@ -79,38 +78,17 @@ export class AssemblyLoader {
 
         allocatedGeometries.add(geometry);
 
-        const posAttr = geometry.getAttribute('position');
-        if (!posAttr || posAttr.count === 0) {
-          throw new Error(`Empty or invalid SPZ part: ${key}`);
-        }
-
-        const numericId = registry.numericIdFor(key);
-        const partIds = new Uint8Array(posAttr.count).fill(numericId);
-        geometry.setAttribute('partId', new BufferAttribute(partIds, 1));
-
-        return geometry;
+        return [key, geometry];
       };
 
-      // Fast-fail: any reject immediately cancels Promise.all
-      const geometries = await Promise.all(parts.map((p) => loadPart(p.key, p.url)));
-
-      const merged = mergeGeometries(geometries);
-      if (!merged) {
-        throw new Error('Assembly parts have incompatible splat attributes.');
-      }
-
-      try {
-        return new CompiledSplatAssembly(merged, registry, transform);
-      } catch (err) {
-        merged.dispose();
-        throw err;
-      }
+      const geometries = new Map(await Promise.all(parts.map((p) => loadPart(p.key, p.url))));
+      return compileSplatAssembly(geometries, registry, transform);
     } catch (error) {
-      // On first error, cancel all background fetches in the network
+      // Promise.all rejects immediately; cancel siblings that are still loading.
       internalController.abort();
       throw error;
     } finally {
-      // Clean up intermediate BufferGeometry, they are merged or failed
+      // Compilation borrows source geometries; this loader always releases them.
       for (const geom of allocatedGeometries) {
         geom.dispose();
       }
