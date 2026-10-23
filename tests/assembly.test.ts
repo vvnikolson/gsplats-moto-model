@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
+import { BufferAttribute, BufferGeometry, Raycaster, Vector3 } from 'three/webgpu';
+import { AssemblyLoader, SPZGeometrySource } from '../src/viewer/AssemblyLoader.ts';
+import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import type { AssemblyManifest, PartKey } from '../src/viewer/contracts.ts';
+
+const manifest: AssemblyManifest = {
+  parts: [
+    { key: 'body', url: 'body.spz', interactive: false },
+    { key: 'case', url: 'case.spz', interactive: true },
+    { key: 'exhaust_pipe', url: 'exhaust.spz', interactive: true },
+  ],
+  rootTransform: { rotation: [0, 0, 0] },
+};
+
+function geometry(x: number, z = 0): BufferGeometry {
+  const value = new BufferGeometry();
+  value.setAttribute('position', new BufferAttribute(new Float32Array([x, 0, z]), 3));
+  value.setAttribute(
+    'covariance',
+    new BufferAttribute(new Float32Array([0.01, 0, 0, 0.01, 0, 0.01]), 6),
+  );
+  value.setAttribute(
+    'color',
+    new BufferAttribute(new Uint8ClampedArray([128, 128, 128, 255]), 4, true),
+  );
+  return value;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+test('merge order preserves source IDs despite reversed download completion', async () => {
+  const downloads = manifest.parts.map(() => deferred<BufferGeometry>());
+  const inputs = [geometry(0), geometry(1), geometry(2)];
+  const disposed = [0, 0, 0];
+  inputs.forEach((value, index) => value.addEventListener('dispose', () => disposed[index]!++));
+  let next = 0;
+  const loader = new AssemblyLoader({ load: () => downloads[next++]!.promise });
+  const loading = loader.load(manifest, new AbortController().signal);
+  downloads[2]!.resolve(inputs[2]!);
+  downloads[1]!.resolve(inputs[1]!);
+  downloads[0]!.resolve(inputs[0]!);
+  const compiled = await loading;
+  assert.deepEqual(
+    [...compiled.mergedGeometry.getAttribute('position').array],
+    [0, 0, 0, 1, 0, 0, 2, 0, 0],
+  );
+  assert.deepEqual([...compiled.mergedGeometry.getAttribute('partId').array], [0, 1, 2]);
+  assert.deepEqual(
+    [compiled.partKeyAt(0), compiled.partKeyAt(1), compiled.partKeyAt(2)],
+    [null, 'case', 'exhaust_pipe'],
+  );
+  assert.equal(compiled.partKeyAt(-1), null);
+  assert.equal(compiled.partKeyAt(3), null);
+  assert.equal(compiled.partKeyAt(0.5), null);
+  assert.equal(compiled.parts.numericIdFor('body'), 0);
+  assert.equal(compiled.parts.numericIdFor('right_mirror'), 0);
+  assert.deepEqual(disposed, [1, 1, 1]);
+  assert.ok(compiled.partIdLookup.image.data);
+  assert.equal(
+    compiled.partIdLookup.image.data.buffer,
+    compiled.mergedGeometry.getAttribute('partId').array.buffer,
+  );
+  let textureDisposals = 0;
+  let mergedDisposals = 0;
+  compiled.partIdLookup.addEventListener('dispose', () => textureDisposals++);
+  compiled.mergedGeometry.addEventListener('dispose', () => mergedDisposals++);
+  compiled.dispose();
+  compiled.dispose();
+  assert.equal(textureDisposals, 1);
+  assert.equal(mergedDisposals, 1);
+});
+
+test('failure waits for late geometries and disposes every successful sibling', async () => {
+  const late = deferred<BufferGeometry>();
+  const first = geometry(0);
+  const last = geometry(2);
+  let disposalCount = 0;
+  first.addEventListener('dispose', () => disposalCount++);
+  last.addEventListener('dispose', () => disposalCount++);
+  const loader = new AssemblyLoader({
+    async load(url) {
+      if (url === 'body.spz') return first;
+      if (url === 'case.spz') throw new Error('broken SPZ');
+      return late.promise;
+    },
+  });
+  const loading = loader.load(manifest, new AbortController().signal);
+  const rejected = assert.rejects(loading, /broken SPZ/);
+  late.resolve(last);
+  await rejected;
+  assert.equal(disposalCount, 2);
+});
+
+test('cancellation also disposes a decoder result that arrives after abort', async () => {
+  const pending = deferred<BufferGeometry>();
+  const input = geometry(0);
+  let disposed = 0;
+  input.addEventListener('dispose', () => disposed++);
+  const controller = new AbortController();
+  const loading = new AssemblyLoader({ load: () => pending.promise }).load(
+    {
+      parts: [manifest.parts[0]],
+      rootTransform: manifest.rootTransform,
+    },
+    controller.signal,
+  );
+  const rejected = assert.rejects(loading, { name: 'AbortError' });
+  controller.abort();
+  pending.resolve(input);
+  await rejected;
+  assert.equal(disposed, 1);
+});
+
+test('manifest and root transform are snapshotted before awaiting I/O', async () => {
+  const pending = deferred<BufferGeometry>();
+  const mutable: {
+    parts: [{ key: PartKey; url: string; interactive: boolean }];
+    rootTransform: {
+      rotation: [number, number, number];
+      position: [number, number, number];
+      scale: number;
+    };
+  } = {
+    parts: [{ key: 'case', url: 'original.spz', interactive: true }],
+    rootTransform: { rotation: [0, 0, 0], position: [1, 2, 3], scale: 2 },
+  };
+  const loading = new AssemblyLoader({ load: () => pending.promise }).load(
+    mutable,
+    new AbortController().signal,
+  );
+  mutable.parts[0]!.key = 'body';
+  mutable.rootTransform.position[0] = 100;
+  mutable.rootTransform.scale = 10;
+  pending.resolve(geometry(0));
+  const compiled = await loading;
+  assert.equal(compiled.partKeyAt(0), 'case');
+  assert.deepEqual(compiled.rootTransform, { rotation: [0, 0, 0], position: [1, 2, 3], scale: 2 });
+  assert.ok(Object.isFrozen(compiled.rootTransform));
+  assert.ok(Object.isFrozen(compiled.rootTransform.position));
+  compiled.dispose();
+});
+
+test('invalid manifests fail before any network request', async () => {
+  let loads = 0;
+  const loader = new AssemblyLoader({
+    async load() {
+      loads++;
+      return geometry(0);
+    },
+  });
+  const signal = new AbortController().signal;
+  await assert.rejects(
+    loader.load({ ...manifest, parts: [manifest.parts[0], manifest.parts[0]] }, signal),
+    /Duplicate/,
+  );
+  await assert.rejects(
+    loader.load({ ...manifest, parts: [{ ...manifest.parts[0], interactive: true }] }, signal),
+    /body/,
+  );
+  await assert.rejects(
+    loader.load({ ...manifest, rootTransform: { rotation: [0, NaN, 0] } }, signal),
+    /finite/,
+  );
+  await assert.rejects(
+    loader.load({ ...manifest, rootTransform: { rotation: [0, 0, 0], scale: 0 } }, signal),
+    /positive/,
+  );
+  await assert.rejects(
+    loader.load({ ...manifest, parts: [{ ...manifest.parts[0], url: ' ' }] }, signal),
+    /URL/,
+  );
+  assert.equal(loads, 0);
+});
+
+test('body blocks a rear part; root transforms apply equally to rendering and picking', async () => {
+  const compiled = await new AssemblyLoader({
+    async load(url) {
+      return url === 'body.spz' ? geometry(0, 2) : geometry(0);
+    },
+  }).load(
+    {
+      parts: [manifest.parts[0], manifest.parts[1]!],
+      rootTransform: { rotation: [0, Math.PI / 2, 0], position: [10, 0, 0], scale: 2 },
+    },
+    new AbortController().signal,
+  );
+  const model = new SplatAssembly(compiled);
+  assert.equal(model.pick(new Raycaster(new Vector3(20, 0, 0), new Vector3(-1, 0, 0))), null);
+  assert.equal(model.pick(new Raycaster(new Vector3(0, 0, 0), new Vector3(1, 0, 0))), 'case');
+  assert.equal(model.pick(new Raycaster(new Vector3(0, 10, 0), new Vector3(1, 0, 0))), null);
+  assert.equal(model.pick(new Raycaster(new Vector3(20, 0, 0), new Vector3(-1, 0, 0), 6)), 'case');
+  assert.equal(model.pick(new Raycaster(new Vector3(20, 0, 0), new Vector3(-1, 0, 0), 0, 5)), null);
+  model.dispose();
+});
+
+test('hover and selection have independent uniforms and never rewrite geometry', async () => {
+  const compiled = await new AssemblyLoader({
+    async load() {
+      return geometry(0);
+    },
+  }).load(manifest, new AbortController().signal);
+  const model = new SplatAssembly(compiled);
+  const geometryBefore = compiled.mergedGeometry;
+  const positions = geometryBefore.getAttribute('position');
+  const ids = geometryBefore.getAttribute('partId');
+  assert.ok(positions instanceof BufferAttribute);
+  assert.ok(ids instanceof BufferAttribute);
+  const versions = [positions.version, ids.version];
+  model.setHighlightedParts({ hovered: 'case', selected: 'exhaust_pipe' });
+  assert.equal(model.highlightUniforms.hovered.value, 1);
+  assert.equal(model.highlightUniforms.selected.value, 2);
+  model.setHighlightedParts({ hovered: null, selected: 'exhaust_pipe' });
+  assert.equal(model.highlightUniforms.hovered.value, 0);
+  assert.equal(model.highlightUniforms.selected.value, 2);
+  assert.equal(model.object.splatGeometry, geometryBefore);
+  assert.deepEqual([positions.version, ids.version], versions);
+  const disposals = [0, 0, 0, 0];
+  [
+    model.object.geometry,
+    model.object.material,
+    compiled.mergedGeometry,
+    compiled.partIdLookup,
+  ].forEach((resource, index) => {
+    resource.addEventListener('dispose', () => disposals[index]!++);
+  });
+  model.dispose();
+  model.dispose();
+  assert.deepEqual(disposals, [1, 1, 1, 1]);
+});
+
+test('same-URL requests use separate fetch signals and retain the SPZ decoder', async (t) => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const signals: AbortSignal[] = [];
+  const raw = new Uint8Array(35);
+  const header = new DataView(raw.buffer);
+  header.setUint32(0, 0x5053474e, true);
+  header.setUint32(4, 2, true);
+  header.setUint32(8, 1, true);
+  raw[13] = 12;
+  raw[25] = 255;
+  raw.fill(128, 26);
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const signal = options.signal!;
+    signals.push(signal);
+    if (signal === first.signal) {
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }
+    return new Response(Uint8Array.from(gzipSync(raw)));
+  });
+  const source = new SPZGeometrySource();
+  const old = assert.rejects(source.load('same.spz', first.signal), { name: 'AbortError' });
+  const current = source.load('same.spz', second.signal);
+  first.abort();
+  await old;
+  const decoded = await current;
+  assert.deepEqual(signals, [first.signal, second.signal]);
+  assert.equal(decoded.getAttribute('position').count, 1);
+  assert.equal(second.signal.aborted, false);
+  decoded.dispose();
+});

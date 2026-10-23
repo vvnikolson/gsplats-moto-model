@@ -1,178 +1,324 @@
 import * as THREE from 'three/webgpu';
-
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
-import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
+import { AssemblyLoader, SPZGeometrySource } from './AssemblyLoader.ts';
+import { InteractionController } from './InteractionController.ts';
+import { SplatAssembly } from './SplatAssembly.ts';
+import type {
+  AssemblyManifest,
+  HighlightState,
+  PartKey,
+  PartPointerEvent,
+  UnsubscribeFn,
+} from './contracts.ts';
 
-/** Viewer options. Canvas size comes from `container`; the viewer does not invent it. */
+/** Viewer composition root. Canvas dimensions come from the host's layout. */
 export interface SplatViewerOptions {
-  /** Host element. Its `clientWidth` / `clientHeight` must come from layout, not from the canvas. */
-  container: HTMLElement;
-  /** Camera position before the model loads. After `loadModel` the camera frames the bounding sphere. */
-  initialCameraPosition?: THREE.Vector3;
+  readonly container: HTMLElement;
 }
 
-/** Gaussian splat viewer on WebGPU. */
+/** Owns the scene, load transactions, input adapters, and renderer lifetime. */
 export class SplatViewer {
   #container: HTMLElement;
-  #scene: THREE.Scene;
-  #camera: THREE.PerspectiveCamera;
-  #renderer: THREE.Renderer;
+  #scene = new THREE.Scene();
+  #camera = new THREE.PerspectiveCamera(50, 1, 0.01, 100);
+  #renderer: THREE.WebGPURenderer;
   #controls: OrbitControls;
-
-  #splats: GaussianSplat | null = null;
-  #cachedSphere: THREE.Sphere = new THREE.Sphere();
-
+  #loader = new AssemblyLoader(new SPZGeometrySource());
+  #interaction: InteractionController;
   #resizeObserver: ResizeObserver;
-  #isDisposed: boolean = false;
+  #assembly: SplatAssembly | null = null;
+  #highlights: HighlightState = Object.freeze({ hovered: null, selected: null });
+  #partListeners = new Set<(event: PartPointerEvent) => void>();
+  #state: 'new' | 'initializing' | 'ready' | 'disposed' = 'new';
+  #initPromise: Promise<void> | null = null;
+  #disposePromise: Promise<void> | null = null;
   #abortController: AbortController | null = null;
+  #loads = new Set<Promise<void>>();
+  #compileQueue: Promise<void> = Promise.resolve();
+  #frameRequested = true;
+  #raycaster = new THREE.Raycaster();
+  #pointerNdc = new THREE.Vector2();
 
   constructor(options: SplatViewerOptions) {
     this.#container = options.container;
-
-    this.#scene = new THREE.Scene();
-    this.#camera = new THREE.PerspectiveCamera(50, 1, 0.01, 100);
     this.#camera.position.set(0, 0.35, 3.2);
-
-    if (options.initialCameraPosition) {
-      this.#camera.position.copy(options.initialCameraPosition);
-    }
-
     this.#renderer = new THREE.WebGPURenderer({ antialias: false });
     this.#renderer.setPixelRatio(window.devicePixelRatio);
     this.#container.appendChild(this.#renderer.domElement);
     this.#applySize();
-
-    this.#controls = new OrbitControls(this.#camera, this.#renderer.domElement);
-    // With damping the camera eases inside update(), so call it every frame.
-    this.#controls.enableDamping = true;
-
-    this.#resizeObserver = new ResizeObserver(() => this.#onResize());
+    this.#controls = this.#createControls();
+    this.#interaction = new InteractionController({
+      element: this.#renderer.domElement,
+      pick: this.#pick,
+      invalidate: this.#invalidate,
+      emit: this.#emit,
+    });
+    this.#resizeObserver = new ResizeObserver(() => {
+      if (this.#disposed) {
+        return;
+      }
+      this.#applySize();
+      this.#interaction.invalidateView();
+    });
     this.#resizeObserver.observe(this.#container);
   }
 
-  /** Starts WebGPU and the frame loop. */
-  async init(): Promise<void> {
-    await this.#renderer.init();
-
-    // init() may resolve after the viewer was already disposed.
-    if (this.#isDisposed) return;
-
-    void this.#renderer.setAnimationLoop(this.#render);
+  /** Starts WebGPU once. Concurrent calls share the same promise, including failures. */
+  init(): Promise<void> {
+    if (this.#disposed) {
+      return Promise.reject(new DOMException('Viewer is disposed.', 'AbortError'));
+    }
+    return (this.#initPromise ??= this.#initialize());
   }
 
   /**
-   * Loads an `.spz`. A new call drops the previous download.
-   * `rotation` is applied before framing. Pass it when the file is not Y-up.
+   * Loads and prepares a complete replacement before committing it to the scene.
+   * Superseded loads reject with AbortError; failures leave the current assembly intact.
    */
-  async loadModel(url: string, rotation?: THREE.Euler): Promise<void> {
-    this.#abortController?.abort();
-    this.#abortController = new AbortController();
-
-    const loader = new SPZLoader();
-    const signal = this.#abortController.signal;
-
-    try {
-      const splatData = await loader.loadAsync(url);
-
-      // The loader ignores the signal, so cancellation is checked here.
-      if (this.#isDisposed || signal.aborted) return;
-
-      this.#cleanupSplats();
-
-      this.#splats = new GaussianSplat(splatData);
-
-      if (rotation) this.#splats.rotation.copy(rotation);
-
-      this.#scene.add(this.#splats);
-
-      this.#fitCameraToSplats(this.#splats);
-    } catch (error: unknown) {
-      if (!signal.aborted) {
-        throw error;
-      }
+  loadAssembly(manifest: AssemblyManifest): Promise<void> {
+    if (this.#disposed) {
+      return Promise.reject(new DOMException('Viewer is disposed.', 'AbortError'));
     }
+    this.#abortController?.abort();
+    const controller = new AbortController();
+    this.#abortController = controller;
+    const task = this.#loadAssembly(manifest, controller.signal);
+    this.#loads.add(task);
+    const finish = (): void => {
+      this.#loads.delete(task);
+      if (this.#abortController === controller) {
+        this.#abortController = null;
+      }
+    };
+    void task.then(finish, finish);
+    return task;
   }
 
-  #fitCameraToSplats(splats: GaussianSplat): void {
-    splats.updateWorldMatrix(true, false);
+  /** Applies a full domain snapshot in O(1); absent and noninteractive keys resolve to zero. */
+  setHighlightedParts(state: HighlightState): void {
+    if (this.#disposed) {
+      return;
+    }
+    if (
+      state.hovered === this.#highlights.hovered &&
+      state.selected === this.#highlights.selected
+    ) {
+      return;
+    }
+    this.#highlights = Object.freeze({ hovered: state.hovered, selected: state.selected });
+    this.#assembly?.setHighlightedParts(this.#highlights);
+    this.#invalidate();
+  }
 
-    const geomSphere = splats.splatGeometry.boundingSphere;
+  /** Subscribes to hit results. Selection remains owned by the application. */
+  onPartPointerEvent(callback: (event: PartPointerEvent) => void): UnsubscribeFn {
+    if (this.#disposed) {
+      throw new Error('Viewer is disposed.');
+    }
+    this.#partListeners.add(callback);
+    return () => {
+      this.#partListeners.delete(callback);
+    };
+  }
 
-    if (!geomSphere) return;
+  /** Cancels input and loads, waits for initialization/preparation, then frees resources once. */
+  dispose(): Promise<void> {
+    if (this.#disposePromise) {
+      return this.#disposePromise;
+    }
+    this.#state = 'disposed';
+    this.#abortController?.abort();
+    this.#resizeObserver.disconnect();
+    this.#interaction.dispose();
+    this.#disposeControls();
+    this.#partListeners.clear();
+    return (this.#disposePromise = this.#release());
+  }
 
-    this.#cachedSphere.copy(geomSphere).applyMatrix4(splats.matrixWorld);
+  get #disposed(): boolean {
+    return this.#state === 'disposed';
+  }
 
-    const radius = Math.max(this.#cachedSphere.radius, 0.01);
-    const halfFovRad = THREE.MathUtils.degToRad(this.#camera.fov / 2);
-    // sin, not tan: place the camera so the sphere touches the view cone, not a plane in front of it.
-    const distance = radius / Math.sin(halfFovRad);
+  async #initialize(): Promise<void> {
+    this.#state = 'initializing';
+    await this.#renderer.init();
+    if (this.#disposed) {
+      return;
+    }
+    await this.#renderer.setAnimationLoop(this.#render);
+    if (this.#disposed) {
+      return;
+    }
+    this.#state = 'ready';
+    this.#invalidate();
+  }
 
-    this.#controls.minDistance = radius * 1.1;
-    this.#controls.maxDistance = radius * 8;
-    this.#controls.target.copy(this.#cachedSphere.center);
+  async #loadAssembly(manifest: AssemblyManifest, signal: AbortSignal): Promise<void> {
+    // Initialization and I/O may finish in either order. Both must settle before cleanup.
+    const [initialization, compilation] = await Promise.allSettled([
+      this.init(),
+      this.#loader.load(manifest, signal),
+    ]);
+    if (compilation.status === 'rejected') {
+      signal.throwIfAborted();
+      throw compilation.reason;
+    }
+    const compiled = compilation.value;
+    let candidate: SplatAssembly;
+    try {
+      signal.throwIfAborted();
+      if (initialization.status === 'rejected') {
+        throw initialization.reason;
+      }
+      candidate = new SplatAssembly(compiled);
+    } catch (error: unknown) {
+      compiled.dispose();
+      throw error;
+    }
 
+    try {
+      // Shader compilation shares renderer state, so overlapping loads prepare serially.
+      const preparation = this.#compileQueue.then(async () => {
+        signal.throwIfAborted();
+        await this.#renderer.compileAsync(candidate.object, this.#camera, this.#scene);
+        signal.throwIfAborted();
+      });
+      this.#compileQueue = preparation.catch(() => {});
+      await preparation;
+      candidate.setHighlightedParts(this.#highlights);
+      const previous = this.#assembly;
+      this.#scene.add(candidate.object);
+      this.#assembly = candidate;
+      previous?.dispose();
+      this.#fitCamera(candidate);
+    } catch (error: unknown) {
+      candidate.dispose();
+      throw error;
+    }
+    this.#interaction.reset();
+    this.#invalidate();
+  }
+
+  #createControls(): OrbitControls {
+    const controls = new OrbitControls(this.#camera, this.#renderer.domElement);
+    controls.enableDamping = true;
+    controls.addEventListener('change', this.#onViewChange);
+    return controls;
+  }
+
+  #disposeControls(): void {
+    this.#controls.removeEventListener('change', this.#onViewChange);
+    this.#controls.dispose();
+  }
+
+  #fitCamera(assembly: SplatAssembly): void {
+    const sphere = assembly.getWorldBounds();
+    const radius = Math.max(sphere.radius, 0.01);
+    const halfVerticalFov = THREE.MathUtils.degToRad(this.#camera.fov / 2);
+    const halfHorizontalFov = Math.atan(Math.tan(halfVerticalFov) * this.#camera.aspect);
+    // Frame the sphere against the narrower cone, including portrait viewports.
+    const distance = radius / Math.sin(Math.min(halfVerticalFov, halfHorizontalFov));
     this.#camera.position
-      .set(0, 0.2, 1)
+      .set(1, 0.35, 1)
       .normalize()
       .multiplyScalar(distance * 1.15)
-      .add(this.#cachedSphere.center);
-
+      .add(sphere.center);
     this.#camera.near = Math.max(distance / 1000, 0.001);
     this.#camera.far = Math.max(distance * 10, 10);
     this.#camera.updateProjectionMatrix();
+    // Controls own their damping history. A new assembly starts with a fresh controller.
+    this.#disposeControls();
+    this.#controls = this.#createControls();
+    this.#controls.minDistance = radius * 1.1;
+    this.#controls.maxDistance = radius * 8;
+    this.#controls.target.copy(sphere.center);
     this.#controls.update();
   }
 
   #applySize(): void {
     const width = this.#container.clientWidth;
     const height = this.#container.clientHeight;
-
-    // Never write a zero size into the canvas. A 1px fallback becomes the host height and sticks.
-    if (width === 0 || height === 0) return;
-
+    if (width === 0 || height === 0) {
+      return;
+    }
     this.#camera.aspect = width / height;
     this.#camera.updateProjectionMatrix();
     this.#renderer.setSize(width, height);
   }
 
-  #onResize = (): void => {
-    if (this.#isDisposed) return;
+  #invalidate = (): void => {
+    if (!this.#disposed) {
+      this.#frameRequested = true;
+    }
+  };
 
-    this.#applySize();
+  #onViewChange = (): void => {
+    this.#interaction.invalidateView();
   };
 
   #render = (): void => {
-    if (this.#isDisposed) return;
-
+    if (this.#state !== 'ready' || !this.#frameRequested) {
+      return;
+    }
+    this.#frameRequested = false;
+    if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
+      return;
+    }
+    // change events keep requesting frames until OrbitControls damping settles.
     this.#controls.update();
-    // splat sorts in onBeforeRender
-    // so do not need to call sort again manually
+    this.#camera.updateMatrixWorld();
+    this.#interaction.update();
+    if (this.#disposed) {
+      return;
+    }
+    // GaussianSplat alone owns sorting and SH updates in onBeforeRender.
     this.#renderer.render(this.#scene, this.#camera);
   };
 
-  /** Stops the frame loop and releases GPU resources */
-  dispose(): void {
-    this.#isDisposed = true;
-    this.#abortController?.abort();
-
-    this.#resizeObserver.disconnect();
-    void this.#renderer.setAnimationLoop(null);
-
-    this.#cleanupSplats();
-    this.#controls.dispose();
-    void this.#renderer.dispose();
-
-    if (this.#renderer.domElement.parentElement) {
-      this.#renderer.domElement.remove();
+  #pick = (position: { clientX: number; clientY: number }): PartKey | null => {
+    if (!this.#assembly) {
+      return null;
     }
-  }
+    const rect = this.#renderer.domElement.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) {
+      return null;
+    }
+    const x = (position.clientX - rect.left) / rect.width;
+    const y = (position.clientY - rect.top) / rect.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) {
+      return null;
+    }
+    this.#pointerNdc.set(x * 2 - 1, 1 - y * 2);
+    this.#raycaster.setFromCamera(this.#pointerNdc, this.#camera);
+    return this.#assembly.pick(this.#raycaster);
+  };
 
-  #cleanupSplats(): void {
-    if (this.#splats) {
-      this.#scene.remove(this.#splats);
-      this.#splats.dispose();
-      this.#splats = null;
+  #emit = (event: PartPointerEvent): void => {
+    const snapshot = Object.freeze(event);
+    for (const callback of this.#partListeners) {
+      // Subscriber errors must not interrupt scene replacement or resource cleanup.
+      try {
+        callback(snapshot);
+      } catch (error: unknown) {
+        reportError(error);
+      }
+    }
+  };
+
+  async #release(): Promise<void> {
+    const initialization = this.#initPromise
+      ? (await Promise.allSettled([this.#initPromise]))[0]
+      : null;
+    await Promise.allSettled(this.#loads);
+    try {
+      this.#assembly?.dispose();
+      this.#assembly = null;
+      // Calling Renderer.dispose before successful init starts init again in this Three version.
+      if (initialization?.status === 'fulfilled') {
+        await this.#renderer.dispose();
+      }
+    } finally {
+      this.#renderer.domElement.remove();
     }
   }
 }

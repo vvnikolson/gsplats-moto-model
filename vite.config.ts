@@ -20,6 +20,7 @@ export default defineConfig({
     },
     ignorePatterns: ['dist/**'],
     rules: {
+      curly: ['error', 'all'],
       'no-unused-vars': [
         'error',
         {
