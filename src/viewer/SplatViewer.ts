@@ -1,74 +1,60 @@
 import * as THREE from 'three/webgpu';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { AssemblyLoader, SPZGeometrySource } from './AssemblyLoader.ts';
+import { CameraRig } from './CameraRig.ts';
 import { InteractionController } from './InteractionController.ts';
 import { SplatAssembly } from './SplatAssembly.ts';
 import type {
   AssemblyManifest,
   HighlightState,
-  PartKey,
   PartPointerEvent,
   UnsubscribeFn,
 } from './contracts.ts';
 
-/** Viewer composition root. Canvas dimensions come from the host's layout. */
+/** DOM host for the viewer. Its layout determines the canvas size. */
 export interface SplatViewerOptions {
   readonly container: HTMLElement;
 }
 
-type NavigationState = 'idle' | 'armed' | 'moving' | 'settling';
-type NavigationEvent = 'start' | 'change' | 'end' | 'settled' | 'reset';
-
-// Armed input preserves hover; resuming an unsettled camera preserves motion.
-const NAVIGATION_TRANSITIONS: Record<NavigationState, Record<NavigationEvent, NavigationState>> = {
-  idle: { start: 'armed', change: 'settling', end: 'idle', settled: 'idle', reset: 'idle' },
-  armed: { start: 'armed', change: 'moving', end: 'idle', settled: 'armed', reset: 'idle' },
-  moving: { start: 'moving', change: 'moving', end: 'settling', settled: 'moving', reset: 'idle' },
-  settling: {
-    start: 'moving',
-    change: 'settling',
-    end: 'settling',
-    settled: 'idle',
-    reset: 'idle',
-  },
-};
+/** Update includes camera/input work; render only draws the current scene state. */
+type FrameRequest = 'none' | 'render' | 'update';
 
 /** Owns the scene, load transactions, input adapters, and renderer lifetime. */
-export class SplatViewer {
+export class SplatViewer<K extends string> {
   #container: HTMLElement;
   #scene = new THREE.Scene();
-  #camera = new THREE.PerspectiveCamera(50, 1, 0.01, 100);
   #renderer: THREE.WebGPURenderer;
-  #controls: OrbitControls;
-  #navigation: NavigationState = 'idle';
+  #rig: CameraRig;
   #loader = new AssemblyLoader(new SPZGeometrySource());
-  #interaction: InteractionController;
+  #interaction: InteractionController<K>;
   #resizeObserver: ResizeObserver;
-  #assembly: SplatAssembly | null = null;
-  #highlights: HighlightState = Object.freeze({ hovered: null, selected: null });
-  #partListeners = new Set<(event: PartPointerEvent) => void>();
+  #assembly: SplatAssembly<K> | null = null;
+  #highlights: HighlightState<K> = Object.freeze({ hovered: null, selected: null });
+  #partListeners = new Set<(event: PartPointerEvent<K>) => void>();
   #state: 'new' | 'initializing' | 'ready' | 'disposed' = 'new';
   #initPromise: Promise<void> | null = null;
   #disposePromise: Promise<void> | null = null;
   #abortController: AbortController | null = null;
   #loads = new Set<Promise<void>>();
   #compileQueue: Promise<void> = Promise.resolve();
-  #frameRequested = true;
+  #frameRequest: FrameRequest = 'update';
   #raycaster = new THREE.Raycaster();
   #pointerNdc = new THREE.Vector2();
 
   constructor(options: SplatViewerOptions) {
     this.#container = options.container;
-    this.#camera.position.set(0, 0.35, 3.2);
     this.#renderer = new THREE.WebGPURenderer({ antialias: false });
     this.#renderer.setPixelRatio(window.devicePixelRatio);
     this.#container.appendChild(this.#renderer.domElement);
+    this.#rig = new CameraRig({
+      element: this.#renderer.domElement,
+      invalidate: this.#invalidate,
+      onInteractivityChange: () => this.#interaction.invalidateView(),
+    });
     this.#applySize();
-    this.#controls = this.#createControls();
-    this.#interaction = new InteractionController({
+    this.#interaction = new InteractionController<K>({
       element: this.#renderer.domElement,
       pick: this.#pick,
-      canHover: this.#canHover,
+      canHover: () => this.#rig.isInteractive,
       invalidate: this.#invalidate,
       emit: this.#emit,
     });
@@ -95,7 +81,7 @@ export class SplatViewer {
    * Loads and prepares a complete replacement before committing it to the scene.
    * Superseded loads reject with AbortError; failures leave the current assembly intact.
    */
-  loadAssembly(manifest: AssemblyManifest): Promise<void> {
+  loadAssembly(manifest: AssemblyManifest<K>): Promise<void> {
     if (this.#disposed) {
       return Promise.reject(new DOMException('Viewer is disposed.', 'AbortError'));
     }
@@ -115,7 +101,7 @@ export class SplatViewer {
   }
 
   /** Applies a full domain snapshot in O(1); absent and noninteractive keys resolve to zero. */
-  setHighlightedParts(state: HighlightState): void {
+  setHighlightedParts(state: HighlightState<K>): void {
     if (this.#disposed) {
       return;
     }
@@ -127,11 +113,11 @@ export class SplatViewer {
     }
     this.#highlights = Object.freeze({ hovered: state.hovered, selected: state.selected });
     this.#assembly?.setHighlightedParts(this.#highlights);
-    this.#invalidate();
+    this.#requestRender();
   }
 
   /** Subscribes to hit results. Selection remains owned by the application. */
-  onPartPointerEvent(callback: (event: PartPointerEvent) => void): UnsubscribeFn {
+  onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn {
     if (this.#disposed) {
       throw new Error('Viewer is disposed.');
     }
@@ -150,7 +136,7 @@ export class SplatViewer {
     this.#abortController?.abort();
     this.#resizeObserver.disconnect();
     this.#interaction.dispose();
-    this.#disposeControls();
+    this.#rig.dispose();
     this.#partListeners.clear();
     return (this.#disposePromise = this.#release());
   }
@@ -173,7 +159,7 @@ export class SplatViewer {
     this.#invalidate();
   }
 
-  async #loadAssembly(manifest: AssemblyManifest, signal: AbortSignal): Promise<void> {
+  async #loadAssembly(manifest: AssemblyManifest<K>, signal: AbortSignal): Promise<void> {
     // Initialization and I/O may finish in either order. Both must settle before cleanup.
     const [initialization, compilation] = await Promise.allSettled([
       this.init(),
@@ -184,7 +170,7 @@ export class SplatViewer {
       throw compilation.reason;
     }
     const compiled = compilation.value;
-    let candidate: SplatAssembly;
+    let candidate: SplatAssembly<K>;
     try {
       signal.throwIfAborted();
       if (initialization.status === 'rejected') {
@@ -200,7 +186,7 @@ export class SplatViewer {
       // Shader compilation shares renderer state, so overlapping loads prepare serially.
       const preparation = this.#compileQueue.then(async () => {
         signal.throwIfAborted();
-        await this.#renderer.compileAsync(candidate.object, this.#camera, this.#scene);
+        await this.#renderer.compileAsync(candidate.object, this.#rig.camera, this.#scene);
         signal.throwIfAborted();
       });
       this.#compileQueue = preparation.catch(() => {});
@@ -210,7 +196,7 @@ export class SplatViewer {
       this.#scene.add(candidate.object);
       this.#assembly = candidate;
       previous?.dispose();
-      this.#fitCamera(candidate);
+      this.#rig.fitToSphere(candidate.getWorldBounds());
     } catch (error: unknown) {
       candidate.dispose();
       throw error;
@@ -219,125 +205,56 @@ export class SplatViewer {
     this.#invalidate();
   }
 
-  #createControls(): OrbitControls {
-    const controls = new OrbitControls(this.#camera, this.#renderer.domElement);
-    controls.enableDamping = true;
-    controls.addEventListener('start', this.#onNavigationStart);
-    controls.addEventListener('end', this.#onNavigationEnd);
-    controls.addEventListener('change', this.#onViewChange);
-    return controls;
-  }
-
-  #disposeControls(): void {
-    this.#controls.removeEventListener('start', this.#onNavigationStart);
-    this.#controls.removeEventListener('end', this.#onNavigationEnd);
-    this.#controls.removeEventListener('change', this.#onViewChange);
-    this.#controls.dispose();
-    this.#navigate('reset');
-  }
-
-  #fitCamera(assembly: SplatAssembly): void {
-    const sphere = assembly.getWorldBounds();
-    const radius = Math.max(sphere.radius, 0.01);
-    const halfVerticalFov = THREE.MathUtils.degToRad(this.#camera.fov / 2);
-    const halfHorizontalFov = Math.atan(Math.tan(halfVerticalFov) * this.#camera.aspect);
-    // Frame the sphere against the narrower cone, including portrait viewports.
-    const distance = radius / Math.sin(Math.min(halfVerticalFov, halfHorizontalFov));
-    this.#camera.position
-      .set(1, 0.35, 1)
-      .normalize()
-      .multiplyScalar(distance * 1.15)
-      .add(sphere.center);
-    this.#camera.near = Math.max(distance / 1000, 0.001);
-    this.#camera.far = Math.max(distance * 10, 10);
-    this.#camera.updateProjectionMatrix();
-    // Controls own their damping history. A new assembly starts with a fresh controller.
-    this.#disposeControls();
-    this.#controls = this.#createControls();
-    this.#controls.minDistance = radius * 1.1;
-    this.#controls.maxDistance = radius * 8;
-    this.#controls.target.copy(sphere.center);
-    this.#controls.update();
-  }
-
   #applySize(): void {
     const width = this.#container.clientWidth;
     const height = this.#container.clientHeight;
     if (width === 0 || height === 0) {
       return;
     }
-    this.#camera.aspect = width / height;
-    this.#camera.updateProjectionMatrix();
+    this.#rig.resize(width, height);
     this.#renderer.setSize(width, height);
   }
 
+  /** Requests camera/input work, including requests made by pointer subscribers. */
   #invalidate = (): void => {
     if (!this.#disposed) {
-      this.#frameRequested = true;
+      this.#frameRequest = 'update';
     }
   };
 
-  #canHover = (): boolean => this.#navigation === 'idle' || this.#navigation === 'armed';
-
-  #navigate(event: NavigationEvent): void {
-    if (this.#disposed) {
-      return;
-    }
-    const couldHover = this.#canHover();
-    this.#navigation = NAVIGATION_TRANSITIONS[this.#navigation][event];
-    if (couldHover !== this.#canHover()) {
-      this.#interaction.invalidateView();
-    }
-    if (event === 'change' || (event === 'end' && this.#navigation === 'settling')) {
-      this.#invalidate();
+  /** Uniform changes need a draw and must never replace pending camera/input work. */
+  #requestRender(): void {
+    if (!this.#disposed && this.#frameRequest === 'none') {
+      this.#frameRequest = 'render';
     }
   }
 
-  #onNavigationStart = (): void => {
-    this.#navigate('start');
-  };
-
-  #onNavigationEnd = (): void => {
-    // OrbitControls.end ends input, not the camera's residual motion.
-    this.#navigate('end');
-  };
-
-  #onViewChange = (): void => {
-    this.#navigate('change');
-  };
-
   #render = (): void => {
-    if (this.#state !== 'ready' || !this.#frameRequested) {
+    if (this.#state !== 'ready' || this.#frameRequest === 'none') {
       return;
     }
     if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
-      this.#frameRequested = false;
+      this.#frameRequest = 'none';
       return;
     }
-    // A quiet update ends animation, not all residual damping. Idle frames leave
-    // the displayed camera untouched until controls report a new input change.
-    let changed = false;
-    if (!this.#canHover()) {
-      changed = this.#controls.update();
-      if (!changed) {
-        this.#navigate('settled');
-      }
+    if (this.#frameRequest === 'update') {
+      const changed = this.#rig.update();
+      // Camera/input work up to this point belongs to this frame. Later requests survive.
+      this.#frameRequest = changed ? 'update' : 'none';
+      this.#interaction.update();
     }
-    // Consume navigation invalidations in this frame; motion requests the next one.
-    this.#frameRequested = false;
-    if (changed) {
-      this.#invalidate();
-    }
-    this.#camera.updateMatrixWorld();
-    this.#interaction.update();
     if (this.#disposed) {
       return;
     }
+    // Synchronous uniform changes are visible now; queued camera/input work is not consumed.
+    if (this.#frameRequest !== 'update') {
+      this.#frameRequest = 'none';
+    }
     // GaussianSplat alone owns sorting and SH updates in onBeforeRender.
-    this.#renderer.render(this.#scene, this.#camera);
+    this.#renderer.render(this.#scene, this.#rig.camera);
   };
 
-  #pick = (position: { clientX: number; clientY: number }): PartKey | null => {
+  #pick = (position: { clientX: number; clientY: number }): K | null => {
     if (!this.#assembly) {
       return null;
     }
@@ -351,11 +268,11 @@ export class SplatViewer {
       return null;
     }
     this.#pointerNdc.set(x * 2 - 1, 1 - y * 2);
-    this.#raycaster.setFromCamera(this.#pointerNdc, this.#camera);
+    this.#raycaster.setFromCamera(this.#pointerNdc, this.#rig.camera);
     return this.#assembly.pick(this.#raycaster);
   };
 
-  #emit = (event: PartPointerEvent): void => {
+  #emit = (event: PartPointerEvent<K>): void => {
     const snapshot = Object.freeze(event);
     for (const callback of this.#partListeners) {
       // Subscriber errors must not interrupt scene replacement or resource cleanup.

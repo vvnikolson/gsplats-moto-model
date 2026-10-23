@@ -10,43 +10,62 @@
   </div>
 </template>
 
-<script setup vapor lang="ts">
-import { onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue';
-import { motoAssembly } from '@/assemblies/moto';
+<script setup vapor lang="ts" generic="K extends string">
+import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue';
 import { SplatViewer } from '@/viewer/SplatViewer';
-import type { HighlightState, UnsubscribeFn } from '@/viewer/contracts';
+import type {
+  AssemblyManifest,
+  HighlightState,
+  PartPointerEvent,
+  UnsubscribeFn,
+} from '@/viewer/contracts';
+
+/** Connects an application-owned assembly and highlight state to the viewer. */
+const props = defineProps<{
+  manifest: AssemblyManifest<K>;
+  /** Reads application state synchronously, without waiting for a parent render. */
+  highlights: () => HighlightState<K>;
+}>();
+const emit = defineEmits<{
+  partPointerEvent: [event: PartPointerEvent<K>];
+}>();
 
 const containerRef = useTemplateRef<HTMLDivElement>('containerRef');
-const highlights = shallowRef<HighlightState>({ hovered: null, selected: null });
+const highlights = computed(() => props.highlights());
 const loadError = shallowRef<Error | null>(null);
-let viewer: SplatViewer | null = null;
+let viewer: SplatViewer<K> | null = null;
 let unsubscribe: UnsubscribeFn | null = null;
 
-// Hover and selection always cross the viewer boundary as one snapshot.
-watch(highlights, (state) => viewer?.setHighlightedParts(state), { flush: 'sync' });
-
-onMounted(async () => {
+onMounted(() => {
   if (!containerRef.value) {
     return;
   }
-  const instance = new SplatViewer({ container: containerRef.value });
+  const instance = new SplatViewer<K>({ container: containerRef.value });
   viewer = instance;
-  unsubscribe = instance.onPartPointerEvent((event) => {
-    highlights.value =
-      event.type === 'hover'
-        ? { ...highlights.value, hovered: event.partKey }
-        : { ...highlights.value, selected: event.partKey };
+  unsubscribe = instance.onPartPointerEvent((event) => emit('partPointerEvent', event));
+
+  // One atomic snapshot reaches the viewer before interaction.update() returns.
+  watch(highlights, (state) => instance.setHighlightedParts(state), {
+    flush: 'sync',
+    immediate: true,
   });
 
-  try {
-    await instance.loadAssembly(motoAssembly);
-  } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      return;
-    }
-    loadError.value = error instanceof Error ? error : new Error(String(error));
-    console.error(loadError.value);
-  }
+  watch(
+    () => props.manifest,
+    async (manifest) => {
+      loadError.value = null;
+      try {
+        await instance.loadAssembly(manifest);
+      } catch (error: unknown) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          return;
+        }
+        loadError.value = error instanceof Error ? error : new Error(String(error));
+        console.error(loadError.value);
+      }
+    },
+    { immediate: true },
+  );
 });
 
 onUnmounted(() => {

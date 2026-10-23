@@ -1,7 +1,8 @@
+import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InteractionController } from '../src/viewer/InteractionController.ts';
-import type { PartKey, PartPointerEvent } from '../src/viewer/contracts.ts';
+import type { PartPointerEvent } from '../src/viewer/contracts.ts';
 
 function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
   const event = new Event(type);
@@ -18,9 +19,9 @@ function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
 
 test('pointer moves coalesce into one hover hit per frame; view changes refresh hover', () => {
   const element = new EventTarget();
-  const events: PartPointerEvent[] = [];
+  const events: PartPointerEvent<MotoPartKey>[] = [];
   let calls = 0;
-  let part: PartKey | null = 'case';
+  let part: MotoPartKey | null = 'case';
   const controller = new InteractionController({
     element: element as HTMLElement,
     canHover: () => true,
@@ -53,7 +54,7 @@ test('pointer moves coalesce into one hover hit per frame; view changes refresh 
 
 test('click uses its own coordinates and dragging back to the origin is not a click', () => {
   const element = new EventTarget();
-  const events: PartPointerEvent[] = [];
+  const events: PartPointerEvent<MotoPartKey>[] = [];
   const controller = new InteractionController({
     element: element as HTMLElement,
     canHover: () => true,
@@ -85,7 +86,7 @@ test('click uses its own coordinates and dragging back to the origin is not a cl
 
 test('cancel, assembly replacement, and disposal discard pending input', () => {
   const element = new EventTarget();
-  const events: PartPointerEvent[] = [];
+  const events: PartPointerEvent<MotoPartKey>[] = [];
   let invalidations = 0;
   const controller = new InteractionController({
     element: element as HTMLElement,
@@ -115,7 +116,7 @@ test('cancel, assembly replacement, and disposal discard pending input', () => {
 
 test('navigation clears hover and defers pointer and viewport queries until the view is stable', () => {
   const element = new EventTarget();
-  const events: PartPointerEvent[] = [];
+  const events: PartPointerEvent<MotoPartKey>[] = [];
   const positions: number[] = [];
   let stable = true;
   const controller = new InteractionController({
@@ -161,9 +162,9 @@ test('navigation clears hover and defers pointer and viewport queries until the 
 
 test('clicks query their own position even when hover is stale or suspended', () => {
   const element = new EventTarget();
-  const events: PartPointerEvent[] = [];
+  const events: PartPointerEvent<MotoPartKey>[] = [];
   let stable = true;
-  let part: PartKey = 'case';
+  let part: MotoPartKey = 'case';
   let calls = 0;
   const controller = new InteractionController({
     element: element as HTMLElement,
@@ -201,8 +202,8 @@ test('clicks query their own position even when hover is stale or suspended', ()
 for (const part of ['case', null] as const) {
   test(`hover and click share a fresh ${part ?? 'miss'} only within the current frame`, () => {
     const element = new EventTarget();
-    const events: PartPointerEvent[] = [];
-    let current: PartKey | null = part;
+    const events: PartPointerEvent<MotoPartKey>[] = [];
+    let current: MotoPartKey | null = part;
     let calls = 0;
     const controller = new InteractionController({
       element: element as HTMLElement,

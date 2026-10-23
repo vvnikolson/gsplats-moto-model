@@ -1,11 +1,11 @@
-import type { PartDescriptor, PartKey } from './contracts.ts';
+import type { PartDescriptor } from './contracts.ts';
 
 /** Assembly-local ID mapping. Zero always means noninteractive, never a selected part. */
-export class PartRegistry {
-  #keyToId = new Map<PartKey, number>();
-  #idToKey: (PartKey | null)[] = [null];
+export class PartRegistry<K extends string> {
+  #keyToId = new Map<K, number>();
+  #idToKey: (K | null)[] = [null];
 
-  constructor(parts: readonly PartDescriptor[]) {
+  constructor(parts: readonly PartDescriptor<K>[]) {
     if (parts.length === 0) {
       throw new Error('An assembly must contain at least one part.');
     }
@@ -17,10 +17,6 @@ export class PartRegistry {
 
       if (!part.url.trim()) {
         throw new Error(`Missing SPZ URL for ${part.key}`);
-      }
-
-      if (part.key === 'body' && part.interactive) {
-        throw new Error('The body must remain noninteractive.');
       }
 
       const id = part.interactive ? this.#idToKey.length : 0;
@@ -38,12 +34,12 @@ export class PartRegistry {
   }
 
   /** Returns zero for an absent, noninteractive, or cleared part. */
-  numericIdFor(key: PartKey | null): number {
+  numericIdFor(key: K | null): number {
     return key === null ? 0 : (this.#keyToId.get(key) ?? 0);
   }
 
   /** Resolves only interactive IDs; zero and unknown IDs yield null. */
-  keyForId(id: number): PartKey | null {
+  keyForId(id: number): K | null {
     return this.#idToKey[id] ?? null;
   }
 }

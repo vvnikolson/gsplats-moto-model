@@ -1,12 +1,13 @@
+import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { BufferAttribute, BufferGeometry, Raycaster, Vector3 } from 'three/webgpu';
 import { AssemblyLoader, SPZGeometrySource } from '../src/viewer/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
-import type { AssemblyManifest, PartKey } from '../src/viewer/contracts.ts';
+import type { AssemblyManifest } from '../src/viewer/contracts.ts';
 
-const manifest: AssemblyManifest = {
+const manifest: AssemblyManifest<MotoPartKey> = {
   parts: [
     { key: 'body', url: 'body.spz', interactive: false },
     { key: 'case', url: 'case.spz', interactive: true },
@@ -90,8 +91,12 @@ test('failure waits for late geometries and disposes every successful sibling', 
   last.addEventListener('dispose', () => disposalCount++);
   const loader = new AssemblyLoader({
     async load(url) {
-      if (url === 'body.spz') return first;
-      if (url === 'case.spz') throw new Error('broken SPZ');
+      if (url === 'body.spz') {
+        return first;
+      }
+      if (url === 'case.spz') {
+        throw new Error('broken SPZ');
+      }
       return late.promise;
     },
   });
@@ -125,7 +130,7 @@ test('cancellation also disposes a decoder result that arrives after abort', asy
 test('manifest and root transform are snapshotted before awaiting I/O', async () => {
   const pending = deferred<BufferGeometry>();
   const mutable: {
-    parts: [{ key: PartKey; url: string; interactive: boolean }];
+    parts: [{ key: MotoPartKey; url: string; interactive: boolean }];
     rootTransform: {
       rotation: [number, number, number];
       position: [number, number, number];
@@ -165,10 +170,6 @@ test('invalid manifests fail before any network request', async () => {
     /Duplicate/,
   );
   await assert.rejects(
-    loader.load({ ...manifest, parts: [{ ...manifest.parts[0], interactive: true }] }, signal),
-    /body/,
-  );
-  await assert.rejects(
     loader.load({ ...manifest, rootTransform: { rotation: [0, NaN, 0] } }, signal),
     /finite/,
   );
@@ -181,6 +182,29 @@ test('invalid manifests fail before any network request', async () => {
     /URL/,
   );
   assert.equal(loads, 0);
+});
+
+test('part names and interactivity belong to the manifest, including an interactive body', async () => {
+  const compiled = await new AssemblyLoader({ load: async () => geometry(0) }).load(
+    {
+      parts: [
+        { key: 'body', url: 'generic-body.spz', interactive: true },
+        { key: 'housing', url: 'housing.spz', interactive: true },
+        { key: 'occluder', url: 'occluder.spz', interactive: false },
+      ],
+      rootTransform: { rotation: [0, 0, 0] },
+    },
+    new AbortController().signal,
+  );
+  assert.deepEqual(
+    [0, 1, 2].map((index) => compiled.partKeyAt(index)),
+    ['body', 'housing', null],
+  );
+  const model = new SplatAssembly(compiled);
+  model.setHighlightedParts({ hovered: 'housing', selected: 'body' });
+  assert.equal(model.highlightUniforms.hovered.value, 2);
+  assert.equal(model.highlightUniforms.selected.value, 1);
+  model.dispose();
 });
 
 test('body blocks a rear part; root transforms apply equally to rendering and picking', async () => {

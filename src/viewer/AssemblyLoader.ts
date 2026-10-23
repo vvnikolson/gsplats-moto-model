@@ -1,7 +1,7 @@
 import { BufferAttribute, type BufferGeometry } from 'three/webgpu';
 import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { AssemblyManifest, AssemblyTransform, PartKey } from './contracts.ts';
+import type { AssemblyManifest, AssemblyTransform } from './contracts.ts';
 import { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 import { PartRegistry } from './PartRegistry.ts';
 
@@ -51,7 +51,10 @@ export class AssemblyLoader {
   }
 
   /** The caller owns the returned assembly; intermediate geometries never escape. */
-  async load(manifest: AssemblyManifest, signal: AbortSignal): Promise<CompiledSplatAssembly> {
+  async load<K extends string>(
+    manifest: AssemblyManifest<K>,
+    signal: AbortSignal,
+  ): Promise<CompiledSplatAssembly<K>> {
     signal.throwIfAborted();
 
     const { parts, rootTransform } = manifest;
@@ -66,7 +69,7 @@ export class AssemblyLoader {
     const allocatedGeometries = new Set<BufferGeometry>();
 
     try {
-      const loadPart = async (key: PartKey, url: string): Promise<BufferGeometry> => {
+      const loadPart = async (key: K, url: string): Promise<BufferGeometry> => {
         // Abort signal: either from outside, or from sibling
         const effectiveSignal = AbortSignal.any([signal, internalController.signal]);
 
@@ -136,5 +139,5 @@ function validateTransform(transform: AssemblyTransform): AssemblyTransform {
   if (![...rotation, ...position, scale].every(Number.isFinite) || scale <= 0) {
     throw new Error('Assembly transform must be finite with a positive scale.');
   }
-  return { rotation, position, scale };
+  return Object.freeze({ rotation, position, scale });
 }

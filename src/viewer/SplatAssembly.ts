@@ -1,18 +1,18 @@
 import { Matrix3, Matrix4, Raycaster, Sphere, Vector3 } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { HighlightState, PartKey } from './contracts.ts';
+import type { HighlightState } from './contracts.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
 /** One scene object and the resources belonging to its assembly. */
-export class SplatAssembly {
+export class SplatAssembly<K extends string> {
   readonly object: GaussianSplat;
   /** Reserved shader inputs. The MRT bridge will consume these exact nodes. */
   readonly highlightUniforms = Object.freeze({
     hovered: uniform(0, 'uint'),
     selected: uniform(0, 'uint'),
   });
-  #compiled: CompiledSplatAssembly;
+  #compiled: CompiledSplatAssembly<K>;
   #disposed = false;
   #localRaycaster = new Raycaster();
   #inverseWorld = new Matrix4();
@@ -20,7 +20,7 @@ export class SplatAssembly {
   #worldDirection = new Vector3();
 
   /** Takes ownership of compiled data only if construction succeeds. */
-  constructor(compiled: CompiledSplatAssembly) {
+  constructor(compiled: CompiledSplatAssembly<K>) {
     this.#compiled = compiled;
     this.object = new GaussianSplat(compiled.mergedGeometry);
     const transform = compiled.rootTransform;
@@ -31,7 +31,7 @@ export class SplatAssembly {
   }
 
   /** Updates two numeric uniforms without rewriting geometry, IDs, or materials. */
-  setHighlightedParts(state: HighlightState): void {
+  setHighlightedParts(state: HighlightState<K>): void {
     const hovered = this.#compiled.parts.numericIdFor(state.hovered);
     const selected = this.#compiled.parts.numericIdFor(state.selected);
     this.highlightUniforms.hovered.value = hovered;
@@ -39,7 +39,7 @@ export class SplatAssembly {
   }
 
   /** Indexed nearest-ellipsoid query, including noninteractive splats as blockers. */
-  pick(raycaster: Raycaster): PartKey | null {
+  pick(raycaster: Raycaster): K | null {
     if (this.#disposed) {
       return null;
     }
@@ -56,7 +56,7 @@ export class SplatAssembly {
     this.#localRaycaster.near = raycaster.near / worldUnits;
     this.#localRaycaster.far = raycaster.far / worldUnits;
     const hit = this.#compiled.pickIndex.firstHit(this.#localRaycaster);
-    // Do not filter out body hits: that would expose parts on the far side.
+    // Noninteractive hits still occlude parts on the far side.
     return hit === null ? null : this.#compiled.partKeyAt(hit);
   }
 

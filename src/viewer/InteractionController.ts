@@ -1,4 +1,4 @@
-import type { PartKey, PartPointerEvent } from './contracts.ts';
+import type { PartPointerEvent } from './contracts.ts';
 
 /** Browser coordinates. Normalization happens at picking time, after any resize. */
 interface PointerPosition {
@@ -7,27 +7,27 @@ interface PointerPosition {
 }
 
 /** Dependencies are fixed when the viewer connects pointer input to the scene. */
-export interface InteractionOptions {
+export interface InteractionOptions<K extends string> {
   readonly element: HTMLElement;
-  readonly pick: (position: PointerPosition) => PartKey | null;
+  readonly pick: (position: PointerPosition) => K | null;
   /** The displayed view permits hover, including input that has not moved it. */
   readonly canHover: () => boolean;
   readonly invalidate: () => void;
-  readonly emit: (event: PartPointerEvent) => void;
+  readonly emit: (event: PartPointerEvent<K>) => void;
 }
 
 /** Adapts DOM events into semantic hits. It never changes the scene or selection. */
-export class InteractionController {
-  #options: InteractionOptions;
+export class InteractionController<K extends string> {
+  #options: InteractionOptions<K>;
   #listeners = new AbortController();
   #pointer: PointerPosition | null = null;
   #pressed: { pointerId: number; origin: PointerPosition; maxDistanceSquared: number } | null =
     null;
   #clicks: PointerPosition[] = [];
-  #hovered: PartKey | null = null;
+  #hovered: K | null = null;
   #hoverPending = false;
 
-  constructor(options: InteractionOptions) {
+  constructor(options: InteractionOptions<K>) {
     this.#options = options;
     const listenerOptions = { signal: this.#listeners.signal };
     options.element.addEventListener('pointermove', this.#onMove, listenerOptions);
@@ -44,7 +44,7 @@ export class InteractionController {
     }
 
     const pointer = this.#pointer;
-    let hoverHit: PartKey | null | undefined;
+    let hoverHit: K | null | undefined;
     if (!this.#options.canHover()) {
       // Keep the pending query until navigation, including damping, has settled.
       this.#setHovered(null);
@@ -103,7 +103,7 @@ export class InteractionController {
     this.#hoverPending = false;
   }
 
-  #setHovered(partKey: PartKey | null): void {
+  #setHovered(partKey: K | null): void {
     if (partKey === this.#hovered) {
       return;
     }

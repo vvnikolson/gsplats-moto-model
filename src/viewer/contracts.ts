@@ -1,17 +1,6 @@
-/** Stable names used by the application. Numeric GPU IDs stay inside the viewer. */
-export type PartKey =
-  | 'body'
-  | 'case'
-  | 'crash_bars'
-  | 'exhaust_pipe'
-  | 'rear_brake_pedal'
-  | 'right_footpeg'
-  | 'right_mirror'
-  | 'right_pass_footpeg';
-
-/** One SPZ file in the assembly's shared local coordinate system. */
-export interface PartDescriptor {
-  readonly key: PartKey;
+/** One SPZ file in shared local coordinates. K comes from the application. */
+export interface PartDescriptor<K extends string> {
+  readonly key: K;
   readonly url: string;
   /** Noninteractive splats still block pointer hits on parts behind them. */
   readonly interactive: boolean;
@@ -25,22 +14,22 @@ export interface AssemblyTransform {
   readonly scale?: number;
 }
 
-/** Complete load request. The loader snapshots it before starting any downloads. */
-export interface AssemblyManifest {
-  readonly parts: readonly [PartDescriptor, ...PartDescriptor[]];
+/** Nonempty assembly and its shared transform, snapshotted before downloads. */
+export interface AssemblyManifest<K extends string> {
+  readonly parts: readonly [PartDescriptor<K>, ...PartDescriptor<K>[]];
   readonly rootTransform: AssemblyTransform;
 }
 
-/** Full highlight snapshot. Both fields change together; null clears one channel. */
-export interface HighlightState {
-  readonly hovered: PartKey | null;
-  readonly selected: PartKey | null;
+/** Current hover and selection. Both update together; null clears a field. */
+export interface HighlightState<K extends string> {
+  readonly hovered: K | null;
+  readonly selected: K | null;
 }
 
-/** Semantic hit result. A miss or a hit on the noninteractive body yields null. */
-export interface PartPointerEvent {
+/** Click or hover result. Misses and noninteractive parts return null. */
+export interface PartPointerEvent<K extends string> {
   readonly type: 'hover' | 'click';
-  readonly partKey: PartKey | null;
+  readonly partKey: K | null;
 }
 
 /** Removes an event subscription. Calling it again has no effect. */

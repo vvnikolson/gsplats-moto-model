@@ -6,7 +6,7 @@ import {
   UnsignedByteType,
   type BufferGeometry,
 } from 'three/webgpu';
-import type { AssemblyTransform, PartKey } from './contracts.ts';
+import type { AssemblyTransform } from './contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
 import { SplatPickIndex } from './SplatPickIndex.ts';
 
@@ -14,16 +14,16 @@ import { SplatPickIndex } from './SplatPickIndex.ts';
  * Owns merged source geometry and its ID texture. Consumers must not mutate either.
  * Source indices stay stable; the renderer sorts a separate permutation of them.
  */
-export class CompiledSplatAssembly {
+export class CompiledSplatAssembly<K extends string> {
   readonly mergedGeometry: BufferGeometry;
   readonly partIdLookup: DataTexture;
   readonly rootTransform: AssemblyTransform;
-  readonly parts: PartRegistry;
+  readonly parts: PartRegistry<K>;
   readonly splatCount: number;
   readonly pickIndex: SplatPickIndex;
   #disposed = false;
 
-  constructor(geometry: BufferGeometry, parts: PartRegistry, transform: AssemblyTransform) {
+  constructor(geometry: BufferGeometry, parts: PartRegistry<K>, transform: AssemblyTransform) {
     this.mergedGeometry = geometry;
     this.parts = parts;
     this.rootTransform = transform;
@@ -48,7 +48,7 @@ export class CompiledSplatAssembly {
   }
 
   /** Resolves an original splat index, never a sorted draw-instance index. */
-  partKeyAt(splatIndex: number): PartKey | null {
+  partKeyAt(splatIndex: number): K | null {
     if (!Number.isInteger(splatIndex) || splatIndex < 0 || splatIndex >= this.splatCount) {
       return null;
     }

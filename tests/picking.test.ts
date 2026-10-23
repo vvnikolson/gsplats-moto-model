@@ -18,7 +18,9 @@ function geometry(
       covariance[index * 6 + 3] = 0.01;
       covariance[index * 6 + 5] = 0.01;
     }
-    if (alphas) colors[index * 4 + 3] = alphas[index]!;
+    if (alphas) {
+      colors[index * 4 + 3] = alphas[index]!;
+    }
   }
   return new BufferGeometry()
     .setAttribute('position', new BufferAttribute(positions, 3))
@@ -84,7 +86,9 @@ test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clippi
     );
     const expected = ray.intersectObject(native, false)[0]?.index ?? null;
     assert.equal(index.firstHit(ray), expected, `ray ${sample}`);
-    if (expected !== null) hits++;
+    if (expected !== null) {
+      hits++;
+    }
   }
   assert.ok(hits > 100, 'exercise hits as well as misses');
   assert.deepEqual(positions, originalPositions, 'building the index never reorders render data');
@@ -107,8 +111,9 @@ test('parallel rays, tangent hits, inside origins, and stable ties survive parti
     new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1), 4.9),
     new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1), 0, 4),
   ];
-  for (const ray of rays)
+  for (const ray of rays) {
     assert.equal(index.firstHit(ray), ray.intersectObject(native, false)[0]?.index ?? null);
+  }
   assert.equal(index.firstHit(rays[0]!), 0);
   index.dispose();
   index.dispose();
@@ -133,8 +138,9 @@ test('faint and zero-size splats never enter the acceleration structure', () => 
 
 test('a localized query tests a bounded set of candidates instead of scanning every splat', (t) => {
   const positions = new Float32Array(4096 * 3);
-  for (let index = 0; index < 4096; index++)
+  for (let index = 0; index < 4096; index++) {
     positions.set([index % 64, Math.floor(index / 64), 0], index * 3);
+  }
   const source = geometry(positions);
   const index = new SplatPickIndex(source);
   const covariance = source.getAttribute('covariance');

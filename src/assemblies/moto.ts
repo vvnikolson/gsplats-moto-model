@@ -21,4 +21,7 @@ export const motoAssembly = {
     { key: 'right_pass_footpeg', url: RIGHT_PASS_FOOTPEG_URL, interactive: true },
   ],
   rootTransform: { rotation: [Math.PI, 0, 0] },
-} as const satisfies AssemblyManifest;
+} as const satisfies AssemblyManifest<string>;
+
+/** Domain names come from the manifest; numeric GPU IDs remain inside the viewer. */
+export type MotoPartKey = (typeof motoAssembly.parts)[number]['key'];
