@@ -16,6 +16,23 @@ export interface SplatViewerOptions {
   readonly container: HTMLElement;
 }
 
+type NavigationState = 'idle' | 'armed' | 'moving' | 'settling';
+type NavigationEvent = 'start' | 'change' | 'end' | 'settled' | 'reset';
+
+// Armed input preserves hover; resuming an unsettled camera preserves motion.
+const NAVIGATION_TRANSITIONS: Record<NavigationState, Record<NavigationEvent, NavigationState>> = {
+  idle: { start: 'armed', change: 'settling', end: 'idle', settled: 'idle', reset: 'idle' },
+  armed: { start: 'armed', change: 'moving', end: 'idle', settled: 'armed', reset: 'idle' },
+  moving: { start: 'moving', change: 'moving', end: 'settling', settled: 'moving', reset: 'idle' },
+  settling: {
+    start: 'moving',
+    change: 'settling',
+    end: 'settling',
+    settled: 'idle',
+    reset: 'idle',
+  },
+};
+
 /** Owns the scene, load transactions, input adapters, and renderer lifetime. */
 export class SplatViewer {
   #container: HTMLElement;
@@ -23,6 +40,7 @@ export class SplatViewer {
   #camera = new THREE.PerspectiveCamera(50, 1, 0.01, 100);
   #renderer: THREE.WebGPURenderer;
   #controls: OrbitControls;
+  #navigation: NavigationState = 'idle';
   #loader = new AssemblyLoader(new SPZGeometrySource());
   #interaction: InteractionController;
   #resizeObserver: ResizeObserver;
@@ -50,6 +68,7 @@ export class SplatViewer {
     this.#interaction = new InteractionController({
       element: this.#renderer.domElement,
       pick: this.#pick,
+      canHover: this.#canHover,
       invalidate: this.#invalidate,
       emit: this.#emit,
     });
@@ -59,6 +78,7 @@ export class SplatViewer {
       }
       this.#applySize();
       this.#interaction.invalidateView();
+      this.#invalidate();
     });
     this.#resizeObserver.observe(this.#container);
   }
@@ -202,13 +222,18 @@ export class SplatViewer {
   #createControls(): OrbitControls {
     const controls = new OrbitControls(this.#camera, this.#renderer.domElement);
     controls.enableDamping = true;
+    controls.addEventListener('start', this.#onNavigationStart);
+    controls.addEventListener('end', this.#onNavigationEnd);
     controls.addEventListener('change', this.#onViewChange);
     return controls;
   }
 
   #disposeControls(): void {
+    this.#controls.removeEventListener('start', this.#onNavigationStart);
+    this.#controls.removeEventListener('end', this.#onNavigationEnd);
     this.#controls.removeEventListener('change', this.#onViewChange);
     this.#controls.dispose();
+    this.#navigate('reset');
   }
 
   #fitCamera(assembly: SplatAssembly): void {
@@ -252,20 +277,57 @@ export class SplatViewer {
     }
   };
 
+  #canHover = (): boolean => this.#navigation === 'idle' || this.#navigation === 'armed';
+
+  #navigate(event: NavigationEvent): void {
+    if (this.#disposed) {
+      return;
+    }
+    const couldHover = this.#canHover();
+    this.#navigation = NAVIGATION_TRANSITIONS[this.#navigation][event];
+    if (couldHover !== this.#canHover()) {
+      this.#interaction.invalidateView();
+    }
+    if (event === 'change' || (event === 'end' && this.#navigation === 'settling')) {
+      this.#invalidate();
+    }
+  }
+
+  #onNavigationStart = (): void => {
+    this.#navigate('start');
+  };
+
+  #onNavigationEnd = (): void => {
+    // OrbitControls.end ends input, not the camera's residual motion.
+    this.#navigate('end');
+  };
+
   #onViewChange = (): void => {
-    this.#interaction.invalidateView();
+    this.#navigate('change');
   };
 
   #render = (): void => {
     if (this.#state !== 'ready' || !this.#frameRequested) {
       return;
     }
-    this.#frameRequested = false;
     if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
+      this.#frameRequested = false;
       return;
     }
-    // change events keep requesting frames until OrbitControls damping settles.
-    this.#controls.update();
+    // A quiet update ends animation, not all residual damping. Idle frames leave
+    // the displayed camera untouched until controls report a new input change.
+    let changed = false;
+    if (!this.#canHover()) {
+      changed = this.#controls.update();
+      if (!changed) {
+        this.#navigate('settled');
+      }
+    }
+    // Consume navigation invalidations in this frame; motion requests the next one.
+    this.#frameRequested = false;
+    if (changed) {
+      this.#invalidate();
+    }
     this.#camera.updateMatrixWorld();
     this.#interaction.update();
     if (this.#disposed) {

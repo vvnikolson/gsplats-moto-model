@@ -16,13 +16,14 @@ function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
   element.dispatchEvent(event);
 }
 
-test('pointer moves coalesce into one hover hit per frame; camera motion refreshes hover', () => {
+test('pointer moves coalesce into one hover hit per frame; view changes refresh hover', () => {
   const element = new EventTarget();
   const events: PartPointerEvent[] = [];
   let calls = 0;
   let part: PartKey | null = 'case';
   const controller = new InteractionController({
     element: element as HTMLElement,
+    canHover: () => true,
     pick: () => {
       calls++;
       return part;
@@ -55,6 +56,7 @@ test('click uses its own coordinates and dragging back to the origin is not a cl
   const events: PartPointerEvent[] = [];
   const controller = new InteractionController({
     element: element as HTMLElement,
+    canHover: () => true,
     pick: (position) => (position.clientX < 20 ? 'case' : 'exhaust_pipe'),
     invalidate: () => {},
     emit: (event) => events.push(event),
@@ -87,6 +89,7 @@ test('cancel, assembly replacement, and disposal discard pending input', () => {
   let invalidations = 0;
   const controller = new InteractionController({
     element: element as HTMLElement,
+    canHover: () => true,
     pick: () => 'case',
     invalidate: () => invalidations++,
     emit: (event) => events.push(event),
@@ -108,4 +111,171 @@ test('cancel, assembly replacement, and disposal discard pending input', () => {
   pointer(element, 'pointerup');
   assert.equal(invalidations, before);
   assert.deepEqual(events, []);
+});
+
+test('navigation clears hover and defers pointer and viewport queries until the view is stable', () => {
+  const element = new EventTarget();
+  const events: PartPointerEvent[] = [];
+  const positions: number[] = [];
+  let stable = true;
+  const controller = new InteractionController({
+    element: element as HTMLElement,
+    canHover: () => stable,
+    pick: (position) => {
+      assert.ok(stable, 'hover must not query a moving view');
+      positions.push(position.clientX);
+      return position.clientX < 20 ? 'case' : 'exhaust_pipe';
+    },
+    invalidate: () => {},
+    emit: (event) => events.push(event),
+  });
+  pointer(element, 'pointermove', 10);
+  controller.update();
+  stable = false;
+  controller.invalidateView();
+  for (let frame = 0; frame < 30; frame++) {
+    pointer(element, 'pointermove', 30 + frame);
+    controller.invalidateView();
+    controller.update();
+  }
+  assert.deepEqual(positions, [10]);
+  assert.deepEqual(events, [
+    { type: 'hover', partKey: 'case' },
+    { type: 'hover', partKey: null },
+  ]);
+  stable = true;
+  controller.update();
+  controller.update();
+  assert.deepEqual(positions, [10, 59]);
+  assert.deepEqual(events.at(-1), { type: 'hover', partKey: 'exhaust_pipe' });
+
+  stable = false;
+  pointer(element, 'pointerleave');
+  controller.update();
+  stable = true;
+  controller.update();
+  assert.deepEqual(positions, [10, 59], 'leaving during navigation must not restore hover');
+  assert.deepEqual(events.at(-1), { type: 'hover', partKey: null });
+  controller.dispose();
+});
+
+test('clicks query their own position even when hover is stale or suspended', () => {
+  const element = new EventTarget();
+  const events: PartPointerEvent[] = [];
+  let stable = true;
+  let part: PartKey = 'case';
+  let calls = 0;
+  const controller = new InteractionController({
+    element: element as HTMLElement,
+    canHover: () => stable,
+    pick: () => {
+      calls++;
+      return part;
+    },
+    invalidate: () => {},
+    emit: (event) => events.push(event),
+  });
+  pointer(element, 'pointermove', 10);
+  controller.update();
+  part = 'exhaust_pipe';
+  pointer(element, 'pointerdown', 10);
+  pointer(element, 'pointerup', 10);
+  controller.update();
+  assert.equal(calls, 2);
+  assert.deepEqual(events.at(-1), { type: 'click', partKey: 'exhaust_pipe' });
+
+  stable = false;
+  part = 'right_mirror';
+  controller.invalidateView();
+  pointer(element, 'pointerdown', 10);
+  pointer(element, 'pointerup', 10);
+  controller.update();
+  assert.equal(calls, 3, 'a click during damping performs exactly one independent query');
+  assert.deepEqual(events.slice(-2), [
+    { type: 'hover', partKey: null },
+    { type: 'click', partKey: 'right_mirror' },
+  ]);
+  controller.dispose();
+});
+
+for (const part of ['case', null] as const) {
+  test(`hover and click share a fresh ${part ?? 'miss'} only within the current frame`, () => {
+    const element = new EventTarget();
+    const events: PartPointerEvent[] = [];
+    let current: PartKey | null = part;
+    let calls = 0;
+    const controller = new InteractionController({
+      element: element as HTMLElement,
+      canHover: () => true,
+      pick: () => {
+        calls++;
+        return current;
+      },
+      invalidate: () => {},
+      emit: (event) => events.push(event),
+    });
+    pointer(element, 'pointermove');
+    pointer(element, 'pointerdown');
+    pointer(element, 'pointerup');
+    controller.update();
+    assert.equal(calls, 1, 'a fresh hover query also resolves the click, including a miss');
+    assert.deepEqual(events.at(-1), { type: 'click', partKey: part });
+
+    current = 'exhaust_pipe';
+    pointer(element, 'pointerdown');
+    pointer(element, 'pointerup');
+    controller.update();
+    assert.equal(calls, 2, 'the previous frame cannot supply a click result');
+    assert.deepEqual(events.at(-1), { type: 'click', partKey: 'exhaust_pipe' });
+    controller.dispose();
+  });
+}
+
+test('suspended pointer input keeps the latest position without requesting render frames', () => {
+  const element = new EventTarget();
+  let canHover = false;
+  let invalidations = 0;
+  const positions: number[] = [];
+  const controller = new InteractionController({
+    element: element as HTMLElement,
+    canHover: () => canHover,
+    pick: (position) => {
+      positions.push(position.clientX);
+      return null;
+    },
+    invalidate: () => invalidations++,
+    emit: () => {},
+  });
+  for (let x = 10; x < 40; x++) {
+    pointer(element, 'pointermove', x);
+  }
+  assert.equal(invalidations, 0);
+  assert.deepEqual(positions, []);
+  canHover = true;
+  controller.invalidateView();
+  assert.equal(invalidations, 1);
+  controller.update();
+  assert.deepEqual(positions, [39]);
+  controller.dispose();
+});
+
+test('disposal from a click subscriber stops the remaining queued queries', () => {
+  const element = new EventTarget();
+  let calls = 0;
+  const controller = new InteractionController({
+    element: element as HTMLElement,
+    canHover: () => true,
+    pick: () => {
+      calls++;
+      return null;
+    },
+    invalidate: () => {},
+    emit: () => controller.dispose(),
+  });
+  pointer(element, 'pointerdown', 10);
+  pointer(element, 'pointerup', 10);
+  pointer(element, 'pointerdown', 30);
+  pointer(element, 'pointerup', 30);
+  controller.update();
+  assert.equal(calls, 1);
 });

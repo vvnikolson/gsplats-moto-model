@@ -4,9 +4,9 @@ import * as THREE from 'three/webgpu';
 import type {
   AssemblyManifest,
   HighlightState,
+  PartKey,
   PartPointerEvent,
 } from '../src/viewer/contracts.ts';
-import type { InteractionOptions } from '../src/viewer/InteractionController.ts';
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -44,6 +44,8 @@ class Model {
   readonly compiled: Compiled;
   highlights: HighlightState[] = [];
   disposals = 0;
+  part: PartKey | null = null;
+  rays: THREE.Ray[] = [];
   constructor(compiled: Compiled) {
     this.compiled = compiled;
     Model.instances.push(this);
@@ -59,8 +61,9 @@ class Model {
     this.object.removeFromParent();
     this.compiled.dispose();
   }
-  pick() {
-    return null;
+  pick(raycaster: THREE.Raycaster) {
+    this.rays.push(raycaster.ray.clone());
+    return this.part;
   }
 }
 
@@ -68,7 +71,10 @@ class Renderer {
   static instances: Renderer[] = [];
   static nextInit: Promise<void> = Promise.resolve();
   static deferCompile = false;
-  readonly domElement = { remove: () => this.removals++ };
+  readonly domElement = Object.assign(new EventTarget(), {
+    remove: () => this.removals++,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  });
   readonly initialization = Renderer.nextInit;
   readonly preparations: ReturnType<typeof deferred<void>>[] = [];
   loop: (() => void) | null = null;
@@ -89,7 +95,9 @@ class Renderer {
   compileAsync() {
     const result = deferred();
     this.preparations.push(result);
-    if (!Renderer.deferCompile) result.resolve();
+    if (!Renderer.deferCompile) {
+      result.resolve();
+    }
     return result.promise;
   }
   render(scene: THREE.Scene) {
@@ -103,35 +111,28 @@ class Renderer {
   }
 }
 
-class Controls extends THREE.EventDispatcher<{ change: {} }> {
+class Controls extends THREE.EventDispatcher<{ change: {}; start: {}; end: {} }> {
   static instances: Controls[] = [];
   target = new THREE.Vector3();
   enableDamping = false;
   minDistance = 0;
   maxDistance = Infinity;
-  constructor() {
+  changes: boolean[] = [];
+  updates = 0;
+  readonly camera: THREE.PerspectiveCamera;
+  constructor(camera: THREE.PerspectiveCamera) {
     super();
+    this.camera = camera;
     Controls.instances.push(this);
   }
-  update() {}
-  dispose() {}
-}
-
-class Interaction {
-  static instances: Interaction[] = [];
-  readonly options: InteractionOptions;
-  viewInvalidations = 0;
-  constructor(options: InteractionOptions) {
-    this.options = options;
-    Interaction.instances.push(this);
-  }
-  update() {}
-  invalidateView() {
-    this.viewInvalidations++;
-    this.options.invalidate();
-  }
-  reset() {
-    this.options.invalidate();
+  update() {
+    this.updates++;
+    const changed = this.changes.shift() ?? false;
+    if (changed) {
+      this.camera.position.x += 0.1;
+      this.dispatchEvent({ type: 'change' });
+    }
+    return changed;
   }
   dispose() {}
 }
@@ -145,25 +146,35 @@ mock.module('../src/viewer/AssemblyLoader.ts', {
   namedExports: { AssemblyLoader: Loader, SPZGeometrySource: class {} },
 });
 mock.module('../src/viewer/SplatAssembly.ts', { namedExports: { SplatAssembly: Model } });
-mock.module('../src/viewer/InteractionController.ts', {
-  namedExports: { InteractionController: Interaction },
-});
 const { SplatViewer } = await import('../src/viewer/SplatViewer.ts');
 const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const savedObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+class Observer {
+  static instances: Observer[] = [];
+  readonly notify: () => void;
+  constructor(notify: () => void) {
+    this.notify = notify;
+    Observer.instances.push(this);
+  }
+  observe() {}
+  disconnect() {}
+}
 Object.defineProperty(globalThis, 'window', { configurable: true, value: { devicePixelRatio: 1 } });
 Object.defineProperty(globalThis, 'ResizeObserver', {
   configurable: true,
-  value: class {
-    observe() {}
-    disconnect() {}
-  },
+  value: Observer,
 });
 after(() => {
-  if (savedWindow) Object.defineProperty(globalThis, 'window', savedWindow);
-  else Reflect.deleteProperty(globalThis, 'window');
-  if (savedObserver) Object.defineProperty(globalThis, 'ResizeObserver', savedObserver);
-  else Reflect.deleteProperty(globalThis, 'ResizeObserver');
+  if (savedWindow) {
+    Object.defineProperty(globalThis, 'window', savedWindow);
+  } else {
+    Reflect.deleteProperty(globalThis, 'window');
+  }
+  if (savedObserver) {
+    Object.defineProperty(globalThis, 'ResizeObserver', savedObserver);
+  } else {
+    Reflect.deleteProperty(globalThis, 'ResizeObserver');
+  }
 });
 
 const manifest: AssemblyManifest = {
@@ -221,7 +232,7 @@ beforeEach(() => {
   Model.instances = [];
   Renderer.instances = [];
   Controls.instances = [];
-  Interaction.instances = [];
+  Observer.instances = [];
   Renderer.nextInit = Promise.resolve();
   Renderer.deferCompile = false;
 });
@@ -257,18 +268,23 @@ test('init and dispose are idempotent; idle frames do not submit scene renders',
   assert.equal(renderer.removals, 1);
 });
 
-test('highlight updates redraw without invalidating the pointer ray; camera changes invalidate it', async (t) => {
+test('highlight updates only redraw; camera changes refresh hover after settling', async (t) => {
   const { viewer, renderer } = setup(t);
-  await viewer.init();
-  const input = Interaction.instances[0]!;
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  model.part = 'case';
+  pointer(renderer.domElement, 'pointermove');
   renderer.loop!();
+  assert.equal(model.rays.length, 1);
   viewer.setHighlightedParts({ hovered: 'case', selected: 'exhaust_pipe' });
   renderer.loop!();
-  assert.equal(input.viewInvalidations, 0);
+  assert.equal(model.rays.length, 1);
   assert.equal(renderer.frames.length, 2);
   Controls.instances.at(-1)!.dispatchEvent({ type: 'change' });
-  assert.equal(input.viewInvalidations, 1);
   renderer.loop!();
+  assert.equal(model.rays.length, 2);
   assert.equal(renderer.frames.length, 3);
 });
 
@@ -388,13 +404,293 @@ test('highlight snapshots survive loading and selection remains independent of p
   assert.deepEqual(model.highlights.at(-1), { hovered: 'case', selected: 'exhaust_pipe' });
   const events: PartPointerEvent[] = [];
   const unsubscribe = viewer.onPartPointerEvent((event) => events.push(event));
-  Interaction.instances[0]!.options.emit({ type: 'hover', partKey: 'right_mirror' });
+  model.part = 'right_mirror';
+  const renderer = Renderer.instances[0]!;
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!();
   assert.equal(events[0]!.partKey, 'right_mirror');
   assert.equal(model.highlights.length, 1);
   viewer.setHighlightedParts({ hovered: 'right_mirror', selected: 'exhaust_pipe' });
   assert.deepEqual(model.highlights.at(-1), { hovered: 'right_mirror', selected: 'exhaust_pipe' });
   unsubscribe();
   unsubscribe();
-  Interaction.instances[0]!.options.emit({ type: 'click', partKey: null });
+  pointer(renderer.domElement, 'pointerdown');
+  pointer(renderer.domElement, 'pointerup');
+  renderer.loop!();
   assert.equal(events.length, 1);
+});
+
+function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
+  const event = new Event(type);
+  Object.assign(event, {
+    clientX: x,
+    clientY: 20,
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+    ...overrides,
+  });
+  element.dispatchEvent(event);
+}
+
+test('a stationary press preserves hover and requests no frame; release queries the click once', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  const controls = Controls.instances.at(-1)!;
+  const events: PartPointerEvent[] = [];
+  viewer.onPartPointerEvent((event) => {
+    events.push(event);
+    if (event.type === 'hover') {
+      viewer.setHighlightedParts({ hovered: event.partKey, selected: null });
+    }
+  });
+  model.part = 'exhaust_pipe';
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!();
+  renderer.loop!();
+  const frames = renderer.frames.length;
+  const updates = controls.updates;
+
+  controls.dispatchEvent({ type: 'start' });
+  pointer(renderer.domElement, 'pointerdown');
+  for (let frame = 0; frame < 8; frame++) {
+    renderer.loop!();
+  }
+  assert.equal(renderer.frames.length, frames);
+  assert.equal(model.rays.length, 1);
+  assert.deepEqual(events, [{ type: 'hover', partKey: 'exhaust_pipe' }]);
+
+  pointer(renderer.domElement, 'pointerup');
+  controls.dispatchEvent({ type: 'end' });
+  renderer.loop!();
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames + 1);
+  assert.equal(model.rays.length, 2, 'release performs one fresh query, with no hover restoration');
+  assert.equal(controls.updates, updates, 'idle input must not advance residual damping');
+  assert.deepEqual(events, [
+    { type: 'hover', partKey: 'exhaust_pipe' },
+    { type: 'click', partKey: 'exhaust_pipe' },
+  ]);
+});
+
+test('a click before the hover frame shares that frame query', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  const controls = Controls.instances.at(-1)!;
+  const events: PartPointerEvent[] = [];
+  viewer.onPartPointerEvent((event) => events.push(event));
+  model.part = 'case';
+  pointer(renderer.domElement, 'pointermove');
+  controls.dispatchEvent({ type: 'start' });
+  pointer(renderer.domElement, 'pointerdown');
+  pointer(renderer.domElement, 'pointerup');
+  controls.dispatchEvent({ type: 'end' });
+  renderer.loop!();
+  assert.equal(model.rays.length, 1);
+  assert.deepEqual(events, [
+    { type: 'hover', partKey: 'case' },
+    { type: 'click', partKey: 'case' },
+  ]);
+});
+
+test('paused navigation ignores pointer-only frames but still redraws viewport changes', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  const controls = Controls.instances.at(-1)!;
+  model.part = 'case';
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!();
+  controls.dispatchEvent({ type: 'start' });
+  controls.dispatchEvent({ type: 'change' });
+  renderer.loop!();
+  const frames = renderer.frames.length;
+  const updates = controls.updates;
+  controls.dispatchEvent({ type: 'start' });
+  for (let x = 10; x < 40; x++) {
+    pointer(renderer.domElement, 'pointermove', x);
+    renderer.loop!();
+  }
+  assert.equal(renderer.frames.length, frames);
+  assert.equal(controls.updates, updates);
+  assert.equal(model.rays.length, 1);
+
+  Observer.instances.at(-1)!.notify();
+  renderer.loop!();
+  assert.equal(
+    renderer.frames.length,
+    frames + 1,
+    'resize must redraw even while hover is suspended',
+  );
+  assert.equal(model.rays.length, 1);
+  controls.dispatchEvent({ type: 'end' });
+  renderer.loop!();
+  assert.equal(model.rays.length, 2);
+});
+
+for (const input of [
+  { name: 'rotation', button: 0, pointerType: 'mouse' },
+  { name: 'pan', button: 2, pointerType: 'mouse' },
+  { name: 'dolly', button: 1, pointerType: 'mouse' },
+  { name: 'touch', button: 0, pointerType: 'touch' },
+]) {
+  test(`${input.name} suspends hover through input and damping, then queries once`, async (t) => {
+    const { viewer, renderer } = setup(t);
+    const loading = viewer.loadAssembly(manifest);
+    Loader.requests[0]!.result.resolve(new Compiled('model'));
+    await loading;
+    const model = Model.instances[0]!;
+    const controls = Controls.instances.at(-1)!;
+    const events: PartPointerEvent[] = [];
+    viewer.onPartPointerEvent((event) => events.push(event));
+    model.part = 'case';
+    pointer(renderer.domElement, 'pointermove');
+    renderer.loop!();
+    assert.equal(model.rays.length, 1);
+
+    controls.dispatchEvent({ type: 'start' });
+    pointer(renderer.domElement, 'pointerdown', 10, input);
+    controls.changes.push(true, false, true);
+    for (let frame = 0; frame < 3; frame++) {
+      pointer(renderer.domElement, 'pointermove', 30 + frame, input);
+      controls.dispatchEvent({ type: 'change' });
+      renderer.loop!();
+    }
+    assert.equal(model.rays.length, 1, 'even a quiet frame during input must not restore hover');
+    assert.deepEqual(events, [
+      { type: 'hover', partKey: 'case' },
+      { type: 'hover', partKey: null },
+    ]);
+
+    pointer(renderer.domElement, 'pointerup', 32, input);
+    controls.dispatchEvent({ type: 'end' });
+    model.part = 'exhaust_pipe';
+    controls.changes.push(true, true, true, false);
+    for (let frame = 0; frame < 3; frame++) {
+      renderer.loop!();
+    }
+    assert.equal(model.rays.length, 1, 'ending input must not end damping');
+    assert.equal(events.length, 2);
+    renderer.loop!();
+    assert.equal(model.rays.length, 2, 'settling refreshes the stationary pointer exactly once');
+    assert.deepEqual(events.at(-1), { type: 'hover', partKey: 'exhaust_pipe' });
+    assert.ok(model.rays.at(-1)!.origin.distanceTo(controls.camera.position) < 1e-12);
+    renderer.loop!();
+    renderer.loop!();
+    assert.equal(model.rays.length, 2);
+  });
+}
+
+test('wheel-like input without a pointer press suspends hover and can resume during damping', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  const controls = Controls.instances.at(-1)!;
+  model.part = 'case';
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!();
+  controls.dispatchEvent({ type: 'start' });
+  controls.dispatchEvent({ type: 'change' });
+  controls.dispatchEvent({ type: 'end' });
+  controls.changes.push(true);
+  renderer.loop!();
+  assert.equal(model.rays.length, 1);
+
+  controls.dispatchEvent({ type: 'start' });
+  renderer.loop!();
+  assert.equal(
+    model.rays.length,
+    1,
+    'new input keeps hover suspended even without camera movement',
+  );
+  controls.dispatchEvent({ type: 'end' });
+  renderer.loop!();
+  assert.equal(model.rays.length, 2);
+  renderer.loop!();
+  assert.equal(model.rays.length, 2);
+});
+
+test('a click during damping queries the current camera independently of hover', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  const controls = Controls.instances.at(-1)!;
+  const events: PartPointerEvent[] = [];
+  viewer.onPartPointerEvent((event) => events.push(event));
+  model.part = 'case';
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!();
+
+  controls.dispatchEvent({ type: 'start' });
+  controls.dispatchEvent({ type: 'change' });
+  controls.dispatchEvent({ type: 'end' });
+  controls.changes.push(true, true, false);
+  renderer.loop!();
+  model.part = 'right_mirror';
+  pointer(renderer.domElement, 'pointerdown');
+  pointer(renderer.domElement, 'pointerup');
+  renderer.loop!();
+  assert.equal(model.rays.length, 2, 'only the explicit click may query during damping');
+  assert.deepEqual(events, [
+    { type: 'hover', partKey: 'case' },
+    { type: 'hover', partKey: null },
+    { type: 'click', partKey: 'right_mirror' },
+  ]);
+  assert.ok(model.rays.at(-1)!.origin.distanceTo(controls.camera.position) < 1e-12);
+  renderer.loop!();
+  assert.equal(model.rays.length, 3);
+  assert.deepEqual(events.at(-1), { type: 'hover', partKey: 'right_mirror' });
+});
+
+test('replacing controls during navigation restores hover and disconnects the old controls', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const first = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('old'));
+  await first;
+  const oldModel = Model.instances[0]!;
+  const oldControls = Controls.instances.at(-1)!;
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!();
+  oldControls.dispatchEvent({ type: 'start' });
+  oldControls.dispatchEvent({ type: 'change' });
+  renderer.loop!();
+
+  const second = viewer.loadAssembly(manifest);
+  Loader.requests[1]!.result.resolve(new Compiled('new'));
+  await second;
+  const model = Model.instances[1]!;
+  model.part = 'exhaust_pipe';
+  renderer.loop!();
+  assert.equal(model.rays.length, 1);
+  for (const type of ['start', 'change', 'end'] as const) {
+    oldControls.dispatchEvent({ type });
+    renderer.loop!();
+  }
+  assert.equal(model.rays.length, 1, 'disposed controls cannot invalidate or suspend hover');
+  assert.equal(oldModel.rays.length, 1);
+  pointer(renderer.domElement, 'pointermove', 11);
+  renderer.loop!();
+  assert.equal(model.rays.length, 2);
+
+  const loop = renderer.loop!;
+  await viewer.dispose();
+  const controls = Controls.instances.at(-1)!;
+  controls.dispatchEvent({ type: 'start' });
+  controls.dispatchEvent({ type: 'change' });
+  controls.dispatchEvent({ type: 'end' });
+  pointer(renderer.domElement, 'pointermove', 12);
+  loop();
+  assert.equal(model.rays.length, 2);
 });

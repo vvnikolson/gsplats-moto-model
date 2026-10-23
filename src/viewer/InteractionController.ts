@@ -10,6 +10,8 @@ interface PointerPosition {
 export interface InteractionOptions {
   readonly element: HTMLElement;
   readonly pick: (position: PointerPosition) => PartKey | null;
+  /** The displayed view permits hover, including input that has not moved it. */
+  readonly canHover: () => boolean;
   readonly invalidate: () => void;
   readonly emit: (event: PartPointerEvent) => void;
 }
@@ -42,31 +44,42 @@ export class InteractionController {
     }
 
     const pointer = this.#pointer;
-    if (this.#hoverPending) {
+    let hoverHit: PartKey | null | undefined;
+    if (!this.#options.canHover()) {
+      // Keep the pending query until navigation, including damping, has settled.
+      this.#setHovered(null);
+    } else if (this.#hoverPending) {
       this.#hoverPending = false;
-      this.#setHovered(pointer ? this.#options.pick(pointer) : null);
+      hoverHit = pointer ? this.#options.pick(pointer) : null;
+      this.#setHovered(hoverHit);
     }
 
     const clicks = this.#clicks.splice(0);
     for (const position of clicks) {
-      // A click at the hover position shares the same hit and avoids another full raycast.
+      if (this.#listeners.signal.aborted) {
+        return;
+      }
+      // Only a hit computed in this frame can be shared with a click.
       const partKey =
-        position.clientX === pointer?.clientX && position.clientY === pointer?.clientY
-          ? this.#hovered
+        hoverHit !== undefined &&
+        position.clientX === pointer?.clientX &&
+        position.clientY === pointer?.clientY
+          ? hoverHit
           : this.#options.pick(position);
-
       this.#options.emit({ type: 'click', partKey });
     }
   }
 
-  /** Camera, viewport, or assembly changed. Highlight-only renders do not call this. */
+  /** Marks hover stale; navigation owns frames while hover is suspended. */
   invalidateView(): void {
     if (this.#listeners.signal.aborted) {
       return;
     }
 
     this.#hoverPending = true;
-    this.#options.invalidate();
+    if (this.#options.canHover()) {
+      this.#options.invalidate();
+    }
   }
 
   /** Discards input queued for the previous assembly and rechecks the current pointer. */
