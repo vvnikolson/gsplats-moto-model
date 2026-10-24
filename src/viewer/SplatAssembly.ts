@@ -1,7 +1,7 @@
 import { Matrix3, Matrix4, Raycaster, Sphere, Vector3, type Node } from 'three/webgpu';
 import { ivec2, textureLoad, uint, uniform } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { HighlightState } from './contracts.ts';
+import type { HighlightState, PartFocusTarget } from './contracts.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
 /** One scene object and the resources belonging to its assembly. */
@@ -83,6 +83,22 @@ export class SplatAssembly<K extends string> {
     }
     this.object.updateWorldMatrix(true, false);
     return target.applyMatrix4(this.object.matrixWorld);
+  }
+
+  /** Resolves view data through the same transform as rendering and part bounds. */
+  getPartFocusTarget(key: K): PartFocusTarget | null {
+    const bounds = this.getPartWorldBounds(key);
+    if (!bounds || this.#disposed) {
+      return null;
+    }
+    const preset = this.#compiled.parts.viewPresetFor(key);
+    return {
+      bounds,
+      direction: preset
+        ? new Vector3(...preset.direction).transformDirection(this.object.matrixWorld)
+        : null,
+      distanceFactor: preset?.distanceFactor ?? 1,
+    };
   }
 
   /** Releases all publicly owned scene, geometry, material, and lookup resources. */

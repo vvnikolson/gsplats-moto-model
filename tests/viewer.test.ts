@@ -7,6 +7,7 @@ import type {
   AssemblyManifest,
   HighlightState,
   PartPointerEvent,
+  PartFocusTarget,
 } from '../src/viewer/contracts.ts';
 
 function deferred<T = void>() {
@@ -47,6 +48,7 @@ class Model {
   disposals = 0;
   part: MotoPartKey | null = null;
   rays: THREE.Ray[] = [];
+  focusQueries: MotoPartKey[] = [];
   constructor(compiled: Compiled) {
     this.compiled = compiled;
     Model.instances.push(this);
@@ -56,6 +58,16 @@ class Model {
   }
   getWorldBounds() {
     return new THREE.Sphere(new THREE.Vector3(), 1);
+  }
+  getPartFocusTarget(key: MotoPartKey): PartFocusTarget | null {
+    this.focusQueries.push(key);
+    return key === 'body'
+      ? null
+      : {
+          bounds: new THREE.Sphere(new THREE.Vector3(2, 0, 0), 0.1),
+          direction: new THREE.Vector3(1, 0, 0),
+          distanceFactor: 1,
+        };
   }
   dispose() {
     this.disposals++;
@@ -78,11 +90,12 @@ class Renderer {
   });
   readonly initialization = Renderer.nextInit;
   readonly preparations: ReturnType<typeof deferred<void>>[] = [];
-  loop: (() => void) | null = null;
+  loop: ((timeMs?: number) => void) | null = null;
   initCalls = 0;
   disposals = 0;
   removals = 0;
   frames: THREE.Object3D[][] = [];
+  poses: THREE.Vector3[] = [];
   constructor() {
     Renderer.instances.push(this);
   }
@@ -90,7 +103,7 @@ class Renderer {
     this.initCalls++;
     return this.initialization;
   }
-  async setAnimationLoop(loop: (() => void) | null) {
+  async setAnimationLoop(loop: ((timeMs?: number) => void) | null) {
     this.loop = loop;
   }
   compileAsync() {
@@ -101,8 +114,9 @@ class Renderer {
     }
     return result.promise;
   }
-  render(scene: THREE.Scene) {
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.frames.push([...scene.children]);
+    this.poses.push(camera.position.clone());
   }
   setPixelRatio() {}
   setSize() {}
@@ -257,7 +271,7 @@ function setup(t: TestContext) {
   } as unknown as HTMLElement;
   const viewer = new SplatViewer<MotoPartKey>({ container });
   t.after(() => viewer.dispose());
-  return { viewer, renderer: Renderer.instances[0]! };
+  return { viewer, renderer: Renderer.instances[0]!, container };
 }
 
 test('init and dispose are idempotent; idle frames do not submit scene renders', async (t) => {
@@ -793,4 +807,118 @@ test('input queued by a click subscriber is processed on the next frame', async 
   assert.equal(events.length, 1);
   renderer.loop!();
   assert.equal(events.length, 2, 'a request raised during interaction must not be cleared');
+});
+
+test('a click subscriber starts focus on the next frame and hover resumes once after arrival', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  model.part = 'case';
+  const events: PartPointerEvent<MotoPartKey>[] = [];
+  viewer.onPartPointerEvent((event) => {
+    events.push(event);
+    if (event.type === 'click' && event.partKey) {
+      viewer.focusPart(event.partKey);
+    }
+  });
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!(0);
+  const before = renderer.poses.at(-1)!.clone();
+  pointer(renderer.domElement, 'pointerdown');
+  pointer(renderer.domElement, 'pointerup');
+  renderer.loop!(10);
+  assert.deepEqual(
+    renderer.poses.at(-1),
+    before,
+    'focus must not mutate the camera inside picking',
+  );
+  assert.deepEqual(model.focusQueries, ['case']);
+  renderer.loop!(20);
+  renderer.loop!(620);
+  assert.ok(renderer.poses.at(-1)!.distanceTo(before) > 0.01);
+  assert.equal(model.rays.length, 2, 'flight frames must not query hover');
+  renderer.loop!(1220);
+  assert.equal(model.rays.length, 3);
+  assert.deepEqual(events, [
+    { type: 'hover', partKey: 'case' },
+    { type: 'click', partKey: 'case' },
+    { type: 'hover', partKey: null },
+    { type: 'hover', partKey: 'case' },
+  ]);
+  const frames = renderer.frames.length;
+  renderer.loop!(1300);
+  renderer.loop!(1400);
+  assert.equal(renderer.frames.length, frames);
+});
+
+test('direct focus and repeated focus are independent of selection; unavailable commands are discarded', async (t) => {
+  const { viewer, renderer } = setup(t);
+  viewer.focusPart('case');
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  assert.deepEqual(model.focusQueries, [], 'preload commands must not be replayed');
+  viewer.setHighlightedParts({ hovered: null, selected: 'exhaust_pipe' });
+  renderer.loop!(0);
+  const before = renderer.poses.at(-1)!.clone();
+  viewer.focusPart('body');
+  renderer.loop!(10);
+  assert.deepEqual(renderer.poses.at(-1), before);
+  viewer.focusPart('case');
+  renderer.loop!(20);
+  renderer.loop!(1220);
+  assert.deepEqual(model.highlights.at(-1), { hovered: null, selected: 'exhaust_pipe' });
+  viewer.focusPart('case');
+  assert.deepEqual(model.focusQueries, ['body', 'case', 'case']);
+  const frames = renderer.frames.length;
+  renderer.loop!(1300);
+  assert.equal(renderer.frames.length, frames, 'an attained pose should remain idle');
+  await viewer.dispose();
+  viewer.focusPart('case');
+  assert.equal(model.focusQueries.length, 3);
+});
+
+test('a zero-sized canvas pauses a flight, while a successful assembly commit cancels it', async (t) => {
+  const { viewer, renderer, container } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  viewer.focusPart('case');
+  renderer.loop!(0);
+  renderer.loop!(400);
+  const displayed = renderer.poses.at(-1)!.clone();
+  Object.assign(container, { clientWidth: 0 });
+  Observer.instances.at(-1)!.notify();
+  renderer.loop!(9000);
+  Object.assign(container, { clientWidth: 800 });
+  Observer.instances.at(-1)!.notify();
+  renderer.loop!(10000);
+  assert.deepEqual(renderer.poses.at(-1), displayed);
+  renderer.loop!(10800);
+  const controls = Controls.instances.at(-1)!;
+  controls.changes.push(true);
+  controls.dispatchEvent({ type: 'change' });
+  renderer.loop!(10810);
+  const failed = viewer.loadAssembly(manifest);
+  const rejection = assert.rejects(failed, /failed/);
+  viewer.focusPart('case');
+  renderer.loop!(10820);
+  const beforeFailure = renderer.poses.at(-1)!.clone();
+  Loader.requests[1]!.result.reject(new Error('failed'));
+  await rejection;
+  renderer.loop!(10900);
+  assert.ok(
+    renderer.poses.at(-1)!.distanceTo(beforeFailure) > 1e-5,
+    'failed load must preserve the active flight',
+  );
+  const replacement = viewer.loadAssembly(manifest);
+  Loader.requests[2]!.result.resolve(new Compiled('replacement'));
+  await replacement;
+  renderer.loop!(11000);
+  const frames = renderer.frames.length;
+  renderer.loop!(12000);
+  assert.equal(renderer.frames.length, frames, 'old flight must not continue after replacement');
 });

@@ -5,6 +5,7 @@ import { InteractionController } from './InteractionController.ts';
 import { SplatAssembly } from './SplatAssembly.ts';
 import type {
   AssemblyManifest,
+  CameraNavigationLimits,
   HighlightState,
   PartPointerEvent,
   UnsubscribeFn,
@@ -13,6 +14,7 @@ import type {
 /** DOM host for the viewer. Its layout determines the canvas size. */
 export interface SplatViewerOptions {
   readonly container: HTMLElement;
+  readonly navigationLimits?: CameraNavigationLimits;
 }
 
 /** Update includes camera/input work; render only draws the current scene state. */
@@ -47,6 +49,7 @@ export class SplatViewer<K extends string> {
     this.#container.appendChild(this.#renderer.domElement);
     this.#rig = new CameraRig({
       element: this.#renderer.domElement,
+      limits: options.navigationLimits,
       invalidate: this.#invalidate,
       onInteractivityChange: () => this.#interaction.invalidateView(),
     });
@@ -114,6 +117,17 @@ export class SplatViewer<K extends string> {
     this.#highlights = Object.freeze({ hovered: state.hovered, selected: state.selected });
     this.#assembly?.setHighlightedParts(this.#highlights);
     this.#requestRender();
+  }
+
+  /** Requests a part view independently of hover and selection. Missing parts are ignored. */
+  focusPart(key: K): void {
+    if (this.#disposed) {
+      return;
+    }
+    const target = this.#assembly?.getPartFocusTarget(key);
+    if (target) {
+      this.#rig.focus(target);
+    }
   }
 
   /** Subscribes to hit results. Selection remains owned by the application. */
@@ -209,6 +223,7 @@ export class SplatViewer<K extends string> {
     const width = this.#container.clientWidth;
     const height = this.#container.clientHeight;
     if (width === 0 || height === 0) {
+      this.#rig.pause();
       return;
     }
     this.#rig.resize(width, height);
@@ -229,7 +244,7 @@ export class SplatViewer<K extends string> {
     }
   }
 
-  #render = (): void => {
+  #render = (timeMs = performance.now()): void => {
     if (this.#state !== 'ready' || this.#frameRequest === 'none') {
       return;
     }
@@ -238,7 +253,7 @@ export class SplatViewer<K extends string> {
       return;
     }
     if (this.#frameRequest === 'update') {
-      const changed = this.#rig.update();
+      const changed = this.#rig.update(timeMs);
       // Camera/input work up to this point belongs to this frame. Later requests survive.
       this.#frameRequest = changed ? 'update' : 'none';
       this.#interaction.update();

@@ -1,8 +1,14 @@
-import type { PartDescriptor } from './contracts.ts';
+import type { PartDescriptor, PartViewPreset } from './contracts.ts';
+
+/** Identity and optional view data share the lifetime of the loaded assembly. */
+interface PartEntry {
+  readonly id: number;
+  readonly viewPreset: PartViewPreset | undefined;
+}
 
 /** Assembly-local byte IDs: 1–255 for interactive parts, zero for noninteractive parts. */
 export class PartRegistry<K extends string> {
-  #keyToId = new Map<K, number>();
+  #entries = new Map<K, PartEntry>();
   #idToKey: (K | null)[] = [null];
 
   constructor(parts: readonly PartDescriptor<K>[]) {
@@ -11,7 +17,7 @@ export class PartRegistry<K extends string> {
     }
 
     for (const part of parts) {
-      if (this.#keyToId.has(part.key)) {
+      if (this.#entries.has(part.key)) {
         throw new Error(`Duplicate part key: ${part.key}`);
       }
 
@@ -24,7 +30,27 @@ export class PartRegistry<K extends string> {
         throw new Error('An assembly supports at most 255 interactive parts.');
       }
 
-      this.#keyToId.set(part.key, id);
+      const preset = part.viewPreset;
+      if (
+        preset &&
+        (preset.direction.length !== 3 ||
+          !preset.direction.every(Number.isFinite) ||
+          Math.hypot(...preset.direction) === 0 ||
+          !Number.isFinite(Math.hypot(...preset.direction)) ||
+          !Number.isFinite(preset.distanceFactor ?? 1) ||
+          (preset.distanceFactor ?? 1) < 1)
+      ) {
+        throw new Error(`Invalid view preset for ${part.key}`);
+      }
+      this.#entries.set(part.key, {
+        id,
+        viewPreset: preset
+          ? Object.freeze({
+              direction: Object.freeze([...preset.direction]) as readonly [number, number, number],
+              distanceFactor: preset.distanceFactor ?? 1,
+            })
+          : undefined,
+      });
       if (part.interactive) {
         this.#idToKey.push(part.key);
       }
@@ -33,12 +59,19 @@ export class PartRegistry<K extends string> {
 
   /** Returns zero for an absent, noninteractive, or cleared part. */
   numericIdFor(key: K | null): number {
-    return key === null ? 0 : (this.#keyToId.get(key) ?? 0);
+    return key === null ? 0 : (this.#entries.get(key)?.id ?? 0);
+  }
+
+  /** Returns the immutable tuning snapshot; missing presets use automatic framing. */
+  viewPresetFor(key: K): PartViewPreset | undefined {
+    return this.#entries.get(key)?.viewPreset;
   }
 
   /** Iterates keys and byte IDs in manifest order without exposing the mutable map. */
-  [Symbol.iterator](): MapIterator<[K, number]> {
-    return this.#keyToId.entries();
+  *[Symbol.iterator](): Generator<[K, number]> {
+    for (const [key, entry] of this.#entries) {
+      yield [key, entry.id];
+    }
   }
 
   /** Resolves only interactive IDs; zero and unknown IDs yield null. */

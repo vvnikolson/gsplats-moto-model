@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { MathUtils, Sphere, Vector3 } from 'three/webgpu';
 import { CameraRig } from '../src/viewer/CameraRig.ts';
+import type { PartFocusTarget } from '../src/viewer/contracts.ts';
 
 /** Only the DOM is substituted; these tests run the installed OrbitControls. */
 class Surface extends EventTarget {
@@ -201,4 +202,177 @@ test('framing publishes one redraw after the final camera pose is ready', (t) =>
   assert.equal(redraws[0]!.interactive, true);
   assert.ok(redraws[0]!.position.distanceTo(fresh.camera.position) < 1e-12);
   assert.ok(redraws[0]!.world.distanceTo(fresh.camera.position) < 1e-12);
+});
+
+const sideLimits = { minPolarAngle: Math.PI / 3, maxPolarAngle: (2 * Math.PI) / 3 };
+
+function focusTarget(
+  center = new Vector3(1, 0, 0),
+  direction: Vector3 | null = new Vector3(-1, 0.1, 0),
+): PartFocusTarget {
+  return { bounds: new Sphere(center, 0.2), direction, distanceFactor: 1 };
+}
+
+function flightSetup(t: TestContext) {
+  const surface = new Surface();
+  const changes: boolean[] = [];
+  const rig = new CameraRig({
+    element: surface as unknown as HTMLElement,
+    limits: sideLimits,
+    invalidate: () => {},
+    onInteractivityChange: () => changes.push(rig.isInteractive),
+  });
+  t.after(() => rig.dispose());
+  rig.resize(800, 600);
+  rig.fitToSphere(new Sphere(new Vector3(), 2));
+  return { rig, surface, changes };
+}
+
+test('focus is deferred to update, fits a small part, and stops without damping drift', (t) => {
+  const { rig, changes } = flightSetup(t);
+  const before = rig.camera.position.clone();
+  const goal = focusTarget();
+  rig.focus(goal);
+  assert.deepEqual(rig.camera.position, before);
+  assert.equal(rig.isInteractive, false);
+  assert.equal(rig.update(0), true);
+  assert.ok(rig.camera.position.distanceTo(before) < 1e-12);
+  for (let time = 100; time < 1200; time += 100) {
+    assert.equal(rig.update(time), true);
+    const elevation = Math.asin(-rig.camera.getWorldDirection(new Vector3()).y);
+    assert.ok(Math.abs(elevation) <= Math.PI / 6 + 1e-12);
+  }
+  assert.equal(rig.update(1200), false);
+  assert.equal(rig.isInteractive, true);
+  assert.deepEqual(changes, [false, true]);
+  const distance = rig.camera.position.distanceTo(goal.bounds.center);
+  assert.ok(distance < 1, 'assembly minDistance must not block a close-up');
+  assert.ok(
+    rig.camera
+      .getWorldDirection(new Vector3())
+      .distanceTo(goal.direction!.clone().normalize().negate()) < 1e-12,
+  );
+  assert.ok(rig.camera.near < distance - goal.bounds.radius);
+  assert.ok(rig.camera.far > rig.camera.position.length() + 2);
+  const end = rig.camera.position.clone();
+  for (let time = 1300; time < 2000; time += 100) {
+    assert.equal(rig.update(time), false);
+    assert.deepEqual(rig.camera.position, end);
+  }
+  rig.focus(goal);
+  assert.equal(rig.isInteractive, true, 'repeating an attained view needs no excursion');
+});
+
+test('resize continues the flight to a fitted portrait view without extending its deadline', (t) => {
+  const { rig } = flightSetup(t);
+  const goal = focusTarget();
+  rig.focus(goal);
+  rig.update(0);
+  rig.update(400);
+  const displayed = rig.camera.position.clone();
+  for (const width of [700, 500, 300, 150]) {
+    rig.resize(width, 600);
+    assert.equal(rig.isInteractive, false);
+    assert.deepEqual(rig.camera.position, displayed);
+  }
+  rig.update(800);
+  assert.equal(rig.update(1200), false);
+  const horizontal = Math.atan(
+    Math.tan(MathUtils.degToRad(rig.camera.fov / 2)) * rig.camera.aspect,
+  );
+  assert.ok(
+    rig.camera.position.distanceTo(goal.bounds.center) * Math.sin(horizontal) >= goal.bounds.radius,
+  );
+  assert.equal(rig.isInteractive, true);
+});
+
+test('a hidden viewport pauses elapsed time rather than jumping to the endpoint', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.update(400);
+  const displayed = rig.camera.position.clone();
+  rig.pause();
+  rig.update(10000);
+  assert.ok(rig.camera.position.distanceTo(displayed) < 1e-12);
+  assert.equal(rig.update(10799), true);
+  assert.equal(rig.update(10800), false);
+});
+
+for (const input of ['mouse', 'touch', 'wheel']) {
+  test(`${input} interrupts a flight at its displayed pose and cannot resume it`, (t) => {
+    const { rig, surface } = flightSetup(t);
+    rig.focus(focusTarget());
+    rig.update(0);
+    rig.update(400);
+    const displayed = rig.camera.position.clone();
+    if (input === 'wheel') {
+      const wheel = new Event('wheel', { cancelable: true });
+      Object.assign(wheel, { deltaY: 0, deltaMode: 0, clientX: 100, clientY: 100 });
+      surface.dispatchEvent(wheel);
+    } else if (input === 'touch') {
+      const down = new Event('pointerdown');
+      Object.assign(down, {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 100,
+        clientY: 100,
+        pageX: 100,
+        pageY: 100,
+      });
+      surface.dispatchEvent(down);
+      pointer(surface.ownerDocument, 'pointerup', 100);
+    } else {
+      pointer(surface, 'pointerdown', 100);
+      pointer(surface.ownerDocument, 'pointerup', 100);
+    }
+    assert.ok(rig.camera.position.distanceTo(displayed) < 1e-12);
+    for (let time = 500; time <= 2500; time += 100) {
+      rig.update(time);
+    }
+    assert.ok(rig.camera.position.distanceTo(displayed) < 1e-10);
+    assert.equal(rig.isInteractive, true);
+    pointer(surface, 'pointerdown', 100);
+    pointer(surface.ownerDocument, 'pointermove', 120);
+    pointer(surface.ownerDocument, 'pointerup', 120);
+    rig.update(2600);
+    assert.ok(rig.camera.position.distanceTo(displayed) > 0.001, 'manual controls must still work');
+  });
+}
+
+test('an interrupted flight preserves speed on its next frame instead of freezing for a tick', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.update(399.99);
+  const before = rig.camera.position.clone();
+  rig.update(400);
+  const displayed = rig.camera.position.clone();
+  const incoming = displayed.clone().sub(before).multiplyScalar(100000);
+  rig.focus(focusTarget(new Vector3(-1, 0.1, 1), new Vector3(1, -0.2, 1)));
+  assert.deepEqual(rig.camera.position, displayed);
+  rig.update(400.01);
+  const outgoing = rig.camera.position.clone().sub(displayed).multiplyScalar(100000);
+  assert.ok(incoming.distanceTo(outgoing) < 0.01);
+});
+
+test('reframing and disposal cancel active flights; central fallback remains finite', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget(new Vector3(), null));
+  rig.update(0);
+  rig.update(1200);
+  assert.ok(rig.camera.position.toArray().every(Number.isFinite));
+  rig.focus(focusTarget());
+  rig.update(1300);
+  rig.fitToSphere(new Sphere(new Vector3(2, 1, 0), 3));
+  const fitted = rig.camera.position.clone();
+  assert.equal(rig.update(2000), false);
+  assert.deepEqual(rig.camera.position, fitted);
+  rig.focus(focusTarget());
+  rig.update(2100);
+  rig.dispose();
+  const disposed = rig.camera.position.clone();
+  assert.equal(rig.update(5000), false);
+  rig.focus(focusTarget());
+  assert.deepEqual(rig.camera.position, disposed);
 });

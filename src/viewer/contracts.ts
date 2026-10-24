@@ -1,9 +1,34 @@
+import type { Sphere, Vector3 } from 'three/webgpu';
+
+/** Optional view tuning in the same local coordinates as the SPZ files. */
+export interface PartViewPreset {
+  /** Points from the part toward the camera. Must be finite and nonzero. */
+  readonly direction: readonly [number, number, number];
+  /** Multiplies the fitted distance; defaults to one and cannot be smaller. */
+  readonly distanceFactor?: number;
+}
+
+/** Allowed orbit height, in radians measured down from the world's up axis. */
+export interface CameraNavigationLimits {
+  readonly minPolarAngle: number;
+  readonly maxPolarAngle: number;
+}
+
+/** A resolved view in world coordinates. The camera copies it when accepting a command. */
+export interface PartFocusTarget {
+  readonly bounds: Sphere;
+  /** Null lets the camera choose an outward view from the assembly center. */
+  readonly direction: Vector3 | null;
+  readonly distanceFactor: number;
+}
+
 /** One SPZ file in shared local coordinates. K comes from the application. */
 export interface PartDescriptor<K extends string> {
   readonly key: K;
   readonly url: string;
   /** Noninteractive splats still block pointer hits on parts behind them. */
   readonly interactive: boolean;
+  readonly viewPreset?: PartViewPreset;
 }
 
 /** Transform of the complete assembly. Rotation uses XYZ Euler angles in radians. */

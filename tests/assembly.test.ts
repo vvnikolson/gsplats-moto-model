@@ -314,6 +314,73 @@ test('invalid manifests fail before any network request', async () => {
   assert.equal(loads, 0);
 });
 
+test('view presets are optional, validated before I/O, and snapshotted with part identity', async () => {
+  let loads = 0;
+  const pending = deferred<BufferGeometry>();
+  const loader = new AssemblyLoader({
+    load: async () => {
+      loads++;
+      return pending.promise;
+    },
+  });
+  for (const preset of [
+    { direction: [0, 0, 0] as const },
+    { direction: [NaN, 1, 0] as const },
+    { direction: [1, 0, 0] as const, distanceFactor: 0.9 },
+    { direction: [1, 0, 0] as const, distanceFactor: Infinity },
+  ]) {
+    await assert.rejects(
+      loader.load(
+        {
+          parts: [{ key: 'case', url: 'case.spz', interactive: true, viewPreset: preset }],
+          rootTransform: { rotation: [0, 0, 0] },
+        },
+        new AbortController().signal,
+      ),
+      /view preset/,
+    );
+  }
+  assert.equal(loads, 0);
+  const direction: [number, number, number] = [1, 0, 0];
+  const preset = { direction, distanceFactor: 1.5 };
+  const loading = loader.load(
+    {
+      parts: [{ key: 'case', url: 'case.spz', interactive: true, viewPreset: preset }],
+      rootTransform: { rotation: [0, Math.PI / 2, 0], position: [2, 3, 4], scale: 2 },
+    },
+    new AbortController().signal,
+  );
+  direction[0] = 100;
+  preset.distanceFactor = 10;
+  pending.resolve(geometry(0));
+  const compiled = await loading;
+  const model = new SplatAssembly(compiled);
+  try {
+    const focus = model.getPartFocusTarget('case')!;
+    assert.equal(focus.distanceFactor, 1.5);
+    assert.ok(focus.direction!.distanceTo(new Vector3(0, 0, -1)) < 1e-12);
+    assert.ok(focus.bounds.center.distanceTo(new Vector3(2, 3, 4)) < 1e-12);
+    assert.equal(model.getPartFocusTarget('missing'), null);
+    focus.direction!.set(0, 1, 0);
+    focus.bounds.center.set(100, 100, 100);
+    assert.ok(
+      model.getPartFocusTarget('case')!.direction!.distanceTo(new Vector3(0, 0, -1)) < 1e-12,
+    );
+  } finally {
+    model.dispose();
+  }
+  const automatic = await new AssemblyLoader({ load: async () => geometry(0) }).load(
+    {
+      parts: [{ key: 'case', url: 'case.spz', interactive: true }],
+      rootTransform: { rotation: [0, 0, 0] },
+    },
+    new AbortController().signal,
+  );
+  const automaticModel = new SplatAssembly(automatic);
+  assert.equal(automaticModel.getPartFocusTarget('case')!.direction, null);
+  automaticModel.dispose();
+});
+
 test('255 interactive parts retain byte IDs with additional noninteractive parts', async (t) => {
   const compiled = await new AssemblyLoader({ load: async () => geometry(0) }).load(
     {

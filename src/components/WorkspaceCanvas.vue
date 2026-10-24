@@ -15,6 +15,7 @@ import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } f
 import { SplatViewer } from '@/viewer/SplatViewer';
 import type {
   AssemblyManifest,
+  CameraNavigationLimits,
   HighlightState,
   PartPointerEvent,
   UnsubscribeFn,
@@ -23,6 +24,8 @@ import type {
 /** Connects an application-owned assembly and highlight state to the viewer. */
 const props = defineProps<{
   manifest: AssemblyManifest<K>;
+  /** Fixed camera policy, applied when the viewer is created. */
+  navigationLimits?: CameraNavigationLimits;
   /** Reads application state synchronously, without waiting for a parent render. */
   highlights: () => HighlightState<K>;
 }>();
@@ -36,11 +39,21 @@ const loadError = shallowRef<Error | null>(null);
 let viewer: SplatViewer<K> | null = null;
 let unsubscribe: UnsubscribeFn | null = null;
 
+/** The component exposes a command, never the viewer's mutable camera or scene. */
+function focusPart(key: K): void {
+  viewer?.focusPart(key);
+}
+
+defineExpose({ focusPart });
+
 onMounted(() => {
   if (!containerRef.value) {
     return;
   }
-  const instance = new SplatViewer<K>({ container: containerRef.value });
+  const instance = new SplatViewer<K>({
+    container: containerRef.value,
+    navigationLimits: props.navigationLimits,
+  });
   viewer = instance;
   unsubscribe = instance.onPartPointerEvent((event) => emit('partPointerEvent', event));
 
