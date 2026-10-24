@@ -17,6 +17,8 @@ const FOCUS_RELATIVE_POSITION_TOLERANCE = 1e-7;
 const FOCUS_RELATIVE_LINEAR_SPEED_TOLERANCE = 1e-7;
 const FOCUS_ANGULAR_SPEED_TOLERANCE = 1e-7;
 const FOCUS_ROUNDOFF_MARGIN = 16 * Number.EPSILON;
+const MIN_ORBIT_RADIUS_FACTOR = 1.5;
+const MAX_OVERVIEW_DISTANCE_FACTOR = 2;
 
 /** A flight owns its goal, elapsed time, and last rendered timestamp together. */
 interface FlightState {
@@ -170,15 +172,11 @@ export class CameraRig {
       const radius = Math.max(sphere.radius, 0.01);
       const distance = this.#fitDistance(radius);
       this.camera.position.set(1, 0.35, 1).normalize().multiplyScalar(distance).add(sphere.center);
-      this.camera.near = Math.max(distance / 1000, 0.001);
-      this.camera.far = Math.max(distance * 10, 10);
-      controls.minDistance = radius * 1.1;
-      // A narrow portrait viewport may need more than eight radii to fit the model.
-      controls.maxDistance = Math.max(radius * 8, distance);
       controls.target.copy(sphere.center);
+      this.#updateDistanceLimits(sphere.radius);
       controls.saveState();
       controls.update();
-      this.camera.updateMatrixWorld();
+      this.#updateCamera();
     } finally {
       controls.enableDamping = true;
       this.#observeControls();
@@ -208,8 +206,7 @@ export class CameraRig {
         this.#controls.target.copy(pose.target);
         this.camera.position.copy(pose.target).add(this.#offset.setFromSpherical(pose.orbit));
         this.#controls.update();
-        this.#updateClipping(flight.goal.bounds.radius);
-        this.camera.updateMatrixWorld();
+        this.#updateCamera();
       } finally {
         this.#observeControls();
       }
@@ -228,7 +225,7 @@ export class CameraRig {
         this.#navigate('settled');
       }
     }
-    this.camera.updateMatrixWorld();
+    this.#updateCamera();
     return changed;
   }
 
@@ -345,24 +342,35 @@ export class CameraRig {
     }
   }
 
-  #updateClipping(partRadius: number): void {
-    this.camera.near = Math.max(Math.min(this.#bounds!.radius, partRadius) / 1000, 1e-5);
-    this.camera.far = Math.max(
-      10,
-      this.camera.position.distanceTo(this.#bounds!.center) + this.#bounds!.radius * 2,
-    );
-    this.camera.updateProjectionMatrix();
+  /** Commits world and projection matrices together for every navigation mode. */
+  #updateCamera(): void {
+    if (this.#bounds) {
+      const distance = this.camera.position.distanceTo(this.#controls.target);
+      this.camera.near = Math.max(Math.min(this.#bounds.radius, distance) / 1000, 1e-5);
+      this.camera.far = Math.max(
+        10,
+        this.camera.position.distanceTo(this.#bounds.center) + this.#bounds.radius * 2,
+      );
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.updateMatrixWorld();
   }
 
   #restoreNavigation(radius: number): void {
     this.#controls.enableDamping = true;
+    this.#updateDistanceLimits(radius);
+  }
+
+  /** One zoom policy for overview and focus; handoff always preserves the displayed pose. */
+  #updateDistanceLimits(radius: number): void {
+    const distance = this.camera.position.distanceTo(this.#controls.target);
     this.#controls.minDistance = Math.min(
-      Math.max(radius, 0.01) * 1.1,
-      this.camera.position.distanceTo(this.#controls.target),
+      Math.max(radius, 0.01) * MIN_ORBIT_RADIUS_FACTOR,
+      distance,
     );
     this.#controls.maxDistance = Math.max(
-      this.#bounds!.radius * 8,
-      this.camera.position.distanceTo(this.#controls.target),
+      this.#fitDistance(this.#bounds!.radius) * MAX_OVERVIEW_DISTANCE_FACTOR,
+      distance,
     );
   }
 

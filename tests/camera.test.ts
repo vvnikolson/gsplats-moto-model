@@ -31,6 +31,12 @@ function pointer(target: EventTarget, type: string, x: number, button = 0) {
   target.dispatchEvent(event);
 }
 
+function wheel(surface: Surface, deltaY: number): void {
+  const event = new Event('wheel', { cancelable: true });
+  Object.assign(event, { deltaY, deltaMode: 0, clientX: 100, clientY: 100 });
+  surface.dispatchEvent(event);
+}
+
 for (const aspect of [0.25, 4 / 3, 4]) {
   test(`framing contains the full sphere at aspect ${aspect}`, (t) => {
     const surface = new Surface();
@@ -227,6 +233,93 @@ function flightSetup(t: TestContext) {
   rig.fitToSphere(new Sphere(new Vector3(), 2));
   return { rig, surface, changes };
 }
+
+for (const radius of [0.02, 0.5]) {
+  for (const elapsed of [400, 1200]) {
+    test(`manual zoom keeps the assembly inside the depth range after focus radius ${radius} at ${elapsed}ms`, (t) => {
+      const { rig, surface } = flightSetup(t);
+      const goal = focusTarget();
+      goal.bounds.radius = radius;
+      rig.focus(goal);
+      rig.update(0);
+      rig.update(elapsed);
+      const start = rig.camera.position.clone();
+
+      for (let frame = 0; frame < 160; frame++) {
+        wheel(surface, 100);
+        rig.update(elapsed + (frame + 1) * 16);
+
+        const direction = rig.camera.getWorldDirection(new Vector3());
+        const farthest = direction.multiplyScalar(2).project(rig.camera);
+        assert.ok(farthest.z >= -1 && farthest.z <= 1, 'assembly far side must remain visible');
+      }
+      assert.ok(rig.camera.position.distanceTo(start) > 1, 'manual zoom must actually retreat');
+    });
+  }
+}
+
+for (const aspect of [0.25, 4 / 3]) {
+  for (const focusTime of [null, 400, 1200]) {
+    test(`zoom stops at visible bounds at aspect ${aspect} after focus ${focusTime}`, (t) => {
+      const { rig, surface } = flightSetup(t);
+      rig.resize(aspect * 600, 600);
+      const overview = new Sphere(new Vector3(), 2);
+      rig.fitToSphere(overview);
+      const overviewDistance = rig.camera.position.distanceTo(overview.center);
+      const goal = focusTarget();
+      if (focusTime !== null) {
+        rig.focus(goal);
+        rig.update(0);
+        rig.update(focusTime);
+      }
+      // Interrupt first so subsequent wheel input only changes the orbit distance.
+      wheel(surface, 0);
+      const direction = rig.camera.getWorldDirection(new Vector3());
+      for (let frame = 0; frame < 160; frame++) {
+        wheel(surface, -100);
+        rig.update(2000 + frame * 16);
+      }
+      const closest = rig.camera.position.clone();
+      wheel(surface, -1000);
+      rig.update(5000);
+      assert.ok(rig.camera.position.distanceTo(closest) < 1e-10, 'zoom-in must stop');
+      if (focusTime !== 400) {
+        const subject = focusTime === null ? overview : goal.bounds;
+        const distance = rig.camera.position.distanceTo(subject.center);
+        assert.ok(Math.abs(distance / subject.radius - 1.5) < 1e-10);
+        const front = subject.center.clone().addScaledVector(direction, -subject.radius);
+        const depth = front.project(rig.camera).z;
+        assert.ok(depth >= -1 && depth <= 1, 'nearest subject surface must not be clipped');
+      }
+      for (let frame = 0; frame < 160; frame++) {
+        wheel(surface, 100);
+        rig.update(6000 + frame * 16);
+        const farthest = direction.clone().multiplyScalar(overview.radius).project(rig.camera);
+        assert.ok(farthest.z >= -1 && farthest.z <= 1, 'assembly far side must not be clipped');
+      }
+      const farthest = rig.camera.position.clone();
+      wheel(surface, 1000);
+      rig.update(9000);
+      assert.ok(rig.camera.position.distanceTo(farthest) < 1e-10, 'zoom-out must stop');
+      const minimumDistance = (focusTime === null ? overview.radius : goal.bounds.radius) * 1.5;
+      assert.ok(
+        Math.abs(farthest.distanceTo(closest) - (2 * overviewDistance - minimumDistance)) < 1e-9,
+        'maximum retreat must use overview framing, including portrait viewports',
+      );
+    });
+  }
+}
+
+test('framing commits clipping to the projection before the first update', (t) => {
+  const { rig } = flightSetup(t);
+  const bounds = new Sphere(new Vector3(10, -3, 2), 200);
+  rig.fitToSphere(bounds);
+  const direction = rig.camera.getWorldDirection(new Vector3());
+  for (const depth of [-bounds.radius, bounds.radius]) {
+    const point = bounds.center.clone().addScaledVector(direction, depth).project(rig.camera);
+    assert.ok(point.z >= -1 && point.z <= 1, 'fitted bounds must be inside the depth range');
+  }
+});
 
 test('focus is deferred to update, fits a small part, and stops without damping drift', (t) => {
   const { rig, changes } = flightSetup(t);
