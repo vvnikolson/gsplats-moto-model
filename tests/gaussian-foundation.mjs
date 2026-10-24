@@ -11,6 +11,7 @@ import {
 import { Fn, instanceIndex, storage, vec4 } from 'three/tsl';
 import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { runMrtMaskChecks } from './mrt-mask.mjs';
 
 /** Two overlapping, differently colored splats make sorting observable in a pixel. */
 function splat(z, color, opacity) {
@@ -56,6 +57,7 @@ export async function runGaussianFoundationChecks() {
   const assembly = new SplatAssembly(compiled);
   const renderer = new WebGPURenderer({ antialias: false });
   const target = new RenderTarget(64, 64);
+  target.texture.name = 'output';
   target.texture.colorSpace = NoColorSpace;
   try {
     await renderer.init();
@@ -108,12 +110,14 @@ export async function runGaussianFoundationChecks() {
       ids.every((id, index) => id === indices[index]),
       'All byte IDs must survive GPU decoding and reordering.',
     );
+    renderer.setRenderTarget(null);
     return {
       front,
       back,
       byteIdsChecked: 256,
       reorderedLookupsChecked: ids.length,
       vertexOverrideRetained,
+      mrt: await runMrtMaskChecks(renderer),
     };
   } finally {
     renderer.setRenderTarget(null);

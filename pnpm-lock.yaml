@@ -4,16 +4,21 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  three@0.186.1:
+    hash: 1bd4e08f8338e0c83668719b240296a0f6a03331539dbf3fe4fae1765e721842
+    path: patches/three@0.186.1.patch
+
 importers:
 
   .:
     dependencies:
       '@types/three':
-        specifier: ^0.186.0
+        specifier: 0.186.0
         version: 0.186.0
       three:
-        specifier: ^0.186.1
-        version: 0.186.1
+        specifier: 0.186.1
+        version: 0.186.1(patch_hash=1bd4e08f8338e0c83668719b240296a0f6a03331539dbf3fe4fae1765e721842)
       vue:
         specifier: ^3.6.0-rc.13
         version: 3.6.0-rc.13(typescript@6.0.3)
@@ -2450,7 +2455,7 @@ snapshots:
 
   std-env@4.3.0: {}
 
-  three@0.186.1: {}
+  three@0.186.1(patch_hash=1bd4e08f8338e0c83668719b240296a0f6a03331539dbf3fe4fae1765e721842): {}
 
   tinybench@6.2.2: {}
 

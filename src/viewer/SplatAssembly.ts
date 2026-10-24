@@ -1,5 +1,5 @@
 import { Matrix3, Matrix4, Raycaster, Sphere, Vector3, type Node } from 'three/webgpu';
-import { ivec2, textureLoad, uint, uniform } from 'three/tsl';
+import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
 import type { HighlightState, PartFocusTarget } from './contracts.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
@@ -7,7 +7,7 @@ import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 /** One scene object and the resources belonging to its assembly. */
 export class SplatAssembly<K extends string> {
   readonly object: GaussianSplat;
-  /** Reserved shader inputs. The MRT bridge will consume these exact nodes. */
+  /** Both channels update together without rebuilding the shader. */
   readonly highlightUniforms = Object.freeze({
     hovered: uniform(0, 'uint'),
     selected: uniform(0, 'uint'),
@@ -23,6 +23,18 @@ export class SplatAssembly<K extends string> {
   constructor(compiled: CompiledSplatAssembly<K>) {
     this.#compiled = compiled;
     this.object = new GaussianSplat(compiled.mergedGeometry);
+    const partId = this.partIdNode(this.object.sourceIndexNode);
+    const interactive = partId.notEqual(0);
+    // Classify in the vertex stage. Every pixel of a splat keeps the same flags.
+    const flags = vec2(
+      interactive.and(partId.equal(this.highlightUniforms.hovered)).toFloat(),
+      interactive.and(partId.equal(this.highlightUniforms.selected)).toFloat(),
+    )
+      .toVarying()
+      .setInterpolation('flat');
+    // output.a includes the Gaussian footprint and density correction. Even body
+    // splats write this alpha so their zero flags attenuate masks behind them.
+    this.object.material.mrtNode = mrt({ output, mask: vec4(flags, 0, output.a) });
     const transform = compiled.rootTransform;
     this.object.rotation.set(...transform.rotation);
     this.object.position.set(...(transform.position ?? [0, 0, 0]));

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test, type TestContext } from 'node:test';
 import * as THREE from 'three/webgpu';
 import { computed, shallowRef, watch } from 'vue';
+import {
+  SplatFramePipeline,
+  type SplatFramePipelineOptions,
+} from '../src/viewer/SplatFramePipeline.ts';
 import type {
   AssemblyManifest,
   HighlightState,
@@ -96,6 +100,8 @@ class Renderer {
   removals = 0;
   frames: THREE.Object3D[][] = [];
   poses: THREE.Vector3[] = [];
+  target: THREE.RenderTarget | null = null;
+  mrt: THREE.MRTNode | null = null;
   constructor() {
     Renderer.instances.push(this);
   }
@@ -120,6 +126,21 @@ class Renderer {
   }
   setPixelRatio() {}
   setSize() {}
+  getDrawingBufferSize(target: THREE.Vector2) {
+    return target.set(800, 600);
+  }
+  getRenderTarget() {
+    return this.target;
+  }
+  setRenderTarget(target: THREE.RenderTarget | null) {
+    this.target = target;
+  }
+  getMRT() {
+    return this.mrt;
+  }
+  setMRT(mrt: THREE.MRTNode | null) {
+    this.mrt = mrt;
+  }
   async dispose() {
     this.disposals++;
     this.loop = null;
@@ -164,6 +185,20 @@ class Controls extends THREE.EventDispatcher<{ change: {}; start: {}; end: {} }>
 }
 
 // Mock only external effects. The actual viewer owns every tested state transition.
+class FramePipeline extends SplatFramePipeline {
+  #dependencies: SplatFramePipelineOptions;
+  constructor(options: SplatFramePipelineOptions) {
+    super(options);
+    this.#dependencies = options;
+  }
+  override render() {
+    // Keep the real preparation lifecycle; only replace the GPU draw.
+    this.#dependencies.renderer.render(this.#dependencies.scene, this.#dependencies.camera);
+  }
+}
+mock.module('../src/viewer/SplatFramePipeline.ts', {
+  namedExports: { SplatFramePipeline: FramePipeline },
+});
 mock.module('three/webgpu', { namedExports: { ...THREE, WebGPURenderer: Renderer } });
 mock.module('three/addons/controls/OrbitControls.js', {
   namedExports: { OrbitControls: Controls },
@@ -226,6 +261,34 @@ test('GPU preparation failure disposes the candidate and preserves the previous 
   assert.equal(previous.disposals, 0);
   renderer.loop!();
   assert.deepEqual(renderer.frames.at(-1), [previous.object]);
+});
+
+test('MRT preparation defers draws and restores renderer state after failure', async (t) => {
+  const { viewer, renderer } = setup(t);
+  await viewer.init();
+  renderer.loop!();
+  const frames = renderer.frames.length;
+  const originalTarget = new THREE.RenderTarget(7, 5);
+  const originalMRT = new THREE.MRTNode({});
+  renderer.setRenderTarget(originalTarget);
+  renderer.setMRT(originalMRT);
+  Renderer.deferCompile = true;
+  const loading = assert.rejects(viewer.loadAssembly(manifest), /shader failure/);
+  Loader.requests[0]!.result.resolve(new Compiled('candidate'));
+  await flush();
+  assert.notEqual(renderer.getRenderTarget(), originalTarget);
+  assert.equal(renderer.getRenderTarget()!.textures[1]!.name, 'mask');
+  assert.equal(renderer.getMRT()!.getBlendMode('mask').blending, THREE.MaterialBlending);
+  viewer.setHighlightedParts({ hovered: 'case', selected: null });
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames);
+  renderer.preparations[0]!.reject(new Error('shader failure'));
+  await loading;
+  assert.equal(renderer.getRenderTarget(), originalTarget);
+  assert.equal(renderer.getMRT(), originalMRT);
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames + 1);
+  originalTarget.dispose();
 });
 
 test('init failure frees loaded data without accidentally restarting the renderer in dispose', async (t) => {

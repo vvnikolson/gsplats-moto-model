@@ -1,0 +1,44 @@
+diff --git a/examples/jsm/objects/GaussianSplat.js b/examples/jsm/objects/GaussianSplat.js
+index 06d37fe6af583cf8cbdf8bd93565403bc3b94691..13c06d8c36d47ffebac7eceb48278ec5d312a981 100644
+--- a/examples/jsm/objects/GaussianSplat.js
++++ b/examples/jsm/objects/GaussianSplat.js
+@@ -144,6 +144,14 @@ class GaussianSplat extends Mesh {
+ 		 */
+ 		this.splatGeometry = splatGeometry;
+ 
++		/**
++		 * Original splat index for vertex-stage extensions. Follows the native draw order.
++		 *
++		 * @type {Node<uint>}
++		 * @readonly
++		 */
++		this.sourceIndexNode = materialNodes.sourceIndexNode;
++
+ 		/**
+ 		 * The bounding box of the splats. Can be computed via {@link GaussianSplat#computeBoundingBox}.
+ 		 *
+@@ -878,12 +886,14 @@ function createSphericalHarmonicsComputeNode( buffers, localCameraPosition ) {
+ 
+ function createMaterialNodes( buffers, sort, localCameraPosition ) {
+ 
++	// Share the lookup, not a shader variable scoped to one vertex function.
++	const sourceIndexNode = sort.orderRead.element( instanceIndex );
+ 	const splatUv = varyingProperty( 'vec2', 'vSplatUv' );
+ 	const splatColor = varyingProperty( 'vec4', 'vSplatColor' );
+ 
+ 	const createVertexNode = ( usePrecomputedSphericalHarmonics ) => Fn( () => {
+ 
+-		const splatIndex = sort.orderRead.element( instanceIndex ).toVar( 'splatIndex' );
++		const splatIndex = sourceIndexNode.toVar( 'splatIndex' );
+ 		const center = buffers.centerRead.element( splatIndex ).xyz.toVar( 'center' );
+ 		const covA = buffers.covarianceARead.element( splatIndex ).toVar( 'covA' );
+ 		const covB = buffers.covarianceBRead.element( splatIndex ).toVar( 'covB' );
+@@ -1017,7 +1027,7 @@ function createMaterialNodes( buffers, sort, localCameraPosition ) {
+ 
+ 	} )();
+ 
+-	return { vertexNode, sphericalHarmonicsVertexNode, fragmentNode };
++	return { vertexNode, sphericalHarmonicsVertexNode, fragmentNode, sourceIndexNode };
+ 
+ }
+ 

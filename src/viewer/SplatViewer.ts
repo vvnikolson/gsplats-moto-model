@@ -3,6 +3,7 @@ import { AssemblyLoader, SPZGeometrySource } from './AssemblyLoader.ts';
 import { CameraRig } from './CameraRig.ts';
 import { InteractionController } from './InteractionController.ts';
 import { SplatAssembly } from './SplatAssembly.ts';
+import { SplatFramePipeline } from './SplatFramePipeline.ts';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
@@ -26,6 +27,7 @@ export class SplatViewer<K extends string> {
   #scene = new THREE.Scene();
   #renderer: THREE.WebGPURenderer;
   #rig: CameraRig;
+  #pipeline: SplatFramePipeline;
   #loader = new AssemblyLoader(new SPZGeometrySource());
   #interaction: InteractionController<K>;
   #resizeObserver: ResizeObserver;
@@ -37,7 +39,6 @@ export class SplatViewer<K extends string> {
   #disposePromise: Promise<void> | null = null;
   #abortController: AbortController | null = null;
   #loads = new Set<Promise<void>>();
-  #compileQueue: Promise<void> = Promise.resolve();
   #frameRequest: FrameRequest = 'update';
   #raycaster = new THREE.Raycaster();
   #pointerNdc = new THREE.Vector2();
@@ -52,6 +53,12 @@ export class SplatViewer<K extends string> {
       limits: options.navigationLimits,
       invalidate: this.#invalidate,
       onInteractivityChange: () => this.#interaction.invalidateView(),
+    });
+    this.#pipeline = new SplatFramePipeline({
+      renderer: this.#renderer,
+      scene: this.#scene,
+      camera: this.#rig.camera,
+      invalidate: () => this.#requestRender(),
     });
     this.#applySize();
     this.#interaction = new InteractionController<K>({
@@ -197,14 +204,7 @@ export class SplatViewer<K extends string> {
     }
 
     try {
-      // Shader compilation shares renderer state, so overlapping loads prepare serially.
-      const preparation = this.#compileQueue.then(async () => {
-        signal.throwIfAborted();
-        await this.#renderer.compileAsync(candidate.object, this.#rig.camera, this.#scene);
-        signal.throwIfAborted();
-      });
-      this.#compileQueue = preparation.catch(() => {});
-      await preparation;
+      await this.#pipeline.prepare(candidate.object, signal);
       candidate.setHighlightedParts(this.#highlights);
       const previous = this.#assembly;
       this.#scene.add(candidate.object);
@@ -228,6 +228,7 @@ export class SplatViewer<K extends string> {
     }
     this.#rig.resize(width, height);
     this.#renderer.setSize(width, height);
+    this.#pipeline.resize();
   }
 
   /** Requests camera/input work, including requests made by pointer subscribers. */
@@ -248,6 +249,10 @@ export class SplatViewer<K extends string> {
     if (this.#state !== 'ready' || this.#frameRequest === 'none') {
       return;
     }
+    // Keep the request intact while compilation owns the MRT context.
+    if (!this.#pipeline.canRender) {
+      return;
+    }
     if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
       this.#frameRequest = 'none';
       return;
@@ -266,7 +271,7 @@ export class SplatViewer<K extends string> {
       this.#frameRequest = 'none';
     }
     // GaussianSplat alone owns sorting and SH updates in onBeforeRender.
-    this.#renderer.render(this.#scene, this.#rig.camera);
+    this.#pipeline.render();
   };
 
   #pick = (position: { clientX: number; clientY: number }): K | null => {
@@ -307,6 +312,7 @@ export class SplatViewer<K extends string> {
     try {
       this.#assembly?.dispose();
       this.#assembly = null;
+      await this.#pipeline.dispose();
       // Calling Renderer.dispose before successful init starts init again in this Three version.
       if (initialization?.status === 'fulfilled') {
         await this.#renderer.dispose();
