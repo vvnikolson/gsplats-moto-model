@@ -7,12 +7,28 @@ export interface FlightPose {
   readonly orbit: Spherical;
 }
 
-/** A pose and its speed, in world units or radians per second. */
+/** Caller-owned output. Sampling updates these values without replacing its vectors. */
 export interface FlightSample extends FlightPose {
+  /** Look-at speed in world units per second. */
   readonly targetVelocity: Vector3;
-  readonly radialVelocity: number;
-  readonly polarVelocity: number;
-  readonly azimuthVelocity: number;
+  /** World units per second. */
+  radialVelocity: number;
+  /** Radians per second. */
+  polarVelocity: number;
+  /** Radians per second. */
+  azimuthVelocity: number;
+}
+
+/** Allocates a sample once; each camera keeps its own output buffer. */
+export function createFlightSample(): FlightSample {
+  return {
+    target: new Vector3(),
+    orbit: new Spherical(),
+    targetVelocity: new Vector3(),
+    radialVelocity: 0,
+    polarVelocity: 0,
+    azimuthVelocity: 0,
+  };
 }
 
 /** Fixed inputs for one transition; the constructor snapshots all coordinates. */
@@ -73,27 +89,32 @@ export class CameraFlight {
     this.#azimuthTrack = track(from.orbit.theta, theta, from.azimuthVelocity, duration);
   }
 
-  /** Evaluates from absolute elapsed time, so the result does not depend on frame rate. */
-  sample(elapsedMs: number): FlightSample {
+  /** Writes into caller-owned output. Elapsed time makes playback independent of frame rate. */
+  sample(elapsedMs: number, output: FlightSample): FlightSample {
     const seconds = Math.max(0, elapsedMs) / 1000;
-    const x = evaluate(this.#targetTracks[0], seconds);
-    const y = evaluate(this.#targetTracks[1], seconds);
-    const z = evaluate(this.#targetTracks[2], seconds);
-    const [radius, radialVelocity] = evaluate(this.#radiusTrack, seconds);
-    const [phi, polarVelocity] = evaluate(this.#polarTrack, seconds);
-    const [theta, azimuthVelocity] = evaluate(this.#azimuthTrack, seconds);
     const u = Math.min(1, Math.max(0, elapsedMs / this.durationMs));
     // This bump and its speed are zero at both ends, including after retargeting.
     const bump = 16 * u * u * (1 - u) * (1 - u);
     const bumpSpeed = (32 * u * (1 - u) * (1 - 2 * u)) / (this.durationMs / 1000);
-    return {
-      target: new Vector3(x[0], y[0], z[0]),
-      targetVelocity: new Vector3(x[1], y[1], z[1]),
-      orbit: new Spherical(radius + this.#arcHeight * bump, phi, theta),
-      radialVelocity: radialVelocity + this.#arcHeight * bumpSpeed,
-      polarVelocity,
-      azimuthVelocity,
-    };
+    output.target.set(
+      positionAt(this.#targetTracks[0], seconds),
+      positionAt(this.#targetTracks[1], seconds),
+      positionAt(this.#targetTracks[2], seconds),
+    );
+    output.targetVelocity.set(
+      speedAt(this.#targetTracks[0], seconds),
+      speedAt(this.#targetTracks[1], seconds),
+      speedAt(this.#targetTracks[2], seconds),
+    );
+    output.orbit.set(
+      positionAt(this.#radiusTrack, seconds) + this.#arcHeight * bump,
+      positionAt(this.#polarTrack, seconds),
+      positionAt(this.#azimuthTrack, seconds),
+    );
+    output.radialVelocity = speedAt(this.#radiusTrack, seconds) + this.#arcHeight * bumpSpeed;
+    output.polarVelocity = speedAt(this.#polarTrack, seconds);
+    output.azimuthVelocity = speedAt(this.#azimuthTrack, seconds);
+    return output;
   }
 }
 
@@ -113,15 +134,20 @@ function track(
   return { from, to, velocity, duration: boundedDuration };
 }
 
-function evaluate(value: Track, seconds: number): readonly [number, number] {
+function positionAt(value: Track, seconds: number): number {
   const { from, to, velocity, duration } = value;
   if (seconds >= duration) {
-    return [to, 0];
+    return to;
   }
   const u = seconds / duration;
-  const delta = to - from;
-  return [
-    from + delta * u * u * (3 - 2 * u) + velocity * duration * u * (1 - u) * (1 - u),
-    (delta * 6 * u * (1 - u)) / duration + velocity * (1 - u) * (1 - 3 * u),
-  ];
+  return from + (to - from) * u * u * (3 - 2 * u) + velocity * duration * u * (1 - u) * (1 - u);
+}
+
+function speedAt(value: Track, seconds: number): number {
+  const { from, to, velocity, duration } = value;
+  if (seconds >= duration) {
+    return 0;
+  }
+  const u = seconds / duration;
+  return ((to - from) * 6 * u * (1 - u)) / duration + velocity * (1 - u) * (1 - 3 * u);
 }

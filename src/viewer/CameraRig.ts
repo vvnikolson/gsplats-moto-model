@@ -1,11 +1,22 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Sphere } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CameraFlight, type FlightPose, type FlightSample } from './CameraFlight.ts';
+import {
+  CameraFlight,
+  createFlightSample,
+  type FlightPose,
+  type FlightSample,
+} from './CameraFlight.ts';
 import type { CameraNavigationLimits, PartFocusTarget } from './contracts.ts';
 
 /** Armed means pressed without motion; settling means inertia after release. */
 type NavigationState = 'idle' | 'armed' | 'moving' | 'settling';
 type NavigationEvent = 'start' | 'change' | 'end' | 'settled' | 'reset';
+
+// Position and linear speed scale with the view; angular speed stays in radians per second.
+const FOCUS_RELATIVE_POSITION_TOLERANCE = 1e-7;
+const FOCUS_RELATIVE_LINEAR_SPEED_TOLERANCE = 1e-7;
+const FOCUS_ANGULAR_SPEED_TOLERANCE = 1e-7;
+const FOCUS_ROUNDOFF_MARGIN = 16 * Number.EPSILON;
 
 /** A flight owns its goal, elapsed time, and last rendered timestamp together. */
 interface FlightState {
@@ -49,6 +60,10 @@ export class CameraRig {
   #limits: CameraNavigationLimits;
   #bounds: Sphere | null = null;
   #inputListeners = new AbortController();
+  #sample = createFlightSample();
+  #offset = new Vector3();
+  #resetPosition = new Vector3();
+  #resetTarget = new Vector3();
 
   constructor(options: CameraRigOptions) {
     this.#options = options;
@@ -88,7 +103,7 @@ export class CameraRig {
       // Keep the displayed pose, speed, and remaining time. Only the goal distance changes.
       this.#navigation = this.#createFlight(
         flight.goal,
-        flight.path.sample(flight.elapsedMs),
+        flight.path.sample(flight.elapsedMs, this.#sample),
         Math.max(1, flight.path.durationMs - flight.elapsedMs),
         flight.lastTime,
       );
@@ -114,19 +129,26 @@ export class CameraRig {
       distanceFactor: target.distanceFactor,
     };
     const current = typeof this.#navigation === 'object' ? this.#navigation : null;
-    const from = current ? current.path.sample(current.elapsedMs) : this.#readPose();
+    const from = current ? current.path.sample(current.elapsedMs, this.#sample) : this.#readPose();
     const flight = this.#createFlight(goal, from, 1200, current?.lastTime ?? null);
-    const end = flight.path.sample(flight.path.durationMs);
+    const end = flight.path.sample(flight.path.durationMs, createFlightSample());
+    const viewScale = Math.max(from.orbit.radius, end.orbit.radius);
+    // Size sets the visual tolerance. World coordinates only cover rounding far from the origin.
+    const positionTolerance = Math.max(
+      viewScale * FOCUS_RELATIVE_POSITION_TOLERANCE,
+      Math.max(from.target.length(), end.target.length()) * FOCUS_ROUNDOFF_MARGIN,
+    );
+    const linearSpeedTolerance = viewScale * FOCUS_RELATIVE_LINEAR_SPEED_TOLERANCE;
     if (
-      from.target.distanceToSquared(end.target) < 1e-16 &&
-      new Vector3()
+      from.target.distanceToSquared(end.target) <= positionTolerance ** 2 &&
+      this.#offset
         .setFromSpherical(from.orbit)
-        .distanceToSquared(new Vector3().setFromSpherical(end.orbit)) < 1e-16 &&
-      from.targetVelocity.lengthSq() +
-        from.radialVelocity ** 2 +
-        from.polarVelocity ** 2 +
-        from.azimuthVelocity ** 2 <
-        1e-16
+        .distanceToSquared(new Vector3().setFromSpherical(end.orbit)) <=
+        positionTolerance ** 2 &&
+      from.targetVelocity.lengthSq() <= linearSpeedTolerance ** 2 &&
+      Math.abs(from.radialVelocity) <= linearSpeedTolerance &&
+      Math.abs(from.polarVelocity) <= FOCUS_ANGULAR_SPEED_TOLERANCE &&
+      Math.abs(from.azimuthVelocity) <= FOCUS_ANGULAR_SPEED_TOLERANCE
     ) {
       return;
     }
@@ -177,14 +199,14 @@ export class CameraRig {
         );
       }
       flight.lastTime = timeMs;
-      const pose = flight.path.sample(flight.elapsedMs);
+      const pose = flight.path.sample(flight.elapsedMs, this.#sample);
       this.#unobserveControls();
       try {
         this.#controls.enableDamping = false;
         this.#controls.minDistance = 1e-6;
         this.#controls.maxDistance = Infinity;
         this.#controls.target.copy(pose.target);
-        this.camera.position.copy(pose.target).add(new Vector3().setFromSpherical(pose.orbit));
+        this.camera.position.copy(pose.target).add(this.#offset.setFromSpherical(pose.orbit));
         this.#controls.update();
         this.#updateClipping(flight.goal.bounds.radius);
         this.camera.updateMatrixWorld();
@@ -263,16 +285,15 @@ export class CameraRig {
   }
 
   #readPose(): FlightSample {
-    return {
-      target: this.#controls.target.clone(),
-      orbit: new Spherical().setFromVector3(
-        this.camera.position.clone().sub(this.#controls.target),
-      ),
-      targetVelocity: new Vector3(),
-      radialVelocity: 0,
-      polarVelocity: 0,
-      azimuthVelocity: 0,
-    };
+    this.#sample.target.copy(this.#controls.target);
+    this.#sample.orbit.setFromVector3(
+      this.#offset.subVectors(this.camera.position, this.#controls.target),
+    );
+    this.#sample.targetVelocity.set(0, 0, 0);
+    this.#sample.radialVelocity = 0;
+    this.#sample.polarVelocity = 0;
+    this.#sample.azimuthVelocity = 0;
+    return this.#sample;
   }
 
   #createFlight(
@@ -307,16 +328,16 @@ export class CameraRig {
   }
 
   #resetControls(): void {
-    const position = this.camera.position.clone();
-    const target = this.#controls.target.clone();
+    this.#resetPosition.copy(this.camera.position);
+    this.#resetTarget.copy(this.#controls.target);
     this.#unobserveControls();
     this.#controls.disconnect();
     try {
       // Drain old damping, then restore the displayed pose before any render or callback.
       this.#controls.enableDamping = false;
       this.#controls.update();
-      this.camera.position.copy(position);
-      this.#controls.target.copy(target);
+      this.camera.position.copy(this.#resetPosition);
+      this.#controls.target.copy(this.#resetTarget);
       this.#controls.update();
     } finally {
       this.#controls.connect(this.#options.element);

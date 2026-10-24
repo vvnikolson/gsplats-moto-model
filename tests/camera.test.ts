@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { MathUtils, Sphere, Vector3 } from 'three/webgpu';
+import { MathUtils, Sphere, Spherical, Vector3 } from 'three/webgpu';
 import { CameraRig } from '../src/viewer/CameraRig.ts';
 import type { PartFocusTarget } from '../src/viewer/contracts.ts';
 
@@ -376,3 +376,95 @@ test('reframing and disposal cancel active flights; central fallback remains fin
   rig.focus(focusTarget());
   assert.deepEqual(rig.camera.position, disposed);
 });
+
+for (const scale of [1e-4, 15, 1e8]) {
+  test(`repeated focus stays idle at scale ${scale} without hiding an actual view change`, (t) => {
+    const { rig } = flightSetup(t);
+    rig.fitToSphere(new Sphere(new Vector3(), scale));
+    let seed = 12345;
+    const random = () => {
+      seed = (1664525 * seed + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    for (let index = 0; index < 128; index++) {
+      const goal = {
+        bounds: new Sphere(
+          new Vector3((random() - 0.5) * scale, (random() - 0.5) * scale, (random() - 0.5) * scale),
+          scale * (0.02 + random() * 0.2),
+        ),
+        direction: new Vector3(random() - 0.5, random() - 0.5, random() - 0.5).normalize(),
+        distanceFactor: 1,
+      };
+      rig.focus(goal);
+      rig.update(index * 2000);
+      rig.update(index * 2000 + 1200);
+      rig.focus(goal);
+      assert.equal(rig.isInteractive, true, `repeat ${index} must not start a phantom flight`);
+    }
+    const goal = focusTarget(new Vector3(scale * 0.25, 0, 0));
+    goal.bounds.radius = scale * 0.1;
+    rig.focus(goal);
+    assert.equal(rig.isInteractive, false, 'a meaningful view change must still start a flight');
+  });
+}
+
+test('repeated focus tolerates rounding of a small model far from the world origin', (t) => {
+  const { rig } = flightSetup(t);
+  const center = new Vector3(1e12, -1e12, 1e12);
+  rig.fitToSphere(new Sphere(center, 1));
+  const goal = focusTarget(center.clone().add(new Vector3(0.1, 0.2, 0.3)));
+  rig.focus(goal);
+  rig.update(0);
+  rig.update(1200);
+  const end = rig.camera.position.clone();
+  rig.focus(goal);
+  assert.equal(rig.isInteractive, true);
+  assert.deepEqual(rig.camera.position, end);
+});
+
+for (const scale of [1e-4, 1, 1e8]) {
+  test(`linear speed is judged against view size at scale ${scale}`, (t) => {
+    const { rig } = flightSetup(t);
+    rig.fitToSphere(new Sphere(new Vector3(), scale));
+    rig.focus({
+      bounds: new Sphere(new Vector3(scale, 0, 0), scale),
+      direction: new Vector3(1, 0.35, 1),
+      distanceFactor: 1,
+    });
+    rig.update(0);
+    rig.update(1199.99);
+    rig.focus({
+      bounds: new Sphere(new Vector3(scale, 0, 0), scale),
+      direction: new Vector3(1, 0.35, 1),
+      distanceFactor: 1,
+    });
+    rig.update(1200);
+    assert.equal(
+      rig.isInteractive,
+      false,
+      'remaining linear speed must be carried into the new flight',
+    );
+  });
+
+  test(`angular rest tolerance does not change with model scale ${scale}`, (t) => {
+    const { rig } = flightSetup(t);
+    rig.fitToSphere(new Sphere(new Vector3(), scale));
+    const orbit = new Spherical().setFromVector3(rig.camera.position);
+    orbit.theta += 0.001;
+    const goal = {
+      bounds: new Sphere(new Vector3(), scale),
+      direction: new Vector3().setFromSpherical(orbit),
+      distanceFactor: 1,
+    };
+    rig.focus(goal);
+    rig.update(0);
+    rig.update(1199.99);
+    rig.focus(goal);
+    rig.update(1200);
+    assert.equal(
+      rig.isInteractive,
+      true,
+      'a nearly resting turn should finish on its original deadline',
+    );
+  });
+}
