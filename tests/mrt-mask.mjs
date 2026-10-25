@@ -2,6 +2,10 @@ import {
   BufferAttribute,
   BufferGeometry,
   DataUtils,
+  HalfFloatType,
+  LinearSRGBColorSpace,
+  NoColorSpace,
+  NoToneMapping,
   PerspectiveCamera,
   RenderTarget,
   Scene,
@@ -45,7 +49,59 @@ async function pixel(renderer, target, attachment) {
   return Array.from(values, (value) => DataUtils.fromHalfFloat(value));
 }
 
-/** Checks the production MRT and blit, with and without the native SH compute path. */
+/** Checks a one-pixel exterior band around the thresholded mask, including RGBA preservation. */
+async function checkComposite(renderer, target, composite) {
+  const { width, height } = target;
+  const read = async (source, attachment = 0) => {
+    const values = await renderer.readRenderTargetPixelsAsync(
+      source,
+      0,
+      0,
+      width,
+      height,
+      attachment,
+    );
+    // Three's WebGPU readback retains 256-byte row padding; these targets are RGBA16F.
+    const stride = Math.ceil((width * 8) / 256) * 128;
+    const decoded = new Float32Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let channel = 0; channel < width * 4; channel++) {
+        decoded[y * width * 4 + channel] = DataUtils.fromHalfFloat(values[y * stride + channel]);
+      }
+    }
+    return decoded;
+  };
+  const color = await read(target);
+  const mask = await read(target, 1);
+  const screen = await read(composite);
+  const hover = (x, y) =>
+    // Match the dense-core contract independently of the production TSL graph.
+    mask[
+      (Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))) * 4
+    ] >= 0.55;
+  let edges = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const outlined =
+        !hover(x, y) && (hover(x, y + 1) || hover(x, y - 1) || hover(x - 1, y) || hover(x + 1, y));
+      if (outlined) {
+        edges++;
+      }
+      const offset = (y * width + x) * 4;
+      for (let channel = 0; channel < 4; channel++) {
+        const expected = outlined ? [0, 1, 1, 1][channel] : color[offset + channel];
+        check(
+          Math.abs(screen[offset + channel] - expected) < 0.002,
+          `Composite mismatch at (${x}, ${y}), channel ${channel}, exterior ${outlined}: ` +
+            `expected ${expected}, got ${screen[offset + channel]}.`,
+        );
+      }
+    }
+  }
+  return { edges, pixels: width * height };
+}
+
+/** Checks the production MRT and composite, with and without native SH compute. */
 export async function runMrtMaskChecks(renderer) {
   const results = [];
   for (const sphericalHarmonics of [false, true]) {
@@ -67,15 +123,30 @@ export async function runMrtMaskChecks(renderer) {
     const scene = new Scene();
     scene.add(assembly.object);
     const camera = new PerspectiveCamera(50, 1, 0.01, 10);
+    const originalColorSpace = renderer.outputColorSpace;
+    const originalToneMapping = renderer.toneMapping;
+    const originalAutoReset = renderer.info.autoReset;
+    renderer.outputColorSpace = LinearSRGBColorSpace;
+    renderer.toneMapping = NoToneMapping;
+    renderer.info.autoReset = false;
     const pipeline = new SplatFramePipeline({ renderer, scene, camera, invalidate() {} });
-    const blit = new RenderTarget(64, 64);
+    const composite = new RenderTarget(64, 64, { type: HalfFloatType });
+    composite.texture.colorSpace = NoColorSpace;
     const originalRender = renderer.render;
     let target;
     let sceneDraws = 0;
     const draw = async () => {
       // PassNode updates once per animation frame, just like the viewer.
       await new Promise(requestAnimationFrame);
+      const before = sceneDraws;
+      renderer.info.reset();
       pipeline.render();
+      check(sceneDraws === before + 1, 'The pipeline must draw the assembly exactly once.');
+      check(
+        renderer.info.render.drawCalls === 2,
+        'Each frame needs one scene and one fullscreen draw.',
+      );
+      return checkComposite(renderer, target, composite);
     };
     // Observe the public render boundary; never inspect GaussianSplat's buffers.
     renderer.render = function (drawScene, drawCamera) {
@@ -93,9 +164,8 @@ export async function runMrtMaskChecks(renderer) {
       camera.updateMatrixWorld();
       await pipeline.prepare(assembly.object, new AbortController().signal);
       assembly.setHighlightedParts({ hovered: 'far', selected: 'near' });
-      renderer.setRenderTarget(blit);
-      await draw();
-      check(sceneDraws === 1, 'The pipeline must draw the assembly exactly once.');
+      renderer.setRenderTarget(composite);
+      const front = await draw();
       const frontColor = await pixel(renderer, target, 0);
       const frontMask = await pixel(renderer, target, 1);
       for (const channel of [0, 1, 3]) {
@@ -108,13 +178,11 @@ export async function runMrtMaskChecks(renderer) {
         frontMask[0] < 0.02 && frontMask[1] > 0.8,
         'Body and near splats must hide the far part.',
       );
-      const screen = Array.from(await renderer.readRenderTargetPixelsAsync(blit, 32, 32, 1, 1));
-      check(screen[0] === screen[1] && screen[1] === screen[2], 'Debug output must be grayscale.');
-
       camera.position.set(0, 0, -3);
       camera.lookAt(0, 0, 0.4);
       camera.updateMatrixWorld();
-      await draw();
+      const back = await draw();
+      check(back.edges > 0, 'A visible hovered part must produce cyan edges.');
       const backColor = await pixel(renderer, target, 0);
       const backMask = await pixel(renderer, target, 1);
       check(backMask[0] > 0.8 && backMask[1] < 0.02, 'Mask IDs must follow native sorting.');
@@ -124,37 +192,84 @@ export async function runMrtMaskChecks(renderer) {
       );
 
       assembly.setHighlightedParts({ hovered: 'far', selected: 'far' });
-      await draw();
+      const coincident = await draw();
+      check(coincident.edges === back.edges, 'Selection must not change the hover outline.');
       const same = await pixel(renderer, target, 1);
       check(same[0] > 0.8 && same[0] === same[1], 'Hover and selection may name the same part.');
 
       assembly.setHighlightedParts({ hovered: 'body', selected: null });
-      await draw();
+      check((await draw()).edges === 0, 'The body must never produce an outline.');
       const cleared = await pixel(renderer, target, 1);
       check(
         cleared[0] === 0 && cleared[1] === 0,
         `ID zero must never highlight the body: ${cleared.join(', ')}.`,
       );
-      results.push({ sphericalHarmonics, frontMask, backMask, screen, cleared, sceneDraws });
-      renderer.setPixelRatio(1.5);
-      renderer.setSize(65, 33);
-      pipeline.resize();
+      assembly.setHighlightedParts({ hovered: null, selected: 'far' });
+      check((await draw()).edges === 0, 'Selection alone must preserve the scene color.');
+      assembly.setHighlightedParts({ hovered: 'near', selected: 'far' });
       await draw();
+      assembly.setHighlightedParts({ hovered: null, selected: null });
+      check((await draw()).edges === 0, 'Clearing hover must remove every outline pixel.');
+
+      camera.position.set(0, 0, 3);
+      camera.lookAt(0, 0, 0.4);
+      camera.updateMatrixWorld();
+      assembly.setHighlightedParts({ hovered: 'near', selected: null });
+      const resized = [];
+      for (const ratio of [1, 1.5, 2]) {
+        renderer.setPixelRatio(ratio);
+        renderer.setSize(65, 33);
+        pipeline.resize();
+        const width = Math.floor(65 * ratio);
+        const height = Math.floor(33 * ratio);
+        composite.setSize(width, height);
+        const result = await draw();
+        check(
+          target.width === width && target.height === height,
+          'MRT must use drawing-buffer pixels.',
+        );
+        check(result.edges > 0, 'The outline must survive resize and DPR changes.');
+        resized.push({ ratio, ...result });
+      }
+
+      renderer.setPixelRatio(1);
+      renderer.setSize(64, 64);
+      pipeline.resize();
+      composite.setSize(64, 64);
+      assembly.object.position.x = 1.2;
+      assembly.object.updateMatrixWorld();
+      const clipped = await draw();
+      const boundary = await renderer.readRenderTargetPixelsAsync(target, 63, 32, 1, 1, 1);
       check(
-        target.width === 97 && target.height === 49,
-        'MRT resize must use drawing-buffer pixels.',
+        DataUtils.fromHalfFloat(boundary[0]) > 0.01,
+        'The clamp fixture must touch the image edge.',
       );
+      check(clipped.edges > 0, 'The clipped hovered part must retain its outline.');
+      results.push({
+        sphericalHarmonics,
+        frontMask,
+        backMask,
+        cleared,
+        front,
+        back,
+        resized,
+        clipped,
+        sceneDraws,
+      });
     } finally {
       renderer.render = originalRender;
       renderer.setRenderTarget(null);
       await pipeline.dispose();
-      blit.dispose();
+      composite.dispose();
       assembly.dispose();
       renderer.setPixelRatio(1);
+      renderer.outputColorSpace = originalColorSpace;
+      renderer.toneMapping = originalToneMapping;
+      renderer.info.autoReset = originalAutoReset;
     }
     check(
       renderer.info.memory.renderTargets === targetCount,
-      'MRT and blit targets must be released.',
+      'MRT and composite targets must be released.',
     );
   }
   return results;

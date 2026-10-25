@@ -6,13 +6,14 @@ import {
   RenderPipeline,
   Vector2,
   type Camera,
+  type Node,
   type Object3D,
   type Scene,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { mrt, output, pass, vec4 } from 'three/tsl';
+import { Fn, float, max, mrt, output, pass, step, textureSize, uv, vec2, vec4 } from 'three/tsl';
 
-/** Fixed dependencies for the scene pass and its grayscale mask output. */
+/** Fixed dependencies for the scene pass and hover-outline composite. */
 export interface SplatFramePipelineOptions {
   readonly renderer: WebGPURenderer;
   readonly scene: Scene;
@@ -21,7 +22,7 @@ export interface SplatFramePipelineOptions {
   readonly invalidate: () => void;
 }
 
-/** Owns one color/mask pass and a fullscreen hover-mask blit. */
+/** Owns one color/mask pass and a fullscreen hover-outline composite. */
 export class SplatFramePipeline {
   #options: SplatFramePipelineOptions;
   #scenePass;
@@ -44,7 +45,28 @@ export class SplatFramePipeline {
         .setBlendMode('mask', new BlendMode(MaterialBlending))
         .setClearColor('mask', 0, 0),
     );
-    this.#pipeline = new RenderPipeline(options.renderer, vec4(mask.r, mask.r, mask.r, 1));
+    const color = this.#scenePass.getTextureNode('output');
+    const composite = Fn(() => {
+      // A small majority margin rejects faint fringes and weak occlusion leaks.
+      const threshold = float(0.55);
+      // Opaque cyan keeps the contour distinct from the underlying scene.
+      const outlineColor = vec4(0, 1, 1, 1);
+      // @types/three omits TextureSizeNode's uvec2 result and TSL extensions.
+      const size = textureSize(mask) as unknown as Node<'uvec2'>;
+      // One physical mask pixel bounds the exterior band across resize and DPR.
+      const texel = vec2(1).div(size).toVar();
+      const coords = uv();
+      const binarize = (value: Node<'float'>) => step(threshold, value);
+      const center = binarize(mask.sample(coords).r);
+      const up = binarize(mask.sample(coords.add(vec2(0, texel.y))).r);
+      const down = binarize(mask.sample(coords.sub(vec2(0, texel.y))).r);
+      const left = binarize(mask.sample(coords.sub(vec2(texel.x, 0))).r);
+      const right = binarize(mask.sample(coords.add(vec2(texel.x, 0))).r);
+      const neighborMax = max(max(up, down), max(left, right));
+      const isEdge = center.equal(0).and(neighborMax.equal(1));
+      return isEdge.select(outlineColor, color.sample(coords));
+    });
+    this.#pipeline = new RenderPipeline(options.renderer, composite());
   }
 
   /** A preparation owns renderer state until its asynchronous work has settled. */
@@ -93,12 +115,12 @@ export class SplatFramePipeline {
     this.#scenePass.setSize(this.#size.x, this.#size.y);
   }
 
-  /** Draws the scene once; PassNode runs it before the mask is sampled. */
+  /** Draws the scene once; PassNode runs it before compositing color and mask. */
   render(): void {
     this.#pipeline.render();
   }
 
-  /** Releases the pass targets and blit material after queued preparations finish. */
+  /** Releases the pass targets and composite material after queued preparations finish. */
   dispose(): Promise<void> {
     return (this.#disposePromise ??= this.#release());
   }
