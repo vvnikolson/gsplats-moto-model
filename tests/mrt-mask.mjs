@@ -49,7 +49,7 @@ async function pixel(renderer, target, attachment) {
   return Array.from(values, (value) => DataUtils.fromHalfFloat(value));
 }
 
-/** Checks a one-pixel exterior band around the thresholded mask, including RGBA preservation. */
+/** Checks fractional contour coverage against CPU quad derivatives of the actual mask. */
 async function checkComposite(renderer, target, composite) {
   const { width, height } = target;
   const read = async (source, attachment = 0) => {
@@ -75,30 +75,58 @@ async function checkComposite(renderer, target, composite) {
   const mask = await read(target, 1);
   const screen = await read(composite);
   const hover = (x, y) =>
-    // Match the dense-core contract independently of the production TSL graph.
-    mask[
-      (Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))) * 4
-    ] >= 0.55;
-  let edges = 0;
+    mask[(Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))) * 4];
+  const expanded = (x, y) =>
+    Math.max(hover(x, y), hover(x, y + 1), hover(x, y - 1), hover(x - 1, y), hover(x + 1, y));
+  // WGSL permits fine or coarse derivatives. A reference must match one consistent
+  // quad policy across the whole capture, rather than choose per-pixel tolerances.
+  const references = [];
+  for (const dx of ['fine', 0, 1]) {
+    for (const dy of ['fine', 0, 1]) {
+      references.push({ dx, dy, error: 0, edges: 0, partialEdges: 0, mismatch: '' });
+    }
+  }
+  const coverage = (field, x, y, reference) => {
+    const quadX = x - (x % 2);
+    const quadY = y - (y % 2);
+    const row = reference.dx === 'fine' ? y : quadY + reference.dx;
+    const column = reference.dy === 'fine' ? x : quadX + reference.dy;
+    const dx = Math.abs(field(quadX + 1, row) - field(quadX, row));
+    const dy = Math.abs(field(column, quadY + 1) - field(column, quadY));
+    const halfWidth = Math.max(dx + dy, 1e-6) * 0.5;
+    const t = Math.max(0, Math.min(1, (field(x, y) - (0.55 - halfWidth)) / (2 * halfWidth)));
+    return t * t * (3 - 2 * t);
+  };
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const outlined =
-        !hover(x, y) && (hover(x, y + 1) || hover(x, y - 1) || hover(x - 1, y) || hover(x + 1, y));
-      if (outlined) {
-        edges++;
-      }
       const offset = (y * width + x) * 4;
-      for (let channel = 0; channel < 4; channel++) {
-        const expected = outlined ? [0, 1, 1, 1][channel] : color[offset + channel];
-        check(
-          Math.abs(screen[offset + channel] - expected) < 0.002,
-          `Composite mismatch at (${x}, ${y}), channel ${channel}, exterior ${outlined}: ` +
-            `expected ${expected}, got ${screen[offset + channel]}.`,
+      for (const reference of references) {
+        const edge = Math.max(
+          0,
+          Math.min(1, coverage(expanded, x, y, reference) - coverage(hover, x, y, reference)),
         );
+        if (edge > 0.001) {
+          reference.edges++;
+          if (edge < 0.999) {
+            reference.partialEdges++;
+          }
+        }
+        for (let channel = 0; channel < 4; channel++) {
+          const base = color[offset + channel];
+          const expected = base + ([0, 1, 1, 1][channel] - base) * edge;
+          const error = Math.abs(screen[offset + channel] - expected);
+          check(Number.isFinite(error), 'Flat masks and zero derivatives must remain finite.');
+          if (error > reference.error) {
+            reference.error = error;
+            reference.mismatch = `(${x}, ${y}), channel ${channel}: expected ${expected}, got ${screen[offset + channel]}`;
+          }
+        }
       }
     }
   }
-  return { edges, pixels: width * height };
+  const best = references.reduce((a, b) => (a.error <= b.error ? a : b));
+  check(best.error < 0.002, `Composite mismatch at ${best.mismatch}; error ${best.error}.`);
+  return { edges: best.edges, partialEdges: best.partialEdges, pixels: width * height };
 }
 
 /** Checks the production MRT and composite, with and without native SH compute. */
@@ -183,6 +211,10 @@ export async function runMrtMaskChecks(renderer) {
       camera.updateMatrixWorld();
       const back = await draw();
       check(back.edges > 0, 'A visible hovered part must produce cyan edges.');
+      check(
+        back.partialEdges > 0,
+        'The boundary must contain fractional coverage, not binary steps.',
+      );
       const backColor = await pixel(renderer, target, 0);
       const backMask = await pixel(renderer, target, 1);
       check(backMask[0] > 0.8 && backMask[1] < 0.02, 'Mask IDs must follow native sorting.');
@@ -190,6 +222,20 @@ export async function runMrtMaskChecks(renderer) {
         Math.abs(backMask[0] - backColor[0]) < 0.002,
         'The reordered source ID must stay aligned.',
       );
+
+      const motion = [];
+      for (const x of [0.002, 0.004, 0.006]) {
+        camera.position.x = x;
+        camera.updateMatrixWorld();
+        const result = await draw();
+        check(
+          result.partialEdges > 0,
+          'Subpixel camera motion must retain fractional boundary coverage.',
+        );
+        motion.push(result);
+      }
+      camera.position.x = 0;
+      camera.updateMatrixWorld();
 
       assembly.setHighlightedParts({ hovered: 'far', selected: 'far' });
       const coincident = await draw();
@@ -252,6 +298,7 @@ export async function runMrtMaskChecks(renderer) {
         cleared,
         front,
         back,
+        motion,
         resized,
         clipped,
         sceneDraws,

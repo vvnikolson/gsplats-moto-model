@@ -11,7 +11,21 @@ import {
   type Scene,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { Fn, float, max, mrt, output, pass, step, textureSize, uv, vec2, vec4 } from 'three/tsl';
+import {
+  Fn,
+  float,
+  fwidth,
+  max,
+  mix,
+  mrt,
+  output,
+  pass,
+  smoothstep,
+  textureSize,
+  uv,
+  vec2,
+  vec4,
+} from 'three/tsl';
 
 /** Fixed dependencies for the scene pass and hover-outline composite. */
 export interface SplatFramePipelineOptions {
@@ -49,22 +63,29 @@ export class SplatFramePipeline {
     const composite = Fn(() => {
       // A small majority margin rejects faint fringes and weak occlusion leaks.
       const threshold = float(0.55);
-      // Opaque cyan keeps the contour distinct from the underlying scene.
+      // Flat fields need a positive smoothstep width, not an extra density cutoff.
+      const minWidth = float(1e-6);
+      // Coverage controls blending toward this opaque cyan endpoint.
       const outlineColor = vec4(0, 1, 1, 1);
       // @types/three omits TextureSizeNode's uvec2 result and TSL extensions.
       const size = textureSize(mask) as unknown as Node<'uvec2'>;
       // One physical mask pixel bounds the exterior band across resize and DPR.
       const texel = vec2(1).div(size).toVar();
       const coords = uv();
-      const binarize = (value: Node<'float'>) => step(threshold, value);
-      const center = binarize(mask.sample(coords).r);
-      const up = binarize(mask.sample(coords.add(vec2(0, texel.y))).r);
-      const down = binarize(mask.sample(coords.sub(vec2(0, texel.y))).r);
-      const left = binarize(mask.sample(coords.sub(vec2(texel.x, 0))).r);
-      const right = binarize(mask.sample(coords.add(vec2(texel.x, 0))).r);
-      const neighborMax = max(max(up, down), max(left, right));
-      const isEdge = center.equal(0).and(neighborMax.equal(1));
-      return isEdge.select(outlineColor, color.sample(coords));
+      const center = mask.sample(coords).r.toVar();
+      const up = mask.sample(coords.add(vec2(0, texel.y))).r;
+      const down = mask.sample(coords.sub(vec2(0, texel.y))).r;
+      const left = mask.sample(coords.sub(vec2(texel.x, 0))).r;
+      const right = mask.sample(coords.add(vec2(texel.x, 0))).r;
+      const expanded = max(center, max(max(up, down), max(left, right))).toVar();
+      const coverage = (field: Node<'float'>) => {
+        // Half on each side estimates a one-fragment transition in mask units.
+        const halfWidth = max(fwidth(field), minWidth).mul(0.5);
+        return smoothstep(threshold.sub(halfWidth), threshold.add(halfWidth), field);
+      };
+      // Subtract nested coverages so uniform fields cannot create a false contour.
+      const edge = coverage(expanded).sub(coverage(center)).clamp(0, 1);
+      return mix(color.sample(coords), outlineColor, edge);
     });
     this.#pipeline = new RenderPipeline(options.renderer, composite());
   }
