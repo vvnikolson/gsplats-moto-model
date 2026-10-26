@@ -12,6 +12,7 @@ import { Fn, instanceIndex, storage, vec4 } from 'three/tsl';
 import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
 import { runMrtMaskChecks } from './mrt-mask.mjs';
+import { runOutlineFilterChecks } from './outline-filters.mjs';
 
 /** Two overlapping, differently colored splats make sorting observable in a pixel. */
 function splat(z, color, opacity) {
@@ -118,6 +119,7 @@ export async function runGaussianFoundationChecks() {
       reorderedLookupsChecked: ids.length,
       vertexOverrideRetained,
       mrt: await runMrtMaskChecks(renderer),
+      outlines: await runOutlineFilterChecks(renderer),
     };
   } finally {
     renderer.setRenderTarget(null);

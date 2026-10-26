@@ -4,6 +4,8 @@ import { CameraRig } from './CameraRig.ts';
 import { InteractionController } from './InteractionController.ts';
 import { SplatAssembly } from './SplatAssembly.ts';
 import { SplatFramePipeline } from './SplatFramePipeline.ts';
+import type { OutlineFilter } from './outline/contracts.ts';
+import type { OutlineStyle } from './outline/OutlineStyle.ts';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
@@ -16,6 +18,8 @@ import type {
 export interface SplatViewerOptions {
   readonly container: HTMLElement;
   readonly navigationLimits?: CameraNavigationLimits;
+  readonly outline: OutlineFilter;
+  readonly outlineStyle: OutlineStyle;
 }
 
 /** Update includes camera/input work; render only draws the current scene state. */
@@ -54,12 +58,21 @@ export class SplatViewer<K extends string> {
       invalidate: this.#invalidate,
       onInteractivityChange: () => this.#interaction.invalidateView(),
     });
-    this.#pipeline = new SplatFramePipeline({
-      renderer: this.#renderer,
-      scene: this.#scene,
-      camera: this.#rig.camera,
-      invalidate: () => this.#requestRender(),
-    });
+    try {
+      this.#pipeline = new SplatFramePipeline({
+        renderer: this.#renderer,
+        scene: this.#scene,
+        camera: this.#rig.camera,
+        outline: options.outline,
+        outlineStyle: options.outlineStyle,
+        invalidate: () => this.#requestRender(),
+      });
+    } catch (error: unknown) {
+      this.#rig.dispose();
+      // The renderer has not initialized; dispose() would start it in this Three version.
+      this.#renderer.domElement.remove();
+      throw error;
+    }
     this.#applySize();
     this.#interaction = new InteractionController<K>({
       element: this.#renderer.domElement,
@@ -77,6 +90,14 @@ export class SplatViewer<K extends string> {
       this.#invalidate();
     });
     this.#resizeObserver.observe(this.#container);
+  }
+
+  /** Replaces only the outline graph; scene, picking and camera stay attached. */
+  setOutline(filter: OutlineFilter): void {
+    if (this.#disposed) {
+      throw new Error('Viewer is disposed.');
+    }
+    this.#pipeline.setOutline(filter);
   }
 
   /** Starts WebGPU once. Concurrent calls share the same promise, including failures. */

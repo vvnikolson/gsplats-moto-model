@@ -13,6 +13,8 @@
 <script setup vapor lang="ts" generic="K extends string">
 import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue';
 import { SplatViewer } from '@/viewer/SplatViewer';
+import type { OutlineFilter } from '@/viewer/outline/contracts';
+import type { OutlineStyle } from '@/viewer/outline/OutlineStyle';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
@@ -28,6 +30,10 @@ const props = defineProps<{
   navigationLimits?: CameraNavigationLimits;
   /** Reads application state synchronously, without waiting for a parent render. */
   highlights: () => HighlightState<K>;
+  /** Reads the selected filter; parameters notify the viewer directly. */
+  outline: () => OutlineFilter;
+  /** Fixed style instance, independent of the selected filter. */
+  outlineStyle: OutlineStyle;
 }>();
 const emit = defineEmits<{
   partPointerEvent: [event: PartPointerEvent<K>];
@@ -53,9 +59,17 @@ onMounted(() => {
   const instance = new SplatViewer<K>({
     container: containerRef.value,
     navigationLimits: props.navigationLimits,
+    outline: props.outline(),
+    outlineStyle: props.outlineStyle,
   });
   viewer = instance;
   unsubscribe = instance.onPartPointerEvent((event) => emit('partPointerEvent', event));
+
+  watch(
+    () => props.outline(),
+    (filter) => instance.setOutline(filter),
+    { flush: 'sync' },
+  );
 
   // One atomic snapshot reaches the viewer before interaction.update() returns.
   watch(highlights, (state) => instance.setHighlightedParts(state), {

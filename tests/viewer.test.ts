@@ -2,6 +2,14 @@ import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test, type TestContext } from 'node:test';
 import * as THREE from 'three/webgpu';
+import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
+import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
+import type {
+  OutlineFilter,
+  OutlineGraph,
+  OutlineSource,
+} from '../src/viewer/outline/contracts.ts';
 import { computed, shallowRef, watch } from 'vue';
 import {
   SplatFramePipeline,
@@ -332,9 +340,11 @@ function setup(t: TestContext) {
     clientHeight: 600,
     appendChild() {},
   } as unknown as HTMLElement;
-  const viewer = new SplatViewer<MotoPartKey>({ container });
+  const outline = new Cross4Outline();
+  const outlineStyle = new OutlineStyle();
+  const viewer = new SplatViewer<MotoPartKey>({ container, outline, outlineStyle });
   t.after(() => viewer.dispose());
-  return { viewer, renderer: Renderer.instances[0]!, container };
+  return { viewer, renderer: Renderer.instances[0]!, container, outline, outlineStyle };
 }
 
 test('init and dispose are idempotent; idle frames do not submit scene renders', async (t) => {
@@ -984,4 +994,156 @@ test('a zero-sized canvas pauses a flight, while a successful assembly commit ca
   const frames = renderer.frames.length;
   renderer.loop!(12000);
   assert.equal(renderer.frames.length, frames, 'old flight must not continue after replacement');
+});
+
+/** Records ownership at the filter boundary without mocking pipeline transitions. */
+class TrackedOutline implements OutlineFilter {
+  sources: OutlineSource[] = [];
+  releases = 0;
+  listeners = new Set<() => void>();
+  build(source: OutlineSource): OutlineGraph {
+    this.sources.push(source);
+    return {
+      coverage: source.mask.r,
+      dispose: () => {
+        this.releases++;
+      },
+    };
+  }
+  onChange(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  change() {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+test('outline and style changes coalesce into one draw without advancing the camera', async (t) => {
+  const { viewer, renderer, outline, outlineStyle } = setup(t);
+  await viewer.init();
+  renderer.loop!();
+  const updates = Controls.instances.at(-1)!.updates;
+  const frames = renderer.frames.length;
+  outline.configure({ threshold: 0.6 });
+  outlineStyle.setColor('#ff8000');
+  renderer.loop!();
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames + 1);
+  assert.equal(Controls.instances.at(-1)!.updates, updates);
+  outline.configure({ threshold: 0.6 });
+  outlineStyle.setColor('#ff8000');
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames + 1);
+});
+
+test('outline replacement has one owner, ignores identical filters and preserves a failed candidate', async (t) => {
+  const { viewer, renderer, outlineStyle } = setup(t);
+  await viewer.init();
+  const first = new TrackedOutline();
+  const second = new TrackedOutline();
+  viewer.setOutline(first);
+  viewer.setOutline(first);
+  assert.equal(first.sources.length, 1);
+  assert.equal(first.releases, 0);
+  assert.throws(
+    () =>
+      viewer.setOutline({
+        build() {
+          throw new Error('build failed');
+        },
+        onChange() {
+          throw new Error('must not subscribe');
+        },
+      }),
+    /build failed/,
+  );
+  assert.equal(first.releases, 0);
+  assert.equal(first.listeners.size, 1);
+  viewer.setOutline(second);
+  assert.equal(first.releases, 1);
+  assert.equal(first.listeners.size, 0);
+  assert.equal(second.sources[0]!.mask, first.sources[0]!.mask);
+  renderer.loop!();
+  const frames = renderer.frames.length;
+  first.change();
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames);
+  await viewer.dispose();
+  await viewer.dispose();
+  assert.equal(second.releases, 1);
+  assert.equal(second.listeners.size, 0);
+  assert.throws(() => viewer.setOutline(first), /disposed/);
+  outlineStyle.setColor('#112233');
+  second.change();
+  assert.equal(renderer.frames.length, frames);
+});
+
+test('a subscription failure releases the candidate graph and keeps the active filter attached', async (t) => {
+  const { viewer } = setup(t);
+  const active = new TrackedOutline();
+  const candidate = new TrackedOutline();
+  candidate.onChange = () => {
+    throw new Error('subscription failed');
+  };
+  viewer.setOutline(active);
+  assert.throws(() => viewer.setOutline(candidate), /subscription failed/);
+  assert.equal(candidate.releases, 1);
+  assert.equal(active.releases, 0);
+  assert.equal(active.listeners.size, 1);
+});
+
+test('a failed initial filter releases its graph and removes the unfinished viewer', () => {
+  const filter = new TrackedOutline();
+  filter.onChange = () => {
+    throw new Error('initial subscription failed');
+  };
+  assert.throws(
+    () =>
+      new SplatViewer({
+        container: { appendChild() {} } as unknown as HTMLElement,
+        outline: filter,
+        outlineStyle: new OutlineStyle(),
+      }),
+    /initial subscription failed/,
+  );
+  assert.equal(filter.releases, 1);
+  assert.equal(Renderer.instances[0]!.removals, 1);
+  assert.equal(Renderer.instances[0]!.initCalls, 0);
+});
+
+test('outline changes during preparation preserve renderer state and pending camera work', async (t) => {
+  const { viewer, renderer, outlineStyle } = setup(t);
+  const initial = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('initial'));
+  await initial;
+  renderer.loop!();
+  Renderer.deferCompile = true;
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[1]!.result.resolve(new Compiled('replacement'));
+  await flush();
+  const target = renderer.target;
+  const mrt = renderer.mrt;
+  const frames = renderer.frames.length;
+  const outline = new SeparableDilationOutline();
+  viewer.setOutline(outline);
+  outline.configure({ threshold: 0.7, radius: 8 });
+  outlineStyle.setColor('#ff0000');
+  assert.equal(renderer.target, target);
+  assert.equal(renderer.mrt, mrt);
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames);
+  renderer.preparations[1]!.resolve();
+  await loading;
+  const controls = Controls.instances.at(-1)!;
+  controls.dispatchEvent({ type: 'change' });
+  const updates = controls.updates;
+  outline.configure({ threshold: 0.6, radius: 3 });
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames + 1);
+  assert.ok(controls.updates > updates, 'uniform updates must not downgrade a pending update');
 });
