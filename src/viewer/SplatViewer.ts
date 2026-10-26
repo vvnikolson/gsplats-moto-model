@@ -58,6 +58,8 @@ export class SplatViewer<K extends string> {
       invalidate: this.#invalidate,
       onInteractivityChange: () => this.#interaction.invalidateView(),
     });
+    // Size renderer and camera before the pipeline creates and sizes its targets.
+    this.#applySize();
     try {
       this.#pipeline = new SplatFramePipeline({
         renderer: this.#renderer,
@@ -73,7 +75,6 @@ export class SplatViewer<K extends string> {
       this.#renderer.domElement.remove();
       throw error;
     }
-    this.#applySize();
     this.#interaction = new InteractionController<K>({
       element: this.#renderer.domElement,
       pick: this.#pick,
@@ -86,6 +87,7 @@ export class SplatViewer<K extends string> {
         return;
       }
       this.#applySize();
+      this.#pipeline.resize();
       this.#interaction.invalidateView();
       this.#invalidate();
     });
@@ -243,13 +245,13 @@ export class SplatViewer<K extends string> {
   #applySize(): void {
     const width = this.#container.clientWidth;
     const height = this.#container.clientHeight;
+    // A hidden host still starts with valid, minimal target dimensions.
+    this.#renderer.setSize(Math.max(1, width), Math.max(1, height));
     if (width === 0 || height === 0) {
       this.#rig.pause();
       return;
     }
     this.#rig.resize(width, height);
-    this.#renderer.setSize(width, height);
-    this.#pipeline.resize();
   }
 
   /** Requests camera/input work, including requests made by pointer subscribers. */

@@ -17,14 +17,18 @@ export function maskSampler(texture: TextureNode, uv: Node<'vec2'>) {
   const zero = int(0);
   const x = clampInteger(pixel.x, zero, limit.x).toVar();
   const y = clampInteger(pixel.y, zero, limit.y).toVar();
-  const read = (position: Node<'ivec2'>) => textureLoad(texture, position, 0).r;
-  return {
-    center: () => read(ivec2(x, y)),
-    // Keep the raw shifted axis: helper fragments can sit outside an odd-sized image.
-    // clamp(pixel + offset) differs from clamp(clamp(pixel) + offset) there.
-    horizontal: (offset: Node<'int'>) =>
-      read(ivec2(clampInteger(pixel.x.add(offset), zero, limit.x), y)),
-    vertical: (offset: Node<'int'>) =>
-      read(ivec2(x, clampInteger(pixel.y.add(offset), zero, limit.y))),
+  /** Reuses this grid. The caller must keep the other texture at the same physical size. */
+  const fromTexture = (source: TextureNode) => {
+    const read = (position: Node<'ivec2'>) => textureLoad(source, position, 0).r;
+    return {
+      center: () => read(ivec2(x, y)),
+      // Keep the raw shifted axis: helper fragments can sit outside an odd-sized image.
+      // clamp(pixel + offset) differs from clamp(clamp(pixel) + offset) there.
+      horizontal: (offset: Node<'int'>) =>
+        read(ivec2(clampInteger(pixel.x.add(offset), zero, limit.x), y)),
+      vertical: (offset: Node<'int'>) =>
+        read(ivec2(x, clampInteger(pixel.y.add(offset), zero, limit.y))),
+    };
   };
+  return { ...fromTexture(texture), fromTexture };
 }

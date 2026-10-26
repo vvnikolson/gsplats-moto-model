@@ -1,5 +1,5 @@
 import { Fn, int, max, uniform } from 'three/tsl';
-import type { OutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
+import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from './changeSignal.ts';
 import { exteriorCoverage, validateThreshold } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
@@ -10,7 +10,7 @@ export interface Cross4Parameters {
 }
 
 /** One-pixel cross expansion, preserving the original hover-outline math. */
-export class Cross4Outline implements OutlineFilter {
+export class Cross4Outline implements ConfigurableOutlineFilter<'cross4', Cross4Parameters> {
   readonly kind = 'cross4';
   #threshold = uniform(0.55);
   #changes = createChangeSignal();
@@ -44,6 +44,6 @@ export class Cross4Outline implements OutlineFilter {
       const expanded = max(center, max(max(up, down), max(left, right))).toVar();
       return exteriorCoverage(center, expanded, this.#threshold);
     })();
-    return { coverage, dispose() {} };
+    return { coverage, resize() {}, dispose() {} };
   }
 }

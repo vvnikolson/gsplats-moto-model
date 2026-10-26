@@ -1,9 +1,10 @@
 import { HalfFloatType, NearestFilter, NoColorSpace, RedFormat } from 'three/webgpu';
 import { Fn, Loop, float, max, rtt, uniform, vec4 } from 'three/tsl';
-import type { OutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
+import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from './changeSignal.ts';
 import { exteriorCoverage, validateThreshold } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
+import { outlineLevelSize } from './levelSize.ts';
 
 /** Square dilation of a continuous mask; radius is 1–8 physical pixels. */
 export interface DilationParameters {
@@ -12,7 +13,10 @@ export interface DilationParameters {
 }
 
 /** Square dilation: horizontal max in R16F, vertical max in the final composite. */
-export class SeparableDilationOutline implements OutlineFilter {
+export class SeparableDilationOutline implements ConfigurableOutlineFilter<
+  'dilation',
+  DilationParameters
+> {
   readonly kind = 'dilation';
   #threshold = uniform(0.55);
   #radius = uniform(3, 'int');
@@ -51,8 +55,9 @@ export class SeparableDilationOutline implements OutlineFilter {
         // Keep the continuous mask; thresholding here would change the filter.
         return vec4(expanded, 0, 0, 1);
       })(),
-      null,
-      null,
+      // Explicit dimensions disable RTTNode auto-resize. The graph owns sizing.
+      1,
+      1,
       {
         format: RedFormat,
         type: HalfFloatType,
@@ -67,7 +72,8 @@ export class SeparableDilationOutline implements OutlineFilter {
     try {
       const coverage = Fn(() => {
         const source = maskSampler(mask, uv);
-        const sample = maskSampler(horizontal, uv);
+        // Both fields are level 0 and resize together, so one grid addresses both.
+        const sample = source.fromTexture(horizontal);
         const center = source.center().toVar();
         const expanded = float(0).toVar();
         Loop({ start: this.#radius.negate(), end: this.#radius, condition: '<=' }, ({ i }) => {
@@ -79,6 +85,9 @@ export class SeparableDilationOutline implements OutlineFilter {
       let owned: typeof horizontal | null = horizontal;
       return {
         coverage,
+        resize(width, height) {
+          owned?.setSize(...outlineLevelSize(width, height, 0));
+        },
         dispose() {
           owned?.dispose();
           owned = null;

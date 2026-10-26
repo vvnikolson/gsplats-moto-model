@@ -110,6 +110,9 @@ class Renderer {
   poses: THREE.Vector3[] = [];
   target: THREE.RenderTarget | null = null;
   mrt: THREE.MRTNode | null = null;
+  drawingSize = new THREE.Vector2(300, 150);
+  sizes: [number, number][] = [];
+  pixelRatio = 1;
   constructor() {
     Renderer.instances.push(this);
   }
@@ -132,10 +135,15 @@ class Renderer {
     this.frames.push([...scene.children]);
     this.poses.push(camera.position.clone());
   }
-  setPixelRatio() {}
-  setSize() {}
+  setPixelRatio(ratio: number) {
+    this.pixelRatio = ratio;
+  }
+  setSize(width: number, height: number) {
+    this.sizes.push([width, height]);
+    this.drawingSize.set(Math.floor(width * this.pixelRatio), Math.floor(height * this.pixelRatio));
+  }
   getDrawingBufferSize(target: THREE.Vector2) {
-    return target.set(800, 600);
+    return target.copy(this.drawingSize);
   }
   getRenderTarget() {
     return this.target;
@@ -999,12 +1007,16 @@ test('a zero-sized canvas pauses a flight, while a successful assembly commit ca
 /** Records ownership at the filter boundary without mocking pipeline transitions. */
 class TrackedOutline implements OutlineFilter {
   sources: OutlineSource[] = [];
+  sizes: [number, number][] = [];
   releases = 0;
   listeners = new Set<() => void>();
   build(source: OutlineSource): OutlineGraph {
     this.sources.push(source);
     return {
       coverage: source.mask.r,
+      resize: (width, height) => {
+        this.sizes.push([width, height]);
+      },
       dispose: () => {
         this.releases++;
       },
@@ -1022,6 +1034,35 @@ class TrackedOutline implements OutlineFilter {
     }
   }
 }
+
+test('initial renderer size reaches the graph once, before pipeline construction', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')!;
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1.5 });
+  t.after(() => Object.defineProperty(window, 'devicePixelRatio', original));
+  const outline = new TrackedOutline();
+  const viewer = new SplatViewer({
+    container: { clientWidth: 639, clientHeight: 359, appendChild() {} } as unknown as HTMLElement,
+    outline,
+    outlineStyle: new OutlineStyle(),
+  });
+  t.after(() => viewer.dispose());
+  const renderer = Renderer.instances[0]!;
+  assert.deepEqual(renderer.sizes, [[639, 359]], 'renderer must not be sized twice on startup');
+  assert.deepEqual(outline.sizes, [[958, 538]], 'graph must never see the default 300×150 size');
+  assert.equal(renderer.initCalls, 0);
+});
+
+test('an initially hidden host starts its graph at 1×1', async (t) => {
+  const outline = new TrackedOutline();
+  const viewer = new SplatViewer({
+    container: { clientWidth: 0, clientHeight: 0, appendChild() {} } as unknown as HTMLElement,
+    outline,
+    outlineStyle: new OutlineStyle(),
+  });
+  t.after(() => viewer.dispose());
+  assert.deepEqual(Renderer.instances[0]!.sizes, [[1, 1]]);
+  assert.deepEqual(outline.sizes, [[1, 1]]);
+});
 
 test('outline and style changes coalesce into one draw without advancing the camera', async (t) => {
   const { viewer, renderer, outline, outlineStyle } = setup(t);
@@ -1105,7 +1146,11 @@ test('a failed initial filter releases its graph and removes the unfinished view
   assert.throws(
     () =>
       new SplatViewer({
-        container: { appendChild() {} } as unknown as HTMLElement,
+        container: {
+          clientWidth: 800,
+          clientHeight: 600,
+          appendChild() {},
+        } as unknown as HTMLElement,
         outline: filter,
         outlineStyle: new OutlineStyle(),
       }),
@@ -1146,4 +1191,62 @@ test('outline changes during preparation preserve renderer state and pending cam
   renderer.loop!();
   assert.equal(renderer.frames.length, frames + 1);
   assert.ok(controls.updates > updates, 'uniform updates must not downgrade a pending update');
+});
+
+test('graph sizing follows the scene and defers resize until preparation releases the renderer', async (t) => {
+  const { viewer, renderer, container } = setup(t);
+  const first = new TrackedOutline();
+  viewer.setOutline(first);
+  assert.deepEqual(first.sizes, [[800, 600]]);
+  Object.assign(container, { clientWidth: 65, clientHeight: 33 });
+  Observer.instances.at(-1)!.notify();
+  Observer.instances.at(-1)!.notify();
+  assert.deepEqual(
+    first.sizes,
+    [
+      [800, 600],
+      [65, 33],
+    ],
+    'unchanged sizes must not resize RTTs again',
+  );
+
+  Renderer.deferCompile = true;
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('sizing'));
+  await flush();
+  Object.assign(container, { clientWidth: 1, clientHeight: 17 });
+  Observer.instances.at(-1)!.notify();
+  assert.equal(first.sizes.length, 2);
+  const second = new TrackedOutline();
+  viewer.setOutline(second);
+  assert.deepEqual(second.sizes, [[65, 33]], 'candidate starts at the last committed scene size');
+  renderer.preparations[0]!.resolve();
+  await loading;
+  assert.deepEqual(second.sizes, [
+    [65, 33],
+    [1, 17],
+  ]);
+  Object.assign(container, { clientWidth: 0, clientHeight: 0 });
+  Observer.instances.at(-1)!.notify();
+  assert.deepEqual(second.sizes.at(-1), [1, 1]);
+});
+
+test('a failed candidate resize releases its graph without replacing the current filter', async (t) => {
+  const { viewer } = setup(t);
+  const active = new TrackedOutline();
+  viewer.setOutline(active);
+  class InvalidSizeOutline extends TrackedOutline {
+    override build(source: OutlineSource): OutlineGraph {
+      const graph = super.build(source);
+      graph.resize = () => {
+        throw new Error('resize failed');
+      };
+      return graph;
+    }
+  }
+  const candidate = new InvalidSizeOutline();
+  assert.throws(() => viewer.setOutline(candidate), /resize failed/);
+  assert.equal(candidate.releases, 1);
+  assert.equal(active.releases, 0);
+  assert.equal(active.listeners.size, 1);
 });

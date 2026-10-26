@@ -6,6 +6,9 @@ import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
 import { createChangeSignal } from '../src/viewer/outline/changeSignal.ts';
+import { outlineLevelSize } from '../src/viewer/outline/levelSize.ts';
+import { effectScope, shallowRef, watch } from 'vue';
+import { useOutlineParameters } from '../src/outline/useOutlineParameters.ts';
 
 test('filter configuration validates the full snapshot before one notification', () => {
   const filter = new SeparableDilationOutline();
@@ -121,4 +124,40 @@ test('change signals isolate listener failures and keep unsubscribe idempotent',
   changes.emit();
   assert.equal(notifications, 1);
   assert.deepEqual(errors, [failure, failure]);
+});
+
+test('level sizes use integer division and stay positive for small and odd viewports', () => {
+  assert.deepEqual(outlineLevelSize(65, 33, 0), [65, 33]);
+  assert.deepEqual(outlineLevelSize(65, 33, 1), [32, 16]);
+  assert.deepEqual(outlineLevelSize(65, 33, 2), [16, 8]);
+  assert.deepEqual(outlineLevelSize(65, 33, 5), [2, 1]);
+  assert.deepEqual(outlineLevelSize(65, 33, 6), [1, 1]);
+  assert.deepEqual(outlineLevelSize(1, 17, 3), [1, 2]);
+  assert.deepEqual(outlineLevelSize(17, 1, 3), [2, 1]);
+  assert.deepEqual(outlineLevelSize(1, 1, 20), [1, 1]);
+});
+
+test('editor settings read canonical parameters and detach from replaced filters and scopes', () => {
+  const first = new Cross4Outline();
+  const second = new Cross4Outline({ threshold: 0.4 });
+  const selected = shallowRef(first);
+  const snapshots: unknown[] = [];
+  const scope = effectScope();
+  scope.run(() => {
+    const parameters = useOutlineParameters(() => selected.value);
+    watch(parameters, (value) => snapshots.push(value), { immediate: true, flush: 'sync' });
+    parameters.value = { threshold: 0.7 };
+    assert.deepEqual(first.parameters, { threshold: 0.7 });
+    assert.deepEqual(parameters.value, first.parameters);
+    selected.value = second;
+    assert.deepEqual(parameters.value, second.parameters);
+  });
+  const count = snapshots.length;
+  first.configure({ threshold: 0.2 });
+  assert.equal(snapshots.length, count, 'old filters must not trigger editor updates');
+  second.configure({ threshold: 0.3 });
+  assert.equal(snapshots.length, count + 1);
+  scope.stop();
+  second.configure({ threshold: 0.6 });
+  assert.equal(snapshots.length, count + 1);
 });

@@ -165,9 +165,19 @@ export async function runOutlineFilterChecks(renderer) {
               renderer.setRenderTarget(capture);
               pipeline.render();
               for (const builder of builtShaders.splice(0)) {
-                for (const loop of builder.fragmentShader.matchAll(
-                  /for\s*\([^\n]*\)\s*\{([^{}]*)\}/g,
-                )) {
+                const shader = builder.fragmentShader;
+                const loops = [...shader.matchAll(/for\s*\([^\n]*\)\s*\{([^{}]*)\}/g)];
+                if (loops.length > 0) {
+                  check(
+                    (shader.match(/\btextureDimensions\(/g) ?? []).length === 1,
+                    'Each dilation pass must measure its shared grid once.',
+                  );
+                  check(
+                    (shader.match(/\bfloor\(/g) ?? []).length === 1,
+                    'Each dilation pass must compute its shared pixel coordinates once.',
+                  );
+                }
+                for (const loop of loops) {
                   check(
                     !/textureDimensions|floor|vec2<f32>/.test(loop[1]),
                     'Dilation loop must not recompute its grid or convert coordinates to floats.',

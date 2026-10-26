@@ -1,6 +1,7 @@
 import {
   BlendMode,
   HalfFloatType,
+  LinearFilter,
   MaterialBlending,
   NoColorSpace,
   RenderPipeline,
@@ -50,6 +51,9 @@ export class SplatFramePipeline {
     mask.value.type = HalfFloatType;
     mask.value.colorSpace = NoColorSpace;
     mask.value.generateMipmaps = false;
+    // Pyramid kernels use bilinear samples; discrete kernels bypass this sampler.
+    mask.value.minFilter = LinearFilter;
+    mask.value.magFilter = LinearFilter;
     this.#scenePass.setMRT(
       mrt({ output, mask: vec4(0) })
         // Extra MRT outputs default to NoBlending in Three.js.
@@ -57,12 +61,15 @@ export class SplatFramePipeline {
         .setClearColor('mask', 0, 0),
     );
     this.#source = { mask, uv: uv() };
+    this.#measureSize();
+    this.#scenePass.setSize(this.#size.x, this.#size.y);
     this.#filter = outline;
     let graph: OutlineGraph | null = null;
     let pipeline: RenderPipeline | null = null;
     let unsubscribe: UnsubscribeFn | null = null;
     try {
       graph = outline.build(this.#source);
+      graph.resize(this.#size.x, this.#size.y);
       pipeline = new RenderPipeline(options.renderer, this.#composite(graph));
       unsubscribe = outline.onChange(options.invalidate);
       this.#unsubscribeStyle = options.outlineStyle.onChange(options.invalidate);
@@ -90,6 +97,8 @@ export class SplatFramePipeline {
     let outputNode: Node<'vec4'>;
     let unsubscribe: UnsubscribeFn;
     try {
+      // Match the last committed scene size, including while scene preparation owns the renderer.
+      graph.resize(this.#size.x, this.#size.y);
       outputNode = this.#composite(graph);
       unsubscribe = filter.onChange(this.#options.invalidate);
     } catch (error: unknown) {
@@ -155,12 +164,27 @@ export class SplatFramePipeline {
     if (!this.canRender) {
       return;
     }
-    this.#options.renderer.getDrawingBufferSize(this.#size);
+    const { x, y } = this.#size;
+    this.#measureSize();
+    if (x === this.#size.x && y === this.#size.y) {
+      return;
+    }
     this.#scenePass.setSize(this.#size.x, this.#size.y);
+    this.#graph.resize(this.#size.x, this.#size.y);
+  }
+
+  #measureSize(): void {
+    this.#options.renderer.getDrawingBufferSize(this.#size);
+    this.#size.set(Math.max(1, Math.floor(this.#size.x)), Math.max(1, Math.floor(this.#size.y)));
   }
 
   /** Draws the scene once; PassNode runs it before compositing color and mask. */
   render(): void {
+    if (!this.canRender) {
+      return;
+    }
+    // PassNode also reads drawing-buffer size on render. Keep owned targets in the same frame.
+    this.resize();
     this.#pipeline.render();
   }
 
