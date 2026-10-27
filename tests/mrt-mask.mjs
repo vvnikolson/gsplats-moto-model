@@ -16,6 +16,8 @@ import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
 import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
 import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
+import { pyramidReference } from './pyramid-reference.mjs';
 
 function check(condition, message) {
   if (!condition) {
@@ -53,12 +55,8 @@ async function pixel(renderer, target, attachment) {
 }
 
 /** Checks fractional contour coverage against CPU quad derivatives of the actual mask. */
-export async function checkComposite(
-  renderer,
-  target,
-  composite,
-  { radius = 0, threshold = 0.55, color: outlineColor = [0, 1, 1, 1] } = {},
-) {
+export async function checkComposite(renderer, target, composite, parameters = {}) {
+  const { radius = 0, threshold = 0.55, color: outlineColor = [0, 1, 1, 1] } = parameters;
   const { width, height } = target;
   const read = async (source, attachment = 0) => {
     const values = await renderer.readRenderTargetPixelsAsync(
@@ -82,35 +80,63 @@ export async function checkComposite(
   const color = await read(target);
   const mask = await read(target, 1);
   const screen = await read(composite);
-  const hover = (x, y) =>
-    mask[(Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))) * 4];
+  if ('coreRadius' in parameters) {
+    const expected = pyramidReference(mask, width, height, parameters).coverage;
+    let edges = 0;
+    let partialEdges = 0;
+    let error = 0;
+    for (let pixel = 0; pixel < width * height; pixel++) {
+      const coverage = Math.max(expected[pixel * 2], expected[pixel * 2 + 1]);
+      edges += Number(coverage > 0.001);
+      partialEdges += Number(coverage > 0.001 && coverage < 0.999);
+      for (let c = 0; c < 4; c++) {
+        const i = pixel * 4 + c;
+        error = Math.max(
+          error,
+          Math.abs(screen[i] - (color[i] + (outlineColor[c] - color[i]) * coverage)),
+        );
+      }
+    }
+    // The spatial mask adds one FP16 write before the core samples its boundary.
+    check(error < 0.003, `Splat DoG composite mismatch: ${error}.`);
+    return { edges, partialEdges, pixels: width * height, error };
+  }
+  const fields = [0, 1].map(
+    (channel) => (x, y) =>
+      mask[
+        (Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))) * 4 +
+          channel
+      ],
+  );
   // Include helper lanes for derivatives at odd image dimensions. In the vertical
   // pass, an out-of-range X reads the last stored horizontal texel.
-  const expandedValues = new Float32Array((width + 1) * (height + 1));
-  for (let y = 0; y <= height; y++) {
-    for (let x = 0; x <= width; x++) {
-      let expanded = 0;
-      if (radius === 0) {
-        expanded = Math.max(
-          hover(x, y),
-          hover(x, y + 1),
-          hover(x, y - 1),
-          hover(x - 1, y),
-          hover(x + 1, y),
-        );
-      } else {
-        const column = Math.min(width - 1, x);
-        // Independent square reference, not a copy of the two GPU passes.
-        for (let dy = -radius; dy <= radius; dy++) {
-          for (let dx = -radius; dx <= radius; dx++) {
-            expanded = Math.max(expanded, hover(column + dx, y + dy));
+  const expandedFields = fields.map((field) => {
+    const expandedValues = new Float32Array((width + 1) * (height + 1));
+    for (let y = 0; y <= height; y++) {
+      for (let x = 0; x <= width; x++) {
+        let expanded = 0;
+        if (radius === 0) {
+          expanded = Math.max(
+            field(x, y),
+            field(x, y + 1),
+            field(x, y - 1),
+            field(x - 1, y),
+            field(x + 1, y),
+          );
+        } else {
+          const column = Math.min(width - 1, x);
+          // Independent square reference, not a copy of the two GPU passes.
+          for (let dy = -radius; dy <= radius; dy++) {
+            for (let dx = -radius; dx <= radius; dx++) {
+              expanded = Math.max(expanded, field(column + dx, y + dy));
+            }
           }
         }
+        expandedValues[y * (width + 1) + x] = expanded;
       }
-      expandedValues[y * (width + 1) + x] = expanded;
     }
-  }
-  const expanded = (x, y) => expandedValues[y * (width + 1) + x];
+    return (x, y) => expandedValues[y * (width + 1) + x];
+  });
   // WGSL permits fine or coarse derivatives. A reference must match one consistent
   // quad policy across the whole capture, rather than choose per-pixel tolerances.
   const references = [];
@@ -136,7 +162,12 @@ export async function checkComposite(
       for (const reference of references) {
         const edge = Math.max(
           0,
-          Math.min(1, coverage(expanded, x, y, reference) - coverage(hover, x, y, reference)),
+          ...fields.map((field, channel) =>
+            Math.min(
+              1,
+              coverage(expandedFields[channel], x, y, reference) - coverage(field, x, y, reference),
+            ),
+          ),
         );
         if (edge > 0.001) {
           reference.edges++;
@@ -173,6 +204,7 @@ export async function runMrtMaskChecks(renderer) {
   for (const { sphericalHarmonics, outline } of [false, true].flatMap((sphericalHarmonics) => [
     { sphericalHarmonics, outline: new Cross4Outline() },
     { sphericalHarmonics, outline: new SeparableDilationOutline() },
+    { sphericalHarmonics, outline: new PyramidDoGOutline() },
   ])) {
     const targetCount = renderer.info.memory.renderTargets;
     const compiled = await new AssemblyLoader({
@@ -219,7 +251,8 @@ export async function runMrtMaskChecks(renderer) {
       pipeline.render();
       check(sceneDraws === before + 1, 'The pipeline must draw the assembly exactly once.');
       check(
-        renderer.info.render.drawCalls === (outline.kind === 'cross4' ? 2 : 3),
+        renderer.info.render.drawCalls ===
+          (outline.kind === 'cross4' ? 2 : outline.kind === 'pyramid-dog' ? 6 : 3),
         'The frame must use the expected scene and fullscreen draw budget.',
       );
       return checkComposite(renderer, target, composite, outline.parameters);
@@ -299,7 +332,7 @@ export async function runMrtMaskChecks(renderer) {
         `ID zero must never highlight the body: ${cleared.join(', ')}.`,
       );
       assembly.setHighlightedParts({ hovered: null, selected: 'far' });
-      check((await draw()).edges === 0, 'Selection alone must preserve the scene color.');
+      check((await draw()).edges > 0, 'Selection must remain outlined without hover.');
       assembly.setHighlightedParts({ hovered: 'near', selected: 'far' });
       await draw();
       assembly.setHighlightedParts({ hovered: null, selected: null });

@@ -1,5 +1,5 @@
-import { HalfFloatType, NearestFilter, NoColorSpace, RedFormat } from 'three/webgpu';
-import { Fn, Loop, float, max, rtt, uniform, vec4 } from 'three/tsl';
+import { HalfFloatType, NearestFilter, NoColorSpace, RGFormat } from 'three/webgpu';
+import { Fn, Loop, max, rtt, uniform, vec2, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from './changeSignal.ts';
 import { exteriorCoverage, validateThreshold } from './coverage.ts';
@@ -12,7 +12,7 @@ export interface DilationParameters {
   readonly radius: number;
 }
 
-/** Square dilation: horizontal max in R16F, vertical max in the final composite. */
+/** Independent channel dilation: horizontal max in RG16F, vertical max in the composite. */
 export class SeparableDilationOutline implements ConfigurableOutlineFilter<
   'dilation',
   DilationParameters
@@ -48,18 +48,18 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
     const horizontal = rtt(
       Fn(() => {
         const sample = maskSampler(mask, uv);
-        const expanded = float(0).toVar();
+        const expanded = vec2(0).toVar();
         Loop({ start: this.#radius.negate(), end: this.#radius, condition: '<=' }, ({ i }) => {
           expanded.assign(max(expanded, sample.horizontal(i)));
         });
         // Keep the continuous mask; thresholding here would change the filter.
-        return vec4(expanded, 0, 0, 1);
+        return vec4(expanded, 0, 1);
       })(),
       // Explicit dimensions disable RTTNode auto-resize. The graph owns sizing.
       1,
       1,
       {
-        format: RedFormat,
+        format: RGFormat,
         type: HalfFloatType,
         colorSpace: NoColorSpace,
         minFilter: NearestFilter,
@@ -76,7 +76,7 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
         // Both fields are level 0 and resize together, so one grid addresses both.
         const sample = source.fromTexture(horizontal);
         const center = source.center().toVar();
-        const expanded = float(0).toVar();
+        const expanded = vec2(0).toVar();
         Loop({ start: this.#radius.negate(), end: this.#radius, condition: '<=' }, ({ i }) => {
           expanded.assign(max(expanded, sample.vertical(i)));
         });

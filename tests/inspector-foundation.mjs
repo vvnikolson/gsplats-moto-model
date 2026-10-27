@@ -12,6 +12,7 @@ import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
 import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
+import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
 
 function check(condition, message) {
   if (!condition) {
@@ -115,8 +116,16 @@ export async function runInspectorChecks() {
     const cross4 = await capture(2, names);
     pipeline.setOutline(new SeparableDilationOutline());
     const dilation = await capture(3, [...names, 'Outline dilation horizontal [ RTT ]']);
+    pipeline.setOutline(new PyramidDoGOutline());
+    const pyramid = await capture(6, [
+      ...names,
+      'OutlineDoGMask [ RTT ]',
+      'OutlineDoGDown1 [ RTT ]',
+      'OutlineDoGDown2 [ RTT ]',
+      'OutlineDoGPrepare [ RTT ]',
+    ]);
     check(errors.length === 0, `GPU errors: ${errors.join('; ')}`);
-    return { cross4, dilation };
+    return { cross4, dilation, pyramid };
   } finally {
     if (renderer.hasInitialized()) {
       await renderer.setAnimationLoop(null);

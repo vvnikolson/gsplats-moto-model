@@ -4,6 +4,7 @@ import { Color, DataTexture, NodeMaterial, RenderTarget, RTTNode } from 'three/w
 import { texture, uv } from 'three/tsl';
 import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
 import { createChangeSignal } from '../src/viewer/outline/changeSignal.ts';
 import { outlineLevelSize } from '../src/viewer/outline/levelSize.ts';
@@ -44,6 +45,83 @@ test('Cross4 preserves defaults and rejects invalid thresholds without notificat
   assert.equal(changes, 0);
   filter.configure({ threshold: 1 });
   assert.equal(changes, 1);
+});
+
+test('DoG validates the entire snapshot before notifying or changing uniforms', () => {
+  const filter = new PyramidDoGOutline();
+  const initial = filter.parameters;
+  const snapshots: unknown[] = [];
+  filter.onChange(() => snapshots.push(filter.parameters));
+  filter.configure(initial);
+  for (const [key, value] of [
+    ['maskSmoothing', -0.1],
+    ['maskSmoothing', 1.1],
+    ['thresholdLow', -0.1],
+    ['thresholdHigh', 1.1],
+    ['thresholdLow', 0.6],
+    ['coreRadius', 0.49],
+    ['coreRadius', 1.51],
+    ['coreGain', 8.1],
+    ['nearWeight', -1],
+    ['farWeight', 4.1],
+    ...Object.keys(initial).flatMap((key) => [NaN, Infinity].map((value) => [key, value])),
+  ]) {
+    assert.throws(() => filter.configure({ ...initial, [key as string]: value }), RangeError);
+    assert.deepEqual(filter.parameters, initial);
+  }
+  assert.equal(snapshots.length, 0);
+  const next = { ...initial, thresholdLow: 0.2, farWeight: 2 };
+  filter.configure(next);
+  filter.configure(next);
+  assert.deepEqual(snapshots, [next]);
+  next.farWeight = 3;
+  assert.equal(filter.parameters.farWeight, 2);
+});
+
+test('DoG graphs own four sized targets and release partial construction on failure', (t) => {
+  const input = new DataTexture();
+  const dispose = t.mock.method(input, 'dispose');
+  const rttDispose = t.mock.method(RTTNode.prototype, 'dispose');
+  const size = t.mock.method(RTTNode.prototype, 'setSize');
+  const filter = new PyramidDoGOutline();
+  const first = filter.build({ mask: texture(input), uv: uv() });
+  const second = filter.build({ mask: texture(input), uv: uv() });
+  first.resize(65, 33);
+  assert.deepEqual(
+    size.mock.calls.slice(-4).map((call) => call.arguments),
+    [
+      [65, 33],
+      [32, 16],
+      [16, 8],
+      [32, 16],
+    ],
+  );
+  first.dispose();
+  first.dispose();
+  first.resize(2, 2);
+  assert.equal(rttDispose.mock.callCount(), 4);
+  second.dispose();
+  assert.equal(rttDispose.mock.callCount(), 8);
+  assert.equal(dispose.mock.callCount(), 0);
+  const name = Object.getOwnPropertyDescriptor(RTTNode.prototype, 'name');
+  Object.defineProperty(RTTNode.prototype, 'name', {
+    configurable: true,
+    set(value) {
+      if (value === 'OutlineDoGDown2') {
+        throw new Error('Target initialization failed.');
+      }
+    },
+  });
+  try {
+    assert.throws(() => filter.build({ mask: texture(input), uv: uv() }), /initialization failed/);
+    assert.equal(rttDispose.mock.callCount(), 11);
+  } finally {
+    if (name) {
+      Object.defineProperty(RTTNode.prototype, 'name', name);
+    } else {
+      Reflect.deleteProperty(RTTNode.prototype, 'name');
+    }
+  }
 });
 
 test('style converts sRGB once, keeps its node and does not expose a mutable color', () => {

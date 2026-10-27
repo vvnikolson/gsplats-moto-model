@@ -2,8 +2,10 @@ import type { Component } from 'vue';
 import type { OutlineFilter } from '@/viewer/outline/contracts';
 import { Cross4Outline } from '@/viewer/outline/Cross4Outline';
 import { SeparableDilationOutline } from '@/viewer/outline/SeparableDilationOutline';
+import { PyramidDoGOutline } from '@/viewer/outline/PyramidDoGOutline';
 import Cross4OutlineEditor from '@/components/outline/Cross4OutlineEditor.vue';
 import DilationOutlineEditor from '@/components/outline/DilationOutlineEditor.vue';
+import PyramidDoGOutlineEditor from '@/components/outline/PyramidDoGOutlineEditor.vue';
 
 /** Application registration. Renderer code never imports editors or this catalog. */
 export interface OutlineDefinition {
@@ -45,6 +47,12 @@ const outlineDefinitions: readonly OutlineDefinition[] = [
     label: 'Square dilation',
     editor: DilationOutlineEditor,
     create: () => new SeparableDilationOutline(),
+  }),
+  defineOutline({
+    id: 'pyramid-dog',
+    label: 'DoG · contour + glow',
+    editor: PyramidDoGOutlineEditor,
+    create: () => new PyramidDoGOutline(),
   }),
 ];
 

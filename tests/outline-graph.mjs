@@ -10,7 +10,7 @@ import {
   RenderTarget,
   Scene,
 } from 'three/webgpu';
-import { rtt, vec4 } from 'three/tsl';
+import { rtt, vec2, vec4 } from 'three/tsl';
 import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
 import { outlineLevelSize } from '../src/viewer/outline/levelSize.ts';
@@ -57,7 +57,7 @@ export async function runOutlineGraphChecks(renderer) {
       ownedTargets.push(half.renderTarget, quarter.renderTarget);
       let nodes = [half, quarter];
       return {
-        coverage: quarter.sample(uv).r.negate(),
+        coverage: vec2(quarter.sample(uv).r.negate(), 0),
         resize(width, height) {
           for (const [index, node] of nodes.entries()) {
             node.setSize(...outlineLevelSize(width, height, index + 1));

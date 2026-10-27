@@ -13,6 +13,7 @@ import {
   OrthographicCamera,
   PlaneGeometry,
   RedFormat,
+  RGFormat,
   RenderTarget,
   Scene,
 } from 'three/webgpu';
@@ -89,8 +90,8 @@ export async function runOutlineFilterChecks(renderer) {
         'RTT must follow drawing-buffer size.',
       );
       check(
-        target.texture.format === RedFormat && target.texture.type === HalfFloatType,
-        'Intermediate must be R16F.',
+        target.texture.format === RGFormat && target.texture.type === HalfFloatType,
+        'Intermediate must keep both channels in RG16F.',
       );
       check(
         !target.depthBuffer && target.samples === 0,

@@ -19,7 +19,7 @@ export function maskSampler(texture: TextureNode, uv: Node<'vec2'>) {
   const y = clampInteger(pixel.y, zero, limit.y).toVar();
   /** Reuses this grid. The caller must keep the other texture at the same physical size. */
   const fromTexture = (source: TextureNode) => {
-    const read = (position: Node<'ivec2'>) => textureLoad(source, position, 0).r;
+    const read = (position: Node<'ivec2'>) => textureLoad(source, position, 0).rg;
     return {
       center: () => read(ivec2(x, y)),
       // Keep the raw shifted axis: helper fragments can sit outside an odd-sized image.

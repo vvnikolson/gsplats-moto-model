@@ -9,7 +9,7 @@ export interface Cross4Parameters {
   readonly threshold: number;
 }
 
-/** One-pixel cross expansion, preserving the original hover-outline math. */
+/** One-pixel cross expansion, applied independently to hover and selection. */
 export class Cross4Outline implements ConfigurableOutlineFilter<'cross4', Cross4Parameters> {
   readonly kind = 'cross4';
   #threshold = uniform(0.55);

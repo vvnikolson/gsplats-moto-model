@@ -20,7 +20,7 @@ function selectFilter(event: Event): void {
 
 <template>
   <section class="outline-controls" aria-label="Outline settings">
-    <h2>Hover outline</h2>
+    <h2>Highlight outline</h2>
     <label for="outline-filter">
       Filter
       <select id="outline-filter" :value="selection.definition.id" @change="selectFilter">
@@ -56,6 +56,7 @@ function selectFilter(event: Event): void {
   bottom: 12px;
   right: 12px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   box-sizing: border-box;
   width: 224px;

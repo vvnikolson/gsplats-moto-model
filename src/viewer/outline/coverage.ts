@@ -10,11 +10,11 @@ export function validateThreshold(threshold: number): void {
 
 /** Call inside an unconditional fragment path, after computing both fields. */
 export function exteriorCoverage(
-  center: Node<'float'>,
-  expanded: Node<'float'>,
+  center: Node<'vec2'>,
+  expanded: Node<'vec2'>,
   threshold: Node<'float'>,
-): Node<'float'> {
-  const coverage = (field: Node<'float'>) => {
+): Node<'vec2'> {
+  const coverage = (field: Node<'vec2'>) => {
     // Flat fields still need a positive smoothstep width. Each field has its own derivative.
     const halfWidth = max(fwidth(field), 1e-6).mul(0.5);
     return smoothstep(threshold.sub(halfWidth), threshold.add(halfWidth), field);

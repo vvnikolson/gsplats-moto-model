@@ -12,12 +12,12 @@ import {
   type Scene,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { mix, mrt, output, pass, uv, vec4 } from 'three/tsl';
+import { max, mix, mrt, output, pass, uv, vec4 } from 'three/tsl';
 import type { UnsubscribeFn } from './contracts.ts';
 import type { OutlineFilter, OutlineGraph, OutlineSource } from './outline/contracts.ts';
 import type { OutlineStyle } from './outline/OutlineStyle.ts';
 
-/** Fixed dependencies for the scene pass and hover-outline composite. */
+/** Fixed dependencies for the scene pass and highlight composite. */
 export interface SplatFramePipelineOptions {
   readonly renderer: WebGPURenderer;
   readonly scene: Scene;
@@ -28,7 +28,7 @@ export interface SplatFramePipelineOptions {
   readonly invalidate: () => void;
 }
 
-/** Owns one color/mask pass and a fullscreen hover-outline composite. */
+/** Owns one color/mask pass and the shared hover/selection composite. */
 export class SplatFramePipeline {
   #options: Omit<SplatFramePipelineOptions, 'outline'>;
   #scenePass;
@@ -120,7 +120,13 @@ export class SplatFramePipeline {
 
   #composite(graph: OutlineGraph): Node<'vec4'> {
     const color = this.#scenePass.getTextureNode('output');
-    return mix(color.sample(this.#source.uv), this.#options.outlineStyle.colorNode, graph.coverage);
+    // Combining coverage, not masks, keeps selection independent and avoids double brightness.
+    const channels = graph.coverage.toVar();
+    return mix(
+      color.sample(this.#source.uv),
+      this.#options.outlineStyle.colorNode,
+      max(channels.x, channels.y),
+    );
   }
 
   /** A preparation owns renderer state until its asynchronous work has settled. */

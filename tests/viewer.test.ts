@@ -1240,7 +1240,7 @@ class TrackedOutline implements OutlineFilter {
   build(source: OutlineSource): OutlineGraph {
     this.sources.push(source);
     return {
-      coverage: source.mask.r,
+      coverage: source.mask.rg,
       resize: (width, height) => {
         this.sizes.push([width, height]);
       },
