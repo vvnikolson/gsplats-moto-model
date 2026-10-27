@@ -21,6 +21,7 @@ import type {
   HighlightState,
   PartPointerEvent,
   UnsubscribeFn,
+  ViewerDiagnosticsOptions,
 } from '@/viewer/contracts';
 
 /** Connects an application-owned assembly and highlight state to the viewer. */
@@ -34,6 +35,8 @@ const props = defineProps<{
   outline: () => OutlineFilter;
   /** Fixed style instance, independent of the selected filter. */
   outlineStyle: OutlineStyle;
+  /** Fixed diagnostic dependencies, passed through when the viewer is created. */
+  diagnostics?: ViewerDiagnosticsOptions;
 }>();
 const emit = defineEmits<{
   partPointerEvent: [event: PartPointerEvent<K>];
@@ -61,6 +64,7 @@ onMounted(() => {
     navigationLimits: props.navigationLimits,
     outline: props.outline(),
     outlineStyle: props.outlineStyle,
+    diagnostics: props.diagnostics,
   });
   viewer = instance;
   unsubscribe = instance.onPartPointerEvent((event) => emit('partPointerEvent', event));

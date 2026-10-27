@@ -1,4 +1,18 @@
-import type { Sphere, Vector3 } from 'three/webgpu';
+import type { InspectorBase, Sphere, Vector3 } from 'three/webgpu';
+
+/** Draw only after a request, or on every available animation tick. */
+export type RenderMode = 'on-demand' | 'continuous';
+
+/** Creates one inspector after the renderer is ready. The renderer owns its cleanup. */
+export type InspectorFactory = () => InspectorBase;
+
+/** Fixed diagnostic dependencies for one viewer. Omit them for normal on-demand rendering. */
+export interface ViewerDiagnosticsOptions {
+  /** Continuous draws do not request extra camera or picking updates. */
+  readonly renderMode: RenderMode;
+  /** Loads the factory without creating an inspector or attaching UI. */
+  readonly loadInspector: () => Promise<InspectorFactory>;
+}
 
 /** Optional view tuning in the same local coordinates as the SPZ files. */
 export interface PartViewPreset {

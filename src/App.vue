@@ -5,6 +5,7 @@ import WorkspaceCanvas from './components/WorkspaceCanvas.vue';
 import OutlineControls from './components/OutlineControls.vue';
 import { createOutlineSelections } from './outline/catalog';
 import { OutlineStyle } from './viewer/outline/OutlineStyle';
+import { resolveViewerDiagnostics } from './profiling/threeInspector';
 import type { HighlightState, PartPointerEvent } from './viewer/contracts';
 
 const highlights = shallowRef<HighlightState<MotoPartKey>>({ hovered: null, selected: null });
@@ -13,6 +14,7 @@ const interactiveParts = computed(() => motoAssembly.parts.filter((part) => part
 const outlineSelections = createOutlineSelections();
 const outline = shallowRef(outlineSelections[0]!);
 const outlineStyle = shallowRef(new OutlineStyle());
+const diagnostics = resolveViewerDiagnostics(window.location.search);
 
 onScopeDispose(outlineStyle.value.onChange(() => triggerRef(outlineStyle)));
 
@@ -61,6 +63,7 @@ function activatePart(key: MotoPartKey | null): void {
       :highlights="getHighlights"
       :outline="getOutline"
       :outline-style="outlineStyle"
+      :diagnostics="diagnostics"
       @part-pointer-event="onPartPointerEvent"
     />
     <OutlineControls

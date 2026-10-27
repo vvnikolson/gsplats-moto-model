@@ -20,6 +20,8 @@ import type {
   HighlightState,
   PartPointerEvent,
   PartFocusTarget,
+  InspectorFactory,
+  ViewerDiagnosticsOptions,
 } from '../src/viewer/contracts.ts';
 
 function deferred<T = void>() {
@@ -113,12 +115,18 @@ class Renderer {
   drawingSize = new THREE.Vector2(300, 150);
   sizes: [number, number][] = [];
   pixelRatio = 1;
+  inspector: THREE.InspectorBase | null = null;
+  #initialized = false;
   constructor() {
     Renderer.instances.push(this);
   }
-  init() {
+  async init() {
     this.initCalls++;
-    return this.initialization;
+    await this.initialization;
+    this.#initialized = true;
+  }
+  hasInitialized() {
+    return this.#initialized;
   }
   async setAnimationLoop(loop: ((timeMs?: number) => void) | null) {
     this.loop = loop;
@@ -159,6 +167,7 @@ class Renderer {
   }
   async dispose() {
     this.disposals++;
+    this.inspector?.dispose();
     this.loop = null;
   }
 }
@@ -342,7 +351,7 @@ beforeEach(() => {
   Renderer.deferCompile = false;
 });
 
-function setup(t: TestContext) {
+function setup(t: TestContext, diagnostics?: ViewerDiagnosticsOptions) {
   const container = {
     clientWidth: 800,
     clientHeight: 600,
@@ -350,7 +359,7 @@ function setup(t: TestContext) {
   } as unknown as HTMLElement;
   const outline = new Cross4Outline();
   const outlineStyle = new OutlineStyle();
-  const viewer = new SplatViewer<MotoPartKey>({ container, outline, outlineStyle });
+  const viewer = new SplatViewer<MotoPartKey>({ container, outline, outlineStyle, diagnostics });
   t.after(() => viewer.dispose());
   return { viewer, renderer: Renderer.instances[0]!, container, outline, outlineStyle };
 }
@@ -373,6 +382,224 @@ test('init and dispose are idempotent; idle frames do not submit scene renders',
   await closing;
   assert.equal(renderer.disposals, 1);
   assert.equal(renderer.removals, 1);
+});
+
+for (const first of ['renderer', 'inspector'] as const) {
+  test(`diagnostics wait for both operations when ${first} finishes first`, async (t) => {
+    const gpu = deferred();
+    const module = deferred<InspectorFactory>();
+    Renderer.nextInit = gpu.promise;
+    const inspector = new THREE.InspectorBase();
+    const createInspector = mock.fn(() => inspector);
+    const loadInspector = mock.fn(() => module.promise);
+    const { viewer, renderer } = setup(t, { renderMode: 'continuous', loadInspector });
+    const initialization = viewer.init();
+    assert.equal(viewer.init(), initialization);
+    await flush();
+    assert.equal(renderer.initCalls, 1);
+    assert.equal(loadInspector.mock.callCount(), 1, 'loading starts before GPU init settles');
+    if (first === 'renderer') {
+      gpu.resolve();
+    } else {
+      module.resolve(createInspector);
+    }
+    await flush();
+    assert.equal(createInspector.mock.callCount(), 0);
+    assert.equal(renderer.inspector, null);
+    assert.equal(renderer.loop, null);
+    gpu.resolve();
+    module.resolve(createInspector);
+    await initialization;
+    assert.equal(createInspector.mock.callCount(), 1);
+    assert.equal(renderer.inspector, inspector);
+    const disposed = mock.fn();
+    inspector.addEventListener('dispose', disposed);
+    await viewer.dispose();
+    await viewer.dispose();
+    assert.equal(disposed.mock.callCount(), 1, 'the renderer owns attached inspector cleanup');
+  });
+
+  test(`dispose creates no inspector while ${first} is still pending`, async (t) => {
+    const gpu = deferred();
+    const module = deferred<InspectorFactory>();
+    Renderer.nextInit = gpu.promise;
+    const createInspector = mock.fn(() => new THREE.InspectorBase());
+    const { viewer, renderer } = setup(t, {
+      renderMode: 'continuous',
+      loadInspector: () => module.promise,
+    });
+    const initialization = viewer.init();
+    if (first === 'renderer') {
+      module.resolve(createInspector);
+    } else {
+      gpu.resolve();
+    }
+    await flush();
+    const closing = viewer.dispose();
+    await flush();
+    assert.equal(renderer.removals, 0, 'cleanup must wait for both operations');
+    gpu.resolve();
+    module.resolve(createInspector);
+    await initialization;
+    await closing;
+    assert.equal(createInspector.mock.callCount(), 0);
+    assert.equal(renderer.inspector, null);
+    assert.equal(renderer.loop, null);
+    assert.equal(renderer.disposals, 1);
+    assert.equal(renderer.removals, 1);
+  });
+}
+
+test('GPU failure waits for the inspector loader and never creates UI', async (t) => {
+  const gpu = deferred();
+  const module = deferred<InspectorFactory>();
+  Renderer.nextInit = gpu.promise;
+  const createInspector = mock.fn(() => new THREE.InspectorBase());
+  const { viewer, renderer } = setup(t, {
+    renderMode: 'continuous',
+    loadInspector: () => module.promise,
+  });
+  const failed = assert.rejects(viewer.init(), /device failure/);
+  gpu.reject(new Error('device failure'));
+  const closing = viewer.dispose();
+  await flush();
+  assert.equal(renderer.removals, 0);
+  module.resolve(createInspector);
+  await failed;
+  await closing;
+  assert.equal(createInspector.mock.callCount(), 0);
+  assert.equal(renderer.disposals, 0);
+  assert.equal(renderer.removals, 1);
+});
+
+test('loader failure waits for GPU init and releases the successfully initialized renderer', async (t) => {
+  const gpu = deferred();
+  Renderer.nextInit = gpu.promise;
+  const { viewer, renderer } = setup(t, {
+    renderMode: 'continuous',
+    loadInspector: () => Promise.reject(new Error('chunk failure')),
+  });
+  const failed = assert.rejects(viewer.init(), /chunk failure/);
+  const closing = viewer.dispose();
+  await flush();
+  assert.equal(renderer.removals, 0);
+  gpu.resolve();
+  await failed;
+  await closing;
+  assert.equal(renderer.inspector, null);
+  assert.equal(renderer.disposals, 1);
+  assert.equal(renderer.initCalls, 1);
+});
+
+for (const stage of ['loader', 'factory'] as const) {
+  test(`a synchronous ${stage} failure does not leak an initialized renderer`, async (t) => {
+    const failure = new Error(`${stage} failure`);
+    const fail = () => {
+      throw failure;
+    };
+    const { viewer, renderer } = setup(t, {
+      renderMode: 'continuous',
+      loadInspector: stage === 'loader' ? fail : async () => fail,
+    });
+    const initialization = viewer.init();
+    await assert.rejects(initialization, (error) => error === failure);
+    assert.equal(viewer.init(), initialization, 'failure is shared, not retried');
+    await viewer.dispose();
+    assert.equal(renderer.inspector, null);
+    assert.equal(renderer.disposals, 1);
+    assert.equal(renderer.removals, 1);
+  });
+}
+
+test('renderer errors take precedence when both initialization operations fail', async (t) => {
+  const gpu = deferred();
+  const module = deferred<InspectorFactory>();
+  Renderer.nextInit = gpu.promise;
+  const { viewer, renderer } = setup(t, {
+    renderMode: 'continuous',
+    loadInspector: () => module.promise,
+  });
+  const failure = new Error('device failure');
+  const failed = assert.rejects(viewer.init(), (error) => error === failure);
+  module.reject(new Error('chunk failure'));
+  gpu.reject(failure);
+  await failed;
+  await viewer.dispose();
+  assert.equal(renderer.disposals, 0);
+});
+
+test('continuous draws reuse the pipeline without extra camera updates or picking', async (t) => {
+  const { viewer, renderer } = setup(t, {
+    renderMode: 'continuous',
+    loadInspector: async () => () => new THREE.InspectorBase(),
+  });
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  const controls = Controls.instances.at(-1)!;
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!();
+  assert.equal(model.rays.length, 1);
+  const updates = controls.updates;
+  for (let i = 0; i < 5; i++) {
+    renderer.loop!();
+  }
+  assert.equal(renderer.frames.length, 6);
+  assert.equal(controls.updates, updates);
+  assert.equal(model.rays.length, 1);
+  controls.dispatchEvent({ type: 'change' });
+  renderer.loop!();
+  assert.ok(controls.updates > updates);
+  assert.equal(model.rays.length, 2);
+
+  Renderer.deferCompile = true;
+  const replacement = viewer.loadAssembly(manifest);
+  Loader.requests[1]!.result.resolve(new Compiled('replacement'));
+  await flush();
+  const frames = renderer.frames.length;
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames, 'continuous mode respects MRT preparation');
+  renderer.preparations[1]!.resolve();
+  await replacement;
+  renderer.loop!();
+  assert.equal(renderer.frames.length, frames + 1);
+});
+
+test('diagnostics can retain on-demand rendering', async (t) => {
+  const { viewer, renderer } = setup(t, {
+    renderMode: 'on-demand',
+    loadInspector: async () => () => new THREE.InspectorBase(),
+  });
+  await viewer.init();
+  renderer.loop!();
+  renderer.loop!();
+  assert.equal(renderer.frames.length, 1);
+});
+
+test('continuous rendering skips a hidden viewport and never restarts after disposal', async (t) => {
+  const { viewer, renderer, container } = setup(t, {
+    renderMode: 'continuous',
+    loadInspector: async () => () => new THREE.InspectorBase(),
+  });
+  await viewer.init();
+  const tick = renderer.loop!;
+  tick();
+  const host = container as unknown as { clientWidth: number; clientHeight: number };
+  host.clientWidth = 0;
+  host.clientHeight = 0;
+  Observer.instances.at(-1)!.notify();
+  tick();
+  tick();
+  assert.equal(renderer.frames.length, 1);
+  host.clientWidth = 800;
+  host.clientHeight = 600;
+  Observer.instances.at(-1)!.notify();
+  tick();
+  assert.equal(renderer.frames.length, 2);
+  await viewer.dispose();
+  tick();
+  assert.equal(renderer.frames.length, 2);
 });
 
 test('highlight updates only redraw; camera changes refresh hover after settling', async (t) => {

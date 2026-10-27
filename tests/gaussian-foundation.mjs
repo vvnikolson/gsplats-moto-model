@@ -14,6 +14,7 @@ import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
 import { runMrtMaskChecks } from './mrt-mask.mjs';
 import { runOutlineFilterChecks } from './outline-filters.mjs';
 import { runOutlineGraphChecks } from './outline-graph.mjs';
+import { runInspectorChecks } from './inspector-foundation.mjs';
 
 /** Two overlapping, differently colored splats make sorting observable in a pixel. */
 function splat(z, color, opacity) {
@@ -122,6 +123,7 @@ export async function runGaussianFoundationChecks() {
       mrt: await runMrtMaskChecks(renderer),
       outlines: await runOutlineFilterChecks(renderer),
       outlineGraph: await runOutlineGraphChecks(renderer),
+      inspector: await runInspectorChecks(),
     };
   } finally {
     renderer.setRenderTarget(null);

@@ -47,6 +47,7 @@ export class SplatFramePipeline {
     const { outline, ...dependencies } = options;
     this.#options = dependencies;
     this.#scenePass = pass(options.scene, options.camera, { type: HalfFloatType, samples: 0 });
+    this.#scenePass.name = 'Splats MRT';
     const mask = this.#scenePass.getTextureNode('mask');
     mask.value.type = HalfFloatType;
     mask.value.colorSpace = NoColorSpace;

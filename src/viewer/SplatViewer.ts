@@ -12,14 +12,17 @@ import type {
   HighlightState,
   PartPointerEvent,
   UnsubscribeFn,
+  ViewerDiagnosticsOptions,
 } from './contracts.ts';
 
-/** DOM host for the viewer. Its layout determines the canvas size. */
+/** Fixed dependencies for one viewer. The container determines the canvas size. */
 export interface SplatViewerOptions {
   readonly container: HTMLElement;
   readonly navigationLimits?: CameraNavigationLimits;
   readonly outline: OutlineFilter;
   readonly outlineStyle: OutlineStyle;
+  /** Optional diagnostics, chosen before initialization. */
+  readonly diagnostics?: ViewerDiagnosticsOptions;
 }
 
 /** Update includes camera/input work; render only draws the current scene state. */
@@ -30,6 +33,7 @@ export class SplatViewer<K extends string> {
   #container: HTMLElement;
   #scene = new THREE.Scene();
   #renderer: THREE.WebGPURenderer;
+  readonly #diagnostics: ViewerDiagnosticsOptions | undefined;
   #rig: CameraRig;
   #pipeline: SplatFramePipeline;
   #loader = new AssemblyLoader(new SPZGeometrySource());
@@ -49,6 +53,7 @@ export class SplatViewer<K extends string> {
 
   constructor(options: SplatViewerOptions) {
     this.#container = options.container;
+    this.#diagnostics = options.diagnostics;
     this.#renderer = new THREE.WebGPURenderer({ antialias: false });
     this.#renderer.setPixelRatio(window.devicePixelRatio);
     this.#container.appendChild(this.#renderer.domElement);
@@ -191,9 +196,24 @@ export class SplatViewer<K extends string> {
 
   async #initialize(): Promise<void> {
     this.#state = 'initializing';
-    await this.#renderer.init();
+    // Both operations must settle before cleanup, even if either one fails.
+    const [initialization, inspector] = await Promise.allSettled([
+      this.#renderer.init(),
+      // Also turn a synchronous loader error into a rejected promise.
+      Promise.resolve().then(() => this.#diagnostics?.loadInspector()),
+    ]);
+    if (initialization.status === 'rejected') {
+      throw initialization.reason;
+    }
+    if (inspector.status === 'rejected') {
+      throw inspector.reason;
+    }
     if (this.#disposed) {
       return;
+    }
+    if (inspector.value) {
+      // No UI is created until GPU init and factory loading have both succeeded.
+      this.#renderer.inspector = inspector.value();
     }
     await this.#renderer.setAnimationLoop(this.#render);
     if (this.#disposed) {
@@ -269,7 +289,10 @@ export class SplatViewer<K extends string> {
   }
 
   #render = (timeMs = performance.now()): void => {
-    if (this.#state !== 'ready' || this.#frameRequest === 'none') {
+    if (
+      this.#state !== 'ready' ||
+      (this.#frameRequest === 'none' && this.#diagnostics?.renderMode !== 'continuous')
+    ) {
       return;
     }
     // Keep the request intact while compilation owns the MRT context.
@@ -328,16 +351,17 @@ export class SplatViewer<K extends string> {
   };
 
   async #release(): Promise<void> {
-    const initialization = this.#initPromise
-      ? (await Promise.allSettled([this.#initPromise]))[0]
-      : null;
+    if (this.#initPromise) {
+      await Promise.allSettled([this.#initPromise]);
+    }
     await Promise.allSettled(this.#loads);
     try {
       this.#assembly?.dispose();
       this.#assembly = null;
       await this.#pipeline.dispose();
-      // Calling Renderer.dispose before successful init starts init again in this Three version.
-      if (initialization?.status === 'fulfilled') {
+      // Diagnostics can fail after GPU init. Only the renderer knows if it needs cleanup.
+      // Disposing an uninitialized renderer would start init again in this Three version.
+      if (this.#renderer.hasInitialized()) {
         await this.#renderer.dispose();
       }
     } finally {

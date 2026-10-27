@@ -69,6 +69,7 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
         samples: 0,
       },
     );
+    horizontal.name = 'Outline dilation horizontal';
     try {
       const coverage = Fn(() => {
         const source = maskSampler(mask, uv);

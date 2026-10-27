@@ -53,7 +53,7 @@ function selectFilter(event: Event): void {
 <style scoped>
 .outline-controls {
   position: absolute;
-  top: 12px;
+  bottom: 12px;
   right: 12px;
   display: grid;
   gap: 12px;
@@ -108,8 +108,6 @@ select:focus-visible {
 
 @media (max-width: 600px) {
   .outline-controls {
-    top: auto;
-    bottom: 12px;
     width: min(224px, calc(100% - 24px));
     max-height: calc(50% - 18px);
   }
