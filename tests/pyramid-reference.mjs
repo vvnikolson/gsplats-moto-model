@@ -1,13 +1,25 @@
-import { DataUtils } from 'three/webgpu';
+import { DataUtils, RGFormat, RedFormat } from 'three/webgpu';
 
 /** Decodes RGBA16F captures, including the backend's padded rows. */
 export async function readRgba16(renderer, target, attachment = 0) {
   const { width, height } = target;
   const data = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height, attachment);
-  const stride = Math.ceil((width * 8) / 256) * 128;
-  return Float32Array.from({ length: width * height * 4 }, (_, i) =>
-    DataUtils.fromHalfFloat(data[Math.floor(i / (width * 4)) * stride + (i % (width * 4))]),
-  );
+  const format = target.textures[attachment].format;
+  const channels = format === RGFormat ? 2 : format === RedFormat ? 1 : 4;
+  const stride = Math.ceil((width * channels * 2) / 256) * 128;
+  return Float32Array.from({ length: width * height * 4 }, (_, i) => {
+    const channel = i % 4;
+    if (channel >= channels) {
+      return channel === 3 ? 1 : 0;
+    }
+    return DataUtils.fromHalfFloat(
+      data[
+        Math.floor(i / (width * 4)) * stride +
+          Math.floor((i % (width * 4)) / 4) * channels +
+          channel
+      ],
+    );
+  });
 }
 
 // D3D float render-target conversion truncates; a direct 0.6 write reads back as 0.599609375.
@@ -82,24 +94,34 @@ function tentGrid(source) {
   });
 }
 
-/** Reference for one production frame, with FP16 writes at each target boundary. */
-export function pyramidReference(mask, width, height, parameters) {
-  const source = condition(sourceField(mask, width, height), parameters);
+/** CPU fields retain each FP16 write; full and visible follow identical positive kernels. */
+export function pyramidReference(mask, width, height, parameters, visibleMask = mask) {
+  const { full: source, visible } = conditionedFields(mask, visibleMask, width, height, parameters);
+  const fullLevels = levels(source);
+  const visibleLevels = levels(visible);
+  return {
+    ...combine(source, visible, parameters, fullLevels, visibleLevels),
+    near: fullLevels.near,
+    far: fullLevels.far,
+  };
+}
+
+function levels(source) {
   const m1 = downsample(
     source,
-    Math.max(1, Math.floor(width / 2)),
-    Math.max(1, Math.floor(height / 2)),
+    Math.max(1, Math.floor(source.width / 2)),
+    Math.max(1, Math.floor(source.height / 2)),
     (u, v, c) => sample(source, u, v, c),
   );
   const m2 = downsample(
     m1,
-    Math.max(1, Math.floor(width / 4)),
-    Math.max(1, Math.floor(height / 4)),
+    Math.max(1, Math.floor(source.width / 4)),
+    Math.max(1, Math.floor(source.height / 4)),
     (u, v, c) => sample(m1, u, v, c),
   );
   const near = tentGrid(m1);
-  // Keep this convolution in double precision until the residual's FP16 write.
-  const farSource = grid(m2.width, m2.height);
+  // Do not round the quarter-size tent before reconstructing it onto the half-size grid.
+  const tent = grid(m2.width, m2.height);
   for (let y = 0; y < m2.height; y++) {
     for (let x = 0; x < m2.width; x++) {
       for (let c = 0; c < 2; c++) {
@@ -109,16 +131,39 @@ export function pyramidReference(mask, width, height, parameters) {
             value += (at(m2, x + dx, y + dy, c) * (2 - Math.abs(dx)) * (2 - Math.abs(dy))) / 16;
           }
         }
-        farSource.data[(y * m2.width + x) * 2 + c] = value;
+        tent.data[(y * m2.width + x) * 2 + c] = value;
       }
     }
   }
-  const residual = fill(
-    grid(m1.width, m1.height),
-    (x, y, c) =>
-      sample(farSource, (x + 0.5) / m1.width, (y + 0.5) / m1.height, c) - at(m1, x, y, c),
+  const far = fill(grid(m1.width, m1.height), (x, y, c) =>
+    sample(tent, (x + 0.5) / m1.width, (y + 0.5) / m1.height, c),
   );
-  return { coverage: combine(source, parameters, near, residual), near, residual };
+  return { m1, near, far };
+}
+
+function ratio(visible, full) {
+  return clamp(visible / (full > 0 ? full : 1), 0, 1);
+}
+
+/** Direct convolution without an intermediate FP16 write. */
+function spatialField(source, smoothing) {
+  const result = grid(source.width, source.height);
+  const weights = [1, 1, 2, 1, 1];
+  for (let y = 0; y < source.height; y++) {
+    for (let x = 0; x < source.width; x++) {
+      for (let c = 0; c < 2; c++) {
+        let blurred = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            blurred += (at(source, x + dx, y + dy, c) * weights[dx + 2] * weights[dy + 2]) / 36;
+          }
+        }
+        const raw = at(source, x, y, c);
+        result.data[(y * source.width + x) * 2 + c] = raw + (blurred - raw) * smoothing;
+      }
+    }
+  }
+  return result;
 }
 
 function sourceField(mask, width, height) {
@@ -130,61 +175,88 @@ function sourceField(mask, width, height) {
   return source;
 }
 
-/** Direct 25-texel convolution, independent of the shader's paired bilinear reads. */
-function condition(source, { maskSmoothing, thresholdLow: low, thresholdHigh: high }) {
-  const weights = [1, 1, 2, 1, 1];
-  return fill(grid(source.width, source.height), (x, y, c) => {
-    let blurred = 0;
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dx = -2; dx <= 2; dx++) {
-        blurred += (at(source, x + dx, y + dy, c) * weights[dx + 2] * weights[dy + 2]) / 36;
-      }
-    }
-    const raw = at(source, x, y, c);
-    const t = clamp((raw + (blurred - raw) * maskSmoothing - low) / (high - low), 0, 1);
+/** One conditioning boundary for both CPU references; keep the visible field below full. */
+function conditionedFields(mask, visibleMask, width, height, parameters) {
+  const fs = spatialField(sourceField(mask, width, height), parameters.maskSmoothing);
+  const vs = spatialField(sourceField(visibleMask, width, height), parameters.maskSmoothing);
+  const full = fill(grid(width, height), (x, y, c) => {
+    const t = clamp(
+      (at(fs, x, y, c) - parameters.thresholdLow) /
+        (parameters.thresholdHigh - parameters.thresholdLow),
+      0,
+      1,
+    );
     return t * t * (3 - 2 * t);
   });
+  const visible = fill(
+    grid(width, height),
+    (x, y, c) => at(full, x, y, c) * ratio(at(vs, x, y, c), at(fs, x, y, c)),
+  );
+  return { full, visible };
 }
 
-/** Separately checks final reconstruction, without amplifying earlier sampler rounding errors. */
-export function pyramidCompositeReference(mask, width, height, parameters, auxiliary) {
-  const near = grid(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2)));
-  const residual = grid(near.width, near.height);
-  for (let i = 0; i < near.data.length; i++) {
-    near.data[i] = auxiliary[Math.floor(i / 2) * 4 + (i % 2)];
-    residual.data[i] = auxiliary[Math.floor(i / 2) * 4 + (i % 2) + 2];
-  }
+/** Check final math against captured fields, without amplifying upstream interpolation error. */
+export function pyramidCompositeReference(
+  mask,
+  width,
+  height,
+  parameters,
+  near,
+  far,
+  m1,
+  visibleMask = mask,
+) {
+  const { full: source, visible } = conditionedFields(mask, visibleMask, width, height, parameters);
+  const extract = (rgba, channel) => {
+    const field = grid(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2)));
+    field.data = Float64Array.from(
+      field.data,
+      (_, i) => rgba[Math.floor(i / 2) * 4 + (i % 2) + channel],
+    );
+    return field;
+  };
   return combine(
-    condition(sourceField(mask, width, height), parameters),
+    source,
+    visible,
     parameters,
-    near,
-    residual,
+    { near: extract(near, 0), far: extract(far, 0), m1: extract(m1, 0) },
+    { near: extract(near, 2), far: extract(far, 2), m1: extract(m1, 2) },
   );
 }
 
-function combine(source, parameters, near, residual) {
+function combine(source, visibleSource, parameters, full, visible) {
   const { width, height } = source;
   const { coreRadius: radius, coreGain, nearWeight, farWeight } = parameters;
-  const conditioned = (u, v, c) => sample(source, u, v, c);
-  const result = new Float64Array(width * height * 2);
+  const coverage = new Float64Array(width * height * 2);
+  const visibility = new Float64Array(coverage.length);
+  const ringAt = (field, u, v, c) =>
+    (sample(field, u - radius / width, v, c) +
+      sample(field, u + radius / width, v, c) +
+      sample(field, u, v - radius / height, c) +
+      sample(field, u, v + radius / height, c)) /
+    4;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const u = (x + 0.5) / width;
-      const v = (y + 0.5) / height;
       for (let c = 0; c < 2; c++) {
-        const center = conditioned(u, v, c);
-        const ring =
-          (conditioned(u - radius / width, v, c) +
-            conditioned(u + radius / width, v, c) +
-            conditioned(u, v - radius / height, c) +
-            conditioned(u, v + radius / height, c)) /
-          4;
+        const u = (x + 0.5) / width,
+          v = (y + 0.5) / height;
+        const center = sample(source, u, v, c);
+        const ring = ringAt(source, u, v, c);
+        const near = sample(full.near, u, v, c),
+          far = sample(full.far, u, v, c);
         const core = Math.max(0, ring - center) * coreGain;
-        const n = Math.max(0, sample(near, u, v, c) - center) * nearWeight;
-        const f = Math.max(0, sample(residual, u, v, c)) * farWeight;
-        result[(y * width + x) * 2 + c] = clamp((core + n + f) * (1 - center), 0, 1);
+        const n = Math.max(0, near - center) * nearWeight;
+        const f = Math.max(0, far - sample(full.m1, u, v, c)) * farWeight;
+        const total = core + n + f;
+        const weighted =
+          core * ratio(ringAt(visibleSource, u, v, c), ring) +
+          n * ratio(sample(visible.near, u, v, c), near) +
+          f * ratio(sample(visible.far, u, v, c), far);
+        const i = (y * width + x) * 2 + c;
+        coverage[i] = clamp(total * (1 - center), 0, 1);
+        visibility[i] = ratio(weighted, total);
       }
     }
   }
-  return result;
+  return { coverage, visibility };
 }

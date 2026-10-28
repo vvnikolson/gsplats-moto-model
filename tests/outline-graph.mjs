@@ -37,7 +37,7 @@ export async function runOutlineGraphChecks(renderer) {
     onChange() {
       return () => {};
     },
-    build({ mask, uv }) {
+    build({ fullMask: mask, uv }) {
       check(
         mask.value.minFilter === LinearFilter && mask.value.magFilter === LinearFilter,
         'Source mask must support bilinear sampling.',
@@ -58,6 +58,7 @@ export async function runOutlineGraphChecks(renderer) {
       let nodes = [half, quarter];
       return {
         coverage: vec2(quarter.sample(uv).r.negate(), 0),
+        visibility: vec2(1),
         resize(width, height) {
           for (const [index, node] of nodes.entries()) {
             node.setSize(...outlineLevelSize(width, height, index + 1));
@@ -75,6 +76,7 @@ export async function runOutlineGraphChecks(renderer) {
   const scene = new Scene();
   const pipeline = new SplatFramePipeline({
     renderer,
+
     scene,
     camera: new PerspectiveCamera(),
     outline: filter,

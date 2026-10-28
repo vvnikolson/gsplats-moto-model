@@ -57,7 +57,11 @@ export async function runPyramidOutlineChecks(renderer) {
   material.colorNode = vec4(0.125, 0.25, 0.375, 0.25);
   material.transparent = true;
   material.blending = NoBlending;
-  material.mrtNode = mrt({ output, mask: vec4(texture(input).rg, 0, 1) });
+  material.mrtNode = mrt({
+    output,
+    fullMask: vec4(texture(input).rg, 0, 0),
+    visibleMask: vec4(texture(input).rg, 0, 1),
+  });
   const geometry = new PlaneGeometry(2, 2);
   const scene = new Scene();
   scene.add(new Mesh(geometry, material));
@@ -68,6 +72,7 @@ export async function runPyramidOutlineChecks(renderer) {
   const defaults = filter.parameters;
   const pipeline = new SplatFramePipeline({
     renderer,
+
     scene,
     camera,
     outline: filter,
@@ -79,7 +84,7 @@ export async function runPyramidOutlineChecks(renderer) {
   const render = renderer.render;
   let source;
   let sceneDraws = 0;
-  let auxiliary;
+  const prepared = {};
   const calls = [];
   const targets = new Set();
   renderer.render = function (drawScene, drawCamera) {
@@ -90,7 +95,6 @@ export async function runPyramidOutlineChecks(renderer) {
       sceneDraws++;
     } else if (target !== capture) {
       targets.add(target);
-      const isAux = target.texture.format === RGBAFormat;
       const level = drawScene.name.includes('Mask') ? 0 : drawScene.name.includes('Down2') ? 2 : 1;
       check(
         target.width === Math.max(1, Math.floor(capture.width / 2 ** level)) &&
@@ -98,8 +102,8 @@ export async function runPyramidOutlineChecks(renderer) {
         'Incorrect pyramid target dimensions.',
       );
       check(
-        target.texture.type === HalfFloatType && (isAux || target.texture.format === RGFormat),
-        'Pyramid formats must be RG16F/RGBA16F.',
+        target.texture.type === HalfFloatType && target.texture.format === RGBAFormat,
+        'Pyramid fields must use RGBA16F.',
       );
       check(
         target.texture.minFilter === LinearFilter &&
@@ -109,9 +113,7 @@ export async function runPyramidOutlineChecks(renderer) {
           target.samples === 0,
         'Unexpected pyramid target settings.',
       );
-      if (isAux) {
-        auxiliary = target;
-      }
+      prepared[drawScene.name] = target;
     }
     return render.call(this, drawScene, drawCamera);
   };
@@ -148,7 +150,7 @@ export async function runPyramidOutlineChecks(renderer) {
     pipeline.render();
     check(sceneDraws === before + 1, 'Scene must render once.');
     check(
-      renderer.info.render.drawCalls === (active === filter ? 6 : active.kind === 'cross4' ? 2 : 3),
+      renderer.info.render.drawCalls === (active === filter ? 7 : active.kind === 'cross4' ? 2 : 3),
       `Unexpected ${active.kind} draw budget: ${renderer.info.render.drawCalls}; calls ${calls.join(', ')}; shaders ${shaders.map((s) => s.name).join(', ')}.`,
     );
     const screen = await readRgba16(renderer, capture);
@@ -156,19 +158,21 @@ export async function runPyramidOutlineChecks(renderer) {
       await checkComposite(renderer, source, capture, active.parameters);
       return screen;
     }
-    const mask = await readRgba16(renderer, source, 1);
+    const mask = await readRgba16(renderer, source, 2);
     const color = await readRgba16(renderer, source);
     const parameters = filter.parameters;
     const isDefault = Object.entries(defaults).every(([key, value]) => parameters[key] === value);
     const reference = pyramidReference(mask, capture.width, capture.height, parameters);
-    const fields = await readRgba16(renderer, auxiliary);
+    const fields = await readRgba16(renderer, prepared['OutlineDoGNear [ RTT ]']);
+    const farFields = await readRgba16(renderer, prepared['OutlineDoGFar [ RTT ]']);
+    const halfFields = await readRgba16(renderer, prepared['OutlineDoGDown1 [ RTT ]']);
     let fieldError = 0;
     for (let i = 0; i < fields.length / 4; i++) {
       for (let c = 0; c < 2; c++) {
         fieldError = Math.max(
           fieldError,
           Math.abs(fields[i * 4 + c] - reference.near.data[i * 2 + c]),
-          Math.abs(fields[i * 4 + c + 2] - reference.residual.data[i * 2 + c]),
+          Math.abs(farFields[i * 4 + c] - reference.far.data[i * 2 + c]),
         );
       }
     }
@@ -182,6 +186,8 @@ export async function runPyramidOutlineChecks(renderer) {
       capture.height,
       parameters,
       fields,
+      farFields,
+      halfFields,
     );
     const amplification = Math.max(
       1,
@@ -194,7 +200,7 @@ export async function runPyramidOutlineChecks(renderer) {
     for (let pixel = 0; pixel < capture.width * capture.height; pixel++) {
       for (let c = 0; c < 4; c++) {
         const i = pixel * 4 + c;
-        const coverage = Math.max(expected[pixel * 2], expected[pixel * 2 + 1]);
+        const coverage = Math.max(expected.coverage[pixel * 2], expected.coverage[pixel * 2 + 1]);
         const value = color[i] + (tint[c] - color[i]) * coverage;
         const error = Math.abs(screen[i] - value);
         check(Number.isFinite(error), 'DoG output must stay finite.');
@@ -217,8 +223,10 @@ export async function runPyramidOutlineChecks(renderer) {
     maxError = Math.max(maxError, frameError);
     maxNormalizedError = Math.max(maxNormalizedError, frameError / amplification);
     for (let i = 0; i < fields.length; i += 4) {
-      signedNegative ||= fields[i + 2] < -0.01 || fields[i + 3] < -0.01;
-      signedPositive ||= fields[i + 2] > 0.01 || fields[i + 3] > 0.01;
+      signedNegative ||=
+        farFields[i] - halfFields[i] < -0.01 || farFields[i + 1] - halfFields[i + 1] < -0.01;
+      signedPositive ||=
+        farFields[i] - halfFields[i] > 0.01 || farFields[i + 1] - halfFields[i + 1] > 0.01;
     }
     cases++;
     return screen;
@@ -252,8 +260,11 @@ export async function runPyramidOutlineChecks(renderer) {
         }
       }
     }
-    check(targets.size === 4, 'Resize and parameter changes must reuse the four targets.');
-    check(signedNegative && signedPositive, 'Aux must retain both signs of the far residuals.');
+    check(targets.size === 5, 'Resize and parameter changes must reuse the five targets.');
+    check(
+      signedNegative && signedPositive,
+      'Far subtraction must retain both signs before rectification.',
+    );
     resize(33, 25, 1.5);
     upload(capture.width, capture.height, patterns.diagonal, patterns.corners);
     style.setColor('#ff8000');
@@ -268,7 +279,7 @@ export async function runPyramidOutlineChecks(renderer) {
       filter.configure({ ...defaults, ...changes });
       await draw();
     }
-    check(targets.size === 4, 'Parameter updates must not rebuild targets.');
+    check(targets.size === 5, 'Parameter updates must not rebuild targets.');
     filter.configure(defaults);
     style.setColor('#00ffff');
     resize(129, 65, 1);
@@ -316,7 +327,7 @@ export async function runPyramidOutlineChecks(renderer) {
           this.getRenderTarget() !== capture &&
           this.getRenderTarget().texture.format === RGBAFormat
         ) {
-          auxiliary = this.getRenderTarget();
+          prepared[drawScene.name] = this.getRenderTarget();
         }
         return render.call(this, drawScene, drawCamera);
       };
@@ -341,9 +352,9 @@ export async function runPyramidOutlineChecks(renderer) {
     const finalShaders = shaders.filter(({ name }) => name === 'Render Pipeline');
     check(
       finalShaders.some(
-        ({ builder }) => (builder.fragmentShader.match(/\btextureSample\w*\(/g) ?? []).length === 7,
+        ({ builder }) => (builder.fragmentShader.match(/\btextureSample\w*\(/g) ?? []).length === 9,
       ),
-      'DoG composite must use seven texture samples.',
+      'DoG composite must use nine texture samples.',
     );
     return {
       cases,
@@ -354,7 +365,7 @@ export async function runPyramidOutlineChecks(renderer) {
       maxGraphError,
       signedNegative,
       signedPositive,
-      compositeSamples: 7,
+      compositeSamples: 9,
       spatialChecks: { rawFilamentPeak, cleanFilamentPeak, thinPartPeak },
     };
   } finally {

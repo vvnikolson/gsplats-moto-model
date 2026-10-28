@@ -32,9 +32,13 @@ export class SplatAssembly<K extends string> {
     )
       .toVarying()
       .setInterpolation('flat');
-    // output.a includes the Gaussian footprint and density correction. Even body
-    // splats write this alpha so their zero flags attenuate masks behind them.
-    this.object.material.mrtNode = mrt({ output, mask: vec4(flags, 0, output.a) });
+    // Use the color fragment's actual footprint and alpha. Body splats attenuate
+    // visibleMask, but write zero to fullMask so its silhouette survives occlusion.
+    this.object.material.mrtNode = mrt({
+      output,
+      visibleMask: vec4(flags, 0, output.a),
+      fullMask: vec4(flags.mul(output.a), 0, 0),
+    });
     const transform = compiled.rootTransform;
     this.object.rotation.set(...transform.rotation);
     this.object.position.set(...(transform.position ?? [0, 0, 0]));

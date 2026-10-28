@@ -78,43 +78,54 @@ test('DoG validates the entire snapshot before notifying or changing uniforms', 
   assert.equal(filter.parameters.farWeight, 2);
 });
 
-test('DoG graphs own four sized targets and release partial construction on failure', (t) => {
+test('DoG graphs own five sized targets and release partial construction on failure', (t) => {
   const input = new DataTexture();
   const dispose = t.mock.method(input, 'dispose');
   const rttDispose = t.mock.method(RTTNode.prototype, 'dispose');
   const size = t.mock.method(RTTNode.prototype, 'setSize');
   const filter = new PyramidDoGOutline();
-  const first = filter.build({ mask: texture(input), uv: uv() });
-  const second = filter.build({ mask: texture(input), uv: uv() });
+  const first = filter.build({ fullMask: texture(input), visibleMask: texture(input), uv: uv() });
+  const second = filter.build({ fullMask: texture(input), visibleMask: texture(input), uv: uv() });
   first.resize(65, 33);
   assert.deepEqual(
-    size.mock.calls.slice(-4).map((call) => call.arguments),
+    size.mock.calls.slice(-5).map((call) => call.arguments),
     [
       [65, 33],
       [32, 16],
       [16, 8],
+      [32, 16],
       [32, 16],
     ],
   );
   first.dispose();
   first.dispose();
   first.resize(2, 2);
-  assert.equal(rttDispose.mock.callCount(), 4);
+  assert.equal(rttDispose.mock.callCount(), 5);
   second.dispose();
-  assert.equal(rttDispose.mock.callCount(), 8);
+  assert.equal(rttDispose.mock.callCount(), 10);
   assert.equal(dispose.mock.callCount(), 0);
   const name = Object.getOwnPropertyDescriptor(RTTNode.prototype, 'name');
+  let rejectedName = 'OutlineDoGDown2';
   Object.defineProperty(RTTNode.prototype, 'name', {
     configurable: true,
     set(value) {
-      if (value === 'OutlineDoGDown2') {
+      if (value === rejectedName) {
         throw new Error('Target initialization failed.');
       }
     },
   });
   try {
-    assert.throws(() => filter.build({ mask: texture(input), uv: uv() }), /initialization failed/);
-    assert.equal(rttDispose.mock.callCount(), 11);
+    assert.throws(
+      () => filter.build({ fullMask: texture(input), visibleMask: texture(input), uv: uv() }),
+      /initialization failed/,
+    );
+    assert.equal(rttDispose.mock.callCount(), 13);
+    rejectedName = 'OutlineDoGFar';
+    assert.throws(
+      () => filter.build({ fullMask: texture(input), visibleMask: texture(input), uv: uv() }),
+      /initialization failed/,
+    );
+    assert.equal(rttDispose.mock.callCount(), 18);
   } finally {
     if (name) {
       Object.defineProperty(RTTNode.prototype, 'name', name);
@@ -144,6 +155,59 @@ test('style converts sRGB once, keeps its node and does not expose a mutable col
   assert.equal(colors.length, 1);
 });
 
+test('hidden opacity validates before publishing one uniform change', () => {
+  const style = new OutlineStyle();
+  const node = style.hiddenOpacityNode;
+  let changes = 0;
+  style.onChange(() => changes++);
+  assert.equal(style.hiddenOpacity, 0.35);
+  style.setHiddenOpacity(0.35);
+  for (const value of [-1, 1.01, NaN, Infinity]) {
+    assert.throws(() => style.setHiddenOpacity(value), RangeError);
+  }
+  assert.equal(changes, 0);
+  assert.equal(style.hiddenOpacity, 0.35);
+  style.setHiddenOpacity(0);
+  style.setHiddenOpacity(0);
+  assert.equal(changes, 1);
+  assert.equal(style.hiddenOpacity, 0);
+  assert.equal(style.hiddenOpacityNode, node);
+});
+
+test('dilation construction failure releases its target without disposing source masks', (t) => {
+  const input = new DataTexture();
+  const dispose = t.mock.method(input, 'dispose');
+  const release = t.mock.method(RTTNode.prototype, 'dispose');
+  const name = Object.getOwnPropertyDescriptor(RTTNode.prototype, 'name');
+  Object.defineProperty(RTTNode.prototype, 'name', {
+    configurable: true,
+    set(value) {
+      if (value === 'Outline dilation horizontal') {
+        throw new Error('dilation initialization failed');
+      }
+    },
+  });
+  try {
+    assert.throws(
+      () =>
+        new SeparableDilationOutline().build({
+          fullMask: texture(input),
+          visibleMask: texture(input),
+          uv: uv(),
+        }),
+      /dilation initialization failed/,
+    );
+    assert.equal(release.mock.callCount(), 1);
+    assert.equal(dispose.mock.callCount(), 0);
+  } finally {
+    if (name) {
+      Object.defineProperty(RTTNode.prototype, 'name', name);
+    } else {
+      Reflect.deleteProperty(RTTNode.prototype, 'name');
+    }
+  }
+});
+
 test('each dilation graph owns its RTT and material, but borrows the source texture', (t) => {
   const targetDispose = t.mock.method(RenderTarget.prototype, 'dispose');
   const materialDispose = t.mock.method(NodeMaterial.prototype, 'dispose');
@@ -151,7 +215,7 @@ test('each dilation graph owns its RTT and material, but borrows the source text
   const input = new DataTexture();
   let inputDisposals = 0;
   input.addEventListener('dispose', () => inputDisposals++);
-  const source = { mask: texture(input), uv: uv() };
+  const source = { fullMask: texture(input), visibleMask: texture(input), uv: uv() };
   const filter = new SeparableDilationOutline();
   const first = filter.build(source);
   const second = filter.build(source);

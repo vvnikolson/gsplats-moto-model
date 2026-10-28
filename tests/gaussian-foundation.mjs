@@ -16,6 +16,7 @@ import { runOutlineFilterChecks } from './outline-filters.mjs';
 import { runOutlineGraphChecks } from './outline-graph.mjs';
 import { runInspectorChecks } from './inspector-foundation.mjs';
 import { runPyramidOutlineChecks } from './pyramid-outline.mjs';
+import { runOpacityUnionChecks, runXrayOutlineChecks } from './xray-outline.mjs';
 
 /** Two overlapping, differently colored splats make sorting observable in a pixel. */
 function splat(z, color, opacity) {
@@ -125,6 +126,8 @@ export async function runGaussianFoundationChecks() {
       outlines: await runOutlineFilterChecks(renderer),
       outlineGraph: await runOutlineGraphChecks(renderer),
       pyramid: await runPyramidOutlineChecks(renderer),
+      xray: await runXrayOutlineChecks(renderer),
+      opacityUnion: await runOpacityUnionChecks(renderer),
       inspector: await runInspectorChecks(),
     };
   } finally {

@@ -13,7 +13,7 @@ import {
   OrthographicCamera,
   PlaneGeometry,
   RedFormat,
-  RGFormat,
+  RGBAFormat,
   RenderTarget,
   Scene,
 } from 'three/webgpu';
@@ -55,7 +55,11 @@ export async function runOutlineFilterChecks(renderer) {
   material.colorNode = vec4(0.125, 0.25, 0.375, 0.25);
   material.transparent = true;
   material.blending = NoBlending;
-  material.mrtNode = mrt({ output, mask: vec4(texture(mask).r, 0, 0, 1) });
+  material.mrtNode = mrt({
+    output,
+    fullMask: vec4(texture(mask).r, 0, 0, 0),
+    visibleMask: vec4(texture(mask).r, 0, 0, 1),
+  });
   const object = new Mesh(new PlaneGeometry(2, 2), material);
   const scene = new Scene();
   scene.add(object);
@@ -66,6 +70,7 @@ export async function runOutlineFilterChecks(renderer) {
   const dilation = new SeparableDilationOutline();
   const pipeline = new SplatFramePipeline({
     renderer,
+
     scene,
     camera,
     outline: cross,
@@ -77,7 +82,8 @@ export async function runOutlineFilterChecks(renderer) {
   let sceneTarget;
   let sceneDraws = 0;
   const intermediates = new Set();
-  let dilationGraphs = 0;
+  let expectedTargets = 0;
+  let activeFilter = cross;
   const render = renderer.render;
   renderer.render = function (drawScene, drawCamera) {
     const target = this.getRenderTarget();
@@ -90,8 +96,8 @@ export async function runOutlineFilterChecks(renderer) {
         'RTT must follow drawing-buffer size.',
       );
       check(
-        target.texture.format === RGFormat && target.texture.type === HalfFloatType,
-        'Intermediate must keep both channels in RG16F.',
+        target.texture.type === HalfFloatType && target.texture.format === RGBAFormat,
+        'Dilation stores the full/visible pair for each channel in one RGBA16F target.',
       );
       check(
         !target.depthBuffer && target.samples === 0,
@@ -148,10 +154,11 @@ export async function runOutlineFilterChecks(renderer) {
           mask.image = { data: values, width, height };
           mask.needsUpdate = true;
           for (const filter of [cross, dilation]) {
-            pipeline.setOutline(filter);
-            if (filter === dilation) {
-              dilationGraphs++;
+            if (activeFilter !== filter) {
+              expectedTargets += filter === dilation ? 1 : 0;
+              activeFilter = filter;
             }
+            pipeline.setOutline(filter);
             for (const radius of filter === dilation ? [1, 3, 8] : [0]) {
               const threshold = name === 'fractional' ? 0.56 : 0.55;
               if (filter === dilation) {
@@ -167,25 +174,40 @@ export async function runOutlineFilterChecks(renderer) {
               pipeline.render();
               for (const builder of builtShaders.splice(0)) {
                 const shader = builder.fragmentShader;
-                const loops = [...shader.matchAll(/for\s*\([^\n]*\)\s*\{([^{}]*)\}/g)];
+                // Paired scalar selects can emit nested blocks inside a loop.
+                const loops = [...shader.matchAll(/for\s*\([^\n]*\)\s*\{/g)].map((match) => {
+                  const start = match.index + match[0].length;
+                  let end = start;
+                  let depth = 1;
+                  while (depth > 0 && end < shader.length) {
+                    if (shader[end] === '{') {
+                      depth++;
+                    }
+                    if (shader[end] === '}') {
+                      depth--;
+                    }
+                    end++;
+                  }
+                  return shader.slice(start, end - 1);
+                });
                 if (loops.length > 0) {
                   check(
-                    (shader.match(/\btextureDimensions\(/g) ?? []).length === 1,
-                    'Each dilation pass must measure its shared grid once.',
+                    (shader.match(/\btextureDimensions\(/g) ?? []).length <= 1,
+                    'Each pass must reuse one source grid.',
                   );
                   check(
-                    (shader.match(/\bfloor\(/g) ?? []).length === 1,
-                    'Each dilation pass must compute its shared pixel coordinates once.',
+                    (shader.match(/\bfloor\(/g) ?? []).length <= 1,
+                    'Each graph branch must compute its pixel coordinates outside loops.',
                   );
                 }
                 for (const loop of loops) {
                   check(
-                    !/textureDimensions|floor|vec2<f32>/.test(loop[1]),
-                    'Dilation loop must not recompute its grid or convert coordinates to floats.',
+                    !/textureDimensions|floor|f32\(\s*i\s*\)/.test(loop),
+                    'Dilation loop must not recompute its grid or convert its integer offset to float.',
                   );
                   check(
-                    (loop[1].match(/\bclamp\(/g) ?? []).length === 1,
-                    'Dilation loop must clamp only its moving axis.',
+                    (loop.match(/\bclamp\(/g) ?? []).length <= 4,
+                    'The paired offsets of each mask must clamp only their moving axis.',
                   );
                   shaderLoops++;
                 }
@@ -208,7 +230,7 @@ export async function runOutlineFilterChecks(renderer) {
         }
       }
     }
-    check(intermediates.size === dilationGraphs, 'Changing radius must reuse the active RTT.');
+    check(intermediates.size === expectedTargets, 'Changing radius must reuse the active RTT.');
     check(shaderLoops > 0, 'Generated dilation shaders must be checked.');
     return {
       cases: results.length,

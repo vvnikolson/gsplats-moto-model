@@ -5,9 +5,12 @@ import { createChangeSignal } from './changeSignal.ts';
 /** Shared appearance. Changing the filter never changes or duplicates this color. */
 export class OutlineStyle {
   #color = uniform(new Color(0x00ffff));
+  #hiddenOpacity = uniform(0.35);
   #changes = createChangeSignal();
   readonly onChange = this.#changes.subscribe;
   readonly colorNode: Node<'vec4'> = vec4(this.#color, 1);
+  /** Stable uniform shared by every filter's composite. */
+  readonly hiddenOpacityNode: Node<'float'> = this.#hiddenOpacity;
 
   constructor(color = '#00ffff') {
     this.setColor(color);
@@ -15,6 +18,22 @@ export class OutlineStyle {
 
   get color(): string {
     return `#${this.#color.value.getHexString()}`;
+  }
+
+  get hiddenOpacity(): number {
+    return this.#hiddenOpacity.value;
+  }
+
+  /** Sets hidden contour intensity in [0, 1] without rebuilding the graph. */
+  setHiddenOpacity(value: number): void {
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new RangeError('Hidden outline opacity must be between 0 and 1.');
+    }
+    if (value === this.#hiddenOpacity.value) {
+      return;
+    }
+    this.#hiddenOpacity.value = value;
+    this.#changes.emit();
   }
 
   /** Accepts the sRGB hex format produced by an HTML color input. */

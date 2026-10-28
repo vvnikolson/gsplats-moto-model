@@ -1,11 +1,17 @@
-import { Fn, int, max, uniform } from 'three/tsl';
+import { Fn, int, uniform, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from './changeSignal.ts';
-import { exteriorCoverage, validateThreshold } from './coverage.ts';
+import {
+  exteriorCoverage,
+  strongestSupport,
+  supportVisibility,
+  validateThreshold,
+} from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
 
 /** Threshold applied to the continuous mask before forming the exterior band. */
 export interface Cross4Parameters {
+  /** Full opacity cutoff in [0, 1]; visible opacity is never thresholded. */
   readonly threshold: number;
 }
 
@@ -33,17 +39,28 @@ export class Cross4Outline implements ConfigurableOutlineFilter<'cross4', Cross4
     this.#changes.emit();
   }
 
-  build({ mask, uv }: OutlineSource): OutlineGraph {
-    const coverage = Fn(() => {
-      const sample = maskSampler(mask, uv);
-      const center = sample.center().toVar();
-      const up = sample.vertical(int(1));
-      const down = sample.vertical(int(-1));
-      const left = sample.horizontal(int(-1));
-      const right = sample.horizontal(int(1));
-      const expanded = max(center, max(max(up, down), max(left, right))).toVar();
-      return exteriorCoverage(center, expanded, this.#threshold);
+  build(source: OutlineSource): OutlineGraph {
+    const fields = Fn(() => {
+      const grid = maskSampler(source);
+      const full = grid.fromTexture(source.fullMask);
+      const visible = grid.fromTexture(source.visibleMask);
+      const center = full.center().rg.toVar();
+      const expanded = vec4(center, visible.center().rg).toVar();
+      // Fixed priority: center, up, down, left, right. Equal opacity never ranks by visibility.
+      for (const [axis, offset] of [
+        ['vertical', 1],
+        ['vertical', -1],
+        ['horizontal', -1],
+        ['horizontal', 1],
+      ] as const) {
+        const candidate = vec4(full[axis](int(offset)).rg, visible[axis](int(offset)).rg);
+        expanded.assign(strongestSupport(expanded, candidate));
+      }
+      return vec4(
+        exteriorCoverage(center, expanded.rg, this.#threshold),
+        supportVisibility(expanded.ba, expanded.rg),
+      );
     })();
-    return { coverage, resize() {}, dispose() {} };
+    return { coverage: fields.rg, visibility: fields.ba, resize() {}, dispose() {} };
   }
 }

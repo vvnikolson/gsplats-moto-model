@@ -8,6 +8,7 @@ import {
   NoToneMapping,
   PerspectiveCamera,
   RenderTarget,
+  RGFormat,
   Scene,
 } from 'three/webgpu';
 import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
@@ -17,7 +18,7 @@ import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
 import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
 import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
-import { pyramidReference } from './pyramid-reference.mjs';
+import { pyramidReference, readRgba16 } from './pyramid-reference.mjs';
 
 function check(condition, message) {
   if (!condition) {
@@ -58,35 +59,24 @@ async function pixel(renderer, target, attachment) {
 export async function checkComposite(renderer, target, composite, parameters = {}) {
   const { radius = 0, threshold = 0.55, color: outlineColor = [0, 1, 1, 1] } = parameters;
   const { width, height } = target;
-  const read = async (source, attachment = 0) => {
-    const values = await renderer.readRenderTargetPixelsAsync(
-      source,
-      0,
-      0,
-      width,
-      height,
-      attachment,
-    );
-    // Three's WebGPU readback retains 256-byte row padding; these targets are RGBA16F.
-    const stride = Math.ceil((width * 8) / 256) * 128;
-    const decoded = new Float32Array(width * height * 4);
-    for (let y = 0; y < height; y++) {
-      for (let channel = 0; channel < width * 4; channel++) {
-        decoded[y * width * 4 + channel] = DataUtils.fromHalfFloat(values[y * stride + channel]);
-      }
-    }
-    return decoded;
-  };
-  const color = await read(target);
-  const mask = await read(target, 1);
-  const screen = await read(composite);
+  const color = await readRgba16(renderer, target);
+  const mask = await readRgba16(renderer, target, 2);
+  const visible = await readRgba16(renderer, target, 1);
+  const screen = await readRgba16(renderer, composite);
+  const hiddenOpacity = parameters.hiddenOpacity ?? 0.35;
   if ('coreRadius' in parameters) {
-    const expected = pyramidReference(mask, width, height, parameters).coverage;
+    const reference = pyramidReference(mask, width, height, parameters, visible);
+    const expected = reference.coverage;
     let edges = 0;
     let partialEdges = 0;
     let error = 0;
     for (let pixel = 0; pixel < width * height; pixel++) {
-      const coverage = Math.max(expected[pixel * 2], expected[pixel * 2 + 1]);
+      const coverage = Math.max(
+        ...[0, 1].map((c) => {
+          const i = pixel * 2 + c;
+          return expected[i] * (hiddenOpacity + (1 - hiddenOpacity) * reference.visibility[i]);
+        }),
+      );
       edges += Number(coverage > 0.001);
       partialEdges += Number(coverage > 0.001 && coverage < 0.999);
       for (let c = 0; c < 4; c++) {
@@ -110,27 +100,48 @@ export async function checkComposite(renderer, target, composite, parameters = {
   );
   // Include helper lanes for derivatives at odd image dimensions. In the vertical
   // pass, an out-of-range X reads the last stored horizontal texel.
-  const expandedFields = fields.map((field) => {
+  const supportVisibility = new Float32Array(width * height * 2);
+  const offsets = Array.from({ length: radius * 2 + 1 }, (_, i) => i - radius).sort(
+    (a, b) => Math.abs(a) - Math.abs(b) || a - b,
+  );
+  const expandedFields = fields.map((field, channel) => {
     const expandedValues = new Float32Array((width + 1) * (height + 1));
     for (let y = 0; y <= height; y++) {
       for (let x = 0; x <= width; x++) {
         let expanded = 0;
+        let winnerVisible = 0;
+        const consider = (sx, sy) => {
+          const full = field(sx, sy);
+          if (full > expanded) {
+            expanded = full;
+            const px = Math.max(0, Math.min(width - 1, sx));
+            const py = Math.max(0, Math.min(height - 1, sy));
+            winnerVisible = visible[(py * width + px) * 4 + channel];
+          }
+        };
         if (radius === 0) {
-          expanded = Math.max(
-            field(x, y),
-            field(x, y + 1),
-            field(x, y - 1),
-            field(x - 1, y),
-            field(x + 1, y),
-          );
+          for (const [dx, dy] of [
+            [0, 0],
+            [0, 1],
+            [0, -1],
+            [-1, 0],
+            [1, 0],
+          ]) {
+            consider(x + dx, y + dy);
+          }
         } else {
           const column = Math.min(width - 1, x);
-          // Independent square reference, not a copy of the two GPU passes.
-          for (let dy = -radius; dy <= radius; dy++) {
-            for (let dx = -radius; dx <= radius; dx++) {
-              expanded = Math.max(expanded, field(column + dx, y + dy));
+          // Brute-force square oracle: ties prefer closest row, then closest column.
+          // Negative offsets win equal distances; this is not Euclidean distance.
+          for (const dy of offsets) {
+            for (const dx of offsets) {
+              consider(column + dx, y + dy);
             }
           }
+        }
+        if (x < width && y < height) {
+          supportVisibility[(y * width + x) * 2 + channel] =
+            expanded > 0 ? Math.max(0, Math.min(1, winnerVisible / expanded)) : 0;
         }
         expandedValues[y * (width + 1) + x] = expanded;
       }
@@ -145,14 +156,17 @@ export async function checkComposite(renderer, target, composite, parameters = {
       references.push({ dx, dy, error: 0, edges: 0, partialEdges: 0, mismatch: '' });
     }
   }
-  const coverage = (field, x, y, reference) => {
+  const derivative = (field, x, y, reference) => {
     const quadX = x - (x % 2);
     const quadY = y - (y % 2);
     const row = reference.dx === 'fine' ? y : quadY + reference.dx;
     const column = reference.dy === 'fine' ? x : quadX + reference.dy;
     const dx = Math.abs(field(quadX + 1, row) - field(quadX, row));
     const dy = Math.abs(field(column, quadY + 1) - field(column, quadY));
-    const halfWidth = Math.max(dx + dy, 1e-6) * 0.5;
+    return dx + dy;
+  };
+  const coverage = (field, x, y, reference) => {
+    const halfWidth = Math.max(derivative(field, x, y, reference), 1e-6) * 0.5;
     const t = Math.max(0, Math.min(1, (field(x, y) - (threshold - halfWidth)) / (2 * halfWidth)));
     return t * t * (3 - 2 * t);
   };
@@ -162,12 +176,21 @@ export async function checkComposite(renderer, target, composite, parameters = {
       for (const reference of references) {
         const edge = Math.max(
           0,
-          ...fields.map((field, channel) =>
-            Math.min(
-              1,
-              coverage(expandedFields[channel], x, y, reference) - coverage(field, x, y, reference),
+          ...fields
+            .slice(0, 2)
+            .map(
+              (field, channel) =>
+                Math.max(
+                  0,
+                  Math.min(
+                    1,
+                    coverage(expandedFields[channel], x, y, reference) -
+                      coverage(field, x, y, reference),
+                  ),
+                ) *
+                (hiddenOpacity +
+                  (1 - hiddenOpacity) * supportVisibility[(y * width + x) * 2 + channel]),
             ),
-          ),
         );
         if (edge > 0.001) {
           reference.edges++;
@@ -230,6 +253,9 @@ export async function runMrtMaskChecks(renderer) {
     renderer.outputColorSpace = LinearSRGBColorSpace;
     renderer.toneMapping = NoToneMapping;
     renderer.info.autoReset = false;
+    const highlight = (state) => {
+      assembly.setHighlightedParts(state);
+    };
     const pipeline = new SplatFramePipeline({
       renderer,
       scene,
@@ -252,10 +278,12 @@ export async function runMrtMaskChecks(renderer) {
       check(sceneDraws === before + 1, 'The pipeline must draw the assembly exactly once.');
       check(
         renderer.info.render.drawCalls ===
-          (outline.kind === 'cross4' ? 2 : outline.kind === 'pyramid-dog' ? 6 : 3),
+          (outline.kind === 'cross4' ? 2 : outline.kind === 'pyramid-dog' ? 7 : 3),
         'The frame must use the expected scene and fullscreen draw budget.',
       );
-      return checkComposite(renderer, target, composite, outline.parameters);
+      return checkComposite(renderer, target, composite, outline.parameters).catch((error) => {
+        throw new Error(`${outline.kind}: ${error.message}`, { cause: error });
+      });
     };
     // Observe the public render boundary; never inspect GaussianSplat's buffers.
     renderer.render = function (drawScene, drawCamera) {
@@ -272,12 +300,21 @@ export async function runMrtMaskChecks(renderer) {
       camera.lookAt(0, 0, 0.4);
       camera.updateMatrixWorld();
       await pipeline.prepare(assembly.object, new AbortController().signal);
-      assembly.setHighlightedParts({ hovered: 'far', selected: 'near' });
+      highlight({ hovered: 'far', selected: 'near' });
       renderer.setRenderTarget(composite);
       const front = await draw();
       const frontColor = await pixel(renderer, target, 0);
       const frontMask = await pixel(renderer, target, 1);
-      for (const channel of [0, 1, 3]) {
+      const fullFront = await pixel(renderer, target, 2);
+      check(
+        fullFront[0] > 0.8 && fullFront[1] > 0.8,
+        'Both full masks must survive front occluders.',
+      );
+      check(
+        target.textures[2].format === RGFormat && target.textures[1].format === RGFormat,
+        'Both masks must use RGFormat.',
+      );
+      for (const channel of [0, 1]) {
         check(
           Math.abs(frontMask[channel] - frontColor[channel]) < 0.002,
           'Mask and color must share alpha, discard, and blending.',
@@ -318,30 +355,32 @@ export async function runMrtMaskChecks(renderer) {
       camera.position.x = 0;
       camera.updateMatrixWorld();
 
-      assembly.setHighlightedParts({ hovered: 'far', selected: 'far' });
+      highlight({ hovered: 'far', selected: null });
+      const hoverOnly = await draw();
+      highlight({ hovered: 'far', selected: 'far' });
       const coincident = await draw();
-      check(coincident.edges === back.edges, 'Selection must not change the hover outline.');
+      check(coincident.edges === hoverOnly.edges, 'Coincident selection must not brighten hover.');
       const same = await pixel(renderer, target, 1);
       check(same[0] > 0.8 && same[0] === same[1], 'Hover and selection may name the same part.');
 
-      assembly.setHighlightedParts({ hovered: 'body', selected: null });
+      highlight({ hovered: 'body', selected: null });
       check((await draw()).edges === 0, 'The body must never produce an outline.');
       const cleared = await pixel(renderer, target, 1);
       check(
         cleared[0] === 0 && cleared[1] === 0,
         `ID zero must never highlight the body: ${cleared.join(', ')}.`,
       );
-      assembly.setHighlightedParts({ hovered: null, selected: 'far' });
+      highlight({ hovered: null, selected: 'far' });
       check((await draw()).edges > 0, 'Selection must remain outlined without hover.');
-      assembly.setHighlightedParts({ hovered: 'near', selected: 'far' });
+      highlight({ hovered: 'near', selected: 'far' });
       await draw();
-      assembly.setHighlightedParts({ hovered: null, selected: null });
+      highlight({ hovered: null, selected: null });
       check((await draw()).edges === 0, 'Clearing hover must remove every outline pixel.');
 
       camera.position.set(0, 0, 3);
       camera.lookAt(0, 0, 0.4);
       camera.updateMatrixWorld();
-      assembly.setHighlightedParts({ hovered: 'near', selected: null });
+      highlight({ hovered: 'near', selected: null });
       const resized = [];
       for (const ratio of [1, 1.25, 1.5, 2]) {
         renderer.setPixelRatio(ratio);

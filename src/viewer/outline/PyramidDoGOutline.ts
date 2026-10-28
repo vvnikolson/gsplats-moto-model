@@ -4,7 +4,6 @@ import {
   LinearFilter,
   NoColorSpace,
   RGBAFormat,
-  RGFormat,
   type Node,
   type RTTNode,
   type TextureNode,
@@ -12,7 +11,7 @@ import {
 import { Fn, max, mix, rtt, smoothstep, textureSize, uniform, vec2, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from './changeSignal.ts';
-import { validateThreshold } from './coverage.ts';
+import { supportVisibility, validateThreshold } from './coverage.ts';
 import { outlineLevelSize } from './levelSize.ts';
 
 /** Uniform-only settings shared by the independent hover and selection channels. */
@@ -33,8 +32,8 @@ export interface PyramidDoGParameters {
   readonly farWeight: number;
 }
 
-/** Samples one continuous two-channel field without owning its texture. */
-type FieldSampler = (position: Node<'vec2'>) => Node<'vec2'>;
+/** Samples packed [full hover/selection, visible hover/selection] fields. */
+type FieldSampler = (position: Node<'vec2'>) => Node<'vec4'>;
 
 function texelSize(source: TextureNode): Node<'vec2'> {
   // @types/three omits TextureSizeNode's uvec2 result.
@@ -69,11 +68,11 @@ function reconstructedTent(source: TextureNode, position: Node<'vec2'>) {
   const border = step.mul(0.5);
   // Clamp the center before filtering: this matches interpolation of a prefiltered grid.
   const center = position.clamp(border, vec2(1).sub(border)).toVar();
-  let sum: Node<'vec2'> = vec2(0);
+  let sum: Node<'vec4'> = vec4(0);
   for (let y = -1; y <= 1; y++) {
     for (let x = -1; x <= 1; x++) {
       const weight = (x === 0 ? 2 : 1) * (y === 0 ? 2 : 1);
-      sum = sum.add(source.sample(center.add(step.mul(vec2(x, y)))).rg.mul(weight / 16));
+      sum = sum.add(source.sample(center.add(step.mul(vec2(x, y)))).mul(weight / 16));
     }
   }
   return sum;
@@ -160,7 +159,7 @@ export class PyramidDoGOutline implements ConfigurableOutlineFilter<
     this.#changes.emit();
   }
 
-  build({ mask, uv }: OutlineSource): OutlineGraph {
+  build({ fullMask, visibleMask, uv }: OutlineSource): OutlineGraph {
     const targets: Array<readonly [RTTNode, number]> = [];
     const release = () => {
       for (const [node] of targets) {
@@ -178,99 +177,110 @@ export class PyramidDoGOutline implements ConfigurableOutlineFilter<
       generateMipmaps: false,
       depthBuffer: false,
       samples: 0,
+      format: RGBAFormat,
     };
     try {
       const conditionedMask = rtt(
         Fn(() => {
-          const step = texelSize(mask).toVar();
-          const center = mask.sample(uv).rg.toVar();
-          let blurred: Node<'vec2'> = center;
+          const step = texelSize(fullMask).toVar();
+          const read: FieldSampler = (position) =>
+            vec4(fullMask.sample(position).rg, visibleMask.sample(position).rg);
+          const center = read(uv).toVar();
+          let blurred: Node<'vec4'> = center;
           // [1,1,2,1,1]/6 on each axis. Half-texel pairs cover the complete 5×5
           // neighborhood in nine reads. An isolated one-pixel line falls below 0.35.
           for (const x of [-1.5, 0, 1.5]) {
             for (const y of [-1.5, 0, 1.5]) {
               if (x !== 0 || y !== 0) {
-                blurred = blurred.add(mask.sample(uv.add(step.mul(vec2(x, y)))).rg);
+                blurred = blurred.add(read(uv.add(step.mul(vec2(x, y)))));
               }
             }
           }
           // Smooth before thresholding: a thin high-opacity splat must earn spatial support.
-          return vec4(
-            smoothstep(this.#low, this.#high, mix(center, blurred.div(9), this.#smoothing)),
-            0,
-            1,
-          );
+          const smoothed = mix(center, blurred.div(9), this.#smoothing).toVar();
+          const full = smoothstep(this.#low, this.#high, smoothed.rg).toVar();
+          // Threshold only full opacity. Thresholding visible opacity would cut holes under glass.
+          return vec4(full, full.mul(supportVisibility(smoothed.ba, smoothed.rg)));
         })(),
         1,
         1,
-        { ...options, format: RGFormat },
+        options,
       );
       targets.push([conditionedMask, 0]);
       conditionedMask.name = 'OutlineDoGMask';
       // This stored field is the only input to the core and both pyramid levels.
       // Thresholding raw M0 again in the composite would bring the noisy fringe back.
-      const conditioned: FieldSampler = (position) => conditionedMask.sample(position).rg;
+      const conditioned: FieldSampler = (position) => conditionedMask.sample(position);
       const half = rtt(
-        Fn(() => vec4(downsample13(conditioned, uv, texelSize(conditionedMask).toVar()), 0, 1))(),
+        Fn(() => downsample13(conditioned, uv, texelSize(conditionedMask).toVar()))(),
         1,
         1,
-        { ...options, format: RGFormat },
+        options,
       );
       targets.push([half, 1]);
       // textureSize builds the original node as a uniform: its name must be a WGSL identifier.
       half.name = 'OutlineDoGDown1';
       const quarter = rtt(
-        Fn(() =>
-          vec4(
-            downsample13((position) => half.sample(position).rg, uv, texelSize(half).toVar()),
-            0,
-            1,
-          ),
-        )(),
+        Fn(() => downsample13((position) => half.sample(position), uv, texelSize(half).toVar()))(),
         1,
         1,
-        { ...options, format: RGFormat },
+        options,
       );
       targets.push([quarter, 2]);
       quarter.name = 'OutlineDoGDown2';
-      const auxiliary = rtt(
+      const nearFields = rtt(
         Fn(() => {
           const offset = texelSize(half).mul(0.5).toVar();
-          // Aux and M1 share a grid. Four half-texel samples give the exact discrete 3×3 tent.
+          // Near and Down1 share a grid. Four half-texel samples give the discrete 3×3 tent.
           // Moving this operation after upsampling would break that equivalence.
-          const near = half
+          return half
             .sample(uv.add(offset.mul(vec2(-1, -1))))
-            .rg.add(half.sample(uv.add(offset.mul(vec2(1, -1)))).rg)
-            .add(half.sample(uv.add(offset.mul(vec2(-1, 1)))).rg)
-            .add(half.sample(uv.add(offset)).rg)
+            .add(half.sample(uv.add(offset.mul(vec2(1, -1)))))
+            .add(half.sample(uv.add(offset.mul(vec2(-1, 1)))))
+            .add(half.sample(uv.add(offset)))
             .mul(0.25);
-          const residual = reconstructedTent(quarter, uv).sub(half.sample(uv).rg);
-          // RG: near fields; BA: signed far residuals. No alpha blending in this RTT.
-          return vec4(near, residual);
         })(),
         1,
         1,
-        { ...options, format: RGBAFormat },
+        options,
       );
-      targets.push([auxiliary, 1]);
-      auxiliary.name = 'OutlineDoGPrepare';
-      const coverage = Fn(() => {
+      targets.push([nearFields, 1]);
+      nearFields.name = 'OutlineDoGNear';
+      const farFields = rtt(Fn(() => reconstructedTent(quarter, uv))(), 1, 1, options);
+      targets.push([farFields, 1]);
+      farFields.name = 'OutlineDoGFar';
+      const fields = Fn(() => {
         const center = conditioned(uv).toVar();
         const step = texelSize(conditionedMask).mul(this.#radius).toVar();
         const ring = conditioned(uv.add(vec2(step.x, 0)))
           .add(conditioned(uv.sub(vec2(step.x, 0))))
           .add(conditioned(uv.add(vec2(0, step.y))))
           .add(conditioned(uv.sub(vec2(0, step.y))))
-          .mul(0.25);
-        // One fetch reconstructs both fields. Rectify the far residual only after interpolation.
-        const fields = auxiliary.sample(uv).toVar();
-        const core = max(ring.sub(center), 0).mul(this.#gain);
-        const near = max(fields.rg.sub(center), 0).mul(this.#near);
-        const far = max(fields.ba, 0).mul(this.#far);
-        return core.add(near).add(far).mul(vec2(1).sub(center)).clamp(0, 1);
+          .mul(0.25)
+          .toVar();
+        const nearSupport = nearFields.sample(uv).toVar();
+        const farSupport = farFields.sample(uv).toVar();
+        const core = max(ring.rg.sub(center.rg), 0).mul(this.#gain).toVar();
+        const near = max(nearSupport.rg.sub(center.rg), 0).mul(this.#near).toVar();
+        // Both fields use the same half-size grid. Subtract after interpolation,
+        // then rectify; clamping either stored field's residual would change the halo.
+        const far = max(farSupport.rg.sub(half.sample(uv).rg), 0)
+          .mul(this.#far)
+          .toVar();
+        const total = core.add(near).add(far).toVar();
+        // Each term needs its own support: Down1 can be empty while the far halo is still visible.
+        const visible = core
+          .mul(supportVisibility(ring.ba, ring.rg))
+          .add(near.mul(supportVisibility(nearSupport.ba, nearSupport.rg)))
+          .add(far.mul(supportVisibility(farSupport.ba, farSupport.rg)));
+        return vec4(
+          total.mul(vec2(1).sub(center.rg)).clamp(0, 1),
+          supportVisibility(visible, total),
+        );
       })();
       return {
-        coverage,
+        coverage: fields.rg,
+        visibility: fields.ba,
         resize(width, height) {
           for (const [node, level] of targets) {
             node.setSize(...outlineLevelSize(width, height, level));

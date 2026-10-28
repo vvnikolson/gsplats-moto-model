@@ -1,18 +1,25 @@
-import { HalfFloatType, NearestFilter, NoColorSpace, RGFormat } from 'three/webgpu';
-import { Fn, Loop, max, rtt, uniform, vec2, vec4 } from 'three/tsl';
+import { HalfFloatType, NearestFilter, NoColorSpace, RGBAFormat } from 'three/webgpu';
+import { Fn, Loop, rtt, uniform, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from './changeSignal.ts';
-import { exteriorCoverage, validateThreshold } from './coverage.ts';
+import {
+  exteriorCoverage,
+  strongestSupport,
+  supportVisibility,
+  validateThreshold,
+} from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
 import { outlineLevelSize } from './levelSize.ts';
 
 /** Square dilation of a continuous mask; radius is 1–8 physical pixels. */
 export interface DilationParameters {
+  /** Full opacity cutoff in [0, 1], applied after both max passes. */
   readonly threshold: number;
+  /** Square half-width in physical drawing-buffer pixels, integer 1–8. */
   readonly radius: number;
 }
 
-/** Independent channel dilation: horizontal max in RG16F, vertical max in the composite. */
+/** Separable max carries each full-opacity winner's visibility through the existing RTT. */
 export class SeparableDilationOutline implements ConfigurableOutlineFilter<
   'dilation',
   DilationParameters
@@ -44,22 +51,33 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
     this.#changes.emit();
   }
 
-  build({ mask, uv }: OutlineSource): OutlineGraph {
+  build(source: OutlineSource): OutlineGraph {
     const horizontal = rtt(
       Fn(() => {
-        const sample = maskSampler(mask, uv);
-        const expanded = vec2(0).toVar();
-        Loop({ start: this.#radius.negate(), end: this.#radius, condition: '<=' }, ({ i }) => {
-          expanded.assign(max(expanded, sample.horizontal(i)));
+        const grid = maskSampler(source);
+        const full = grid.fromTexture(source.fullMask);
+        const visible = grid.fromTexture(source.visibleMask);
+        const expanded = vec4(full.center().rg, visible.center().rg).toVar();
+        // Equal full opacity keeps the closest column; negative offsets win equal distances.
+        Loop({ start: 1, end: this.#radius, condition: '<=' }, ({ i }) => {
+          expanded.assign(
+            strongestSupport(
+              expanded,
+              vec4(full.horizontal(i.negate()).rg, visible.horizontal(i.negate()).rg),
+            ),
+          );
+          expanded.assign(
+            strongestSupport(expanded, vec4(full.horizontal(i).rg, visible.horizontal(i).rg)),
+          );
         });
         // Keep the continuous mask; thresholding here would change the filter.
-        return vec4(expanded, 0, 1);
+        return expanded;
       })(),
       // Explicit dimensions disable RTTNode auto-resize. The graph owns sizing.
       1,
       1,
       {
-        format: RGFormat,
+        format: RGBAFormat,
         type: HalfFloatType,
         colorSpace: NoColorSpace,
         minFilter: NearestFilter,
@@ -69,23 +87,30 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
         samples: 0,
       },
     );
-    horizontal.name = 'Outline dilation horizontal';
     try {
-      const coverage = Fn(() => {
-        const source = maskSampler(mask, uv);
+      horizontal.name = 'Outline dilation horizontal';
+      const fields = Fn(() => {
+        const grid = maskSampler(source);
         // Both fields are level 0 and resize together, so one grid addresses both.
-        const sample = source.fromTexture(horizontal);
-        const center = source.center().toVar();
-        const expanded = vec2(0).toVar();
-        Loop({ start: this.#radius.negate(), end: this.#radius, condition: '<=' }, ({ i }) => {
-          expanded.assign(max(expanded, sample.vertical(i)));
+        const sample = grid.fromTexture(horizontal);
+        const center = grid.fromTexture(source.fullMask).center().rg.toVar();
+        const expanded = sample.center().toVar();
+        // Prefer the closest row, then the closest column chosen by the horizontal pass.
+        // This is an axis priority for equal opacity, not a 2D nearest-boundary search.
+        Loop({ start: 1, end: this.#radius, condition: '<=' }, ({ i }) => {
+          expanded.assign(strongestSupport(expanded, sample.vertical(i.negate())));
+          expanded.assign(strongestSupport(expanded, sample.vertical(i)));
         });
         // Derivatives run outside the loop, unconditionally for every fragment.
-        return exteriorCoverage(center, expanded, this.#threshold);
+        return vec4(
+          exteriorCoverage(center, expanded.rg, this.#threshold),
+          supportVisibility(expanded.ba, expanded.rg),
+        );
       })();
       let owned: typeof horizontal | null = horizontal;
       return {
-        coverage,
+        coverage: fields.rg,
+        visibility: fields.ba,
         resize(width, height) {
           owned?.setSize(...outlineLevelSize(width, height, 0));
         },

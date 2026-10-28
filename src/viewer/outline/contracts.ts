@@ -1,10 +1,13 @@
 import type { Node, TextureNode } from 'three/webgpu';
 import type { UnsubscribeFn } from '../contracts.ts';
 
-/** Borrowed full-resolution mask. Each graph chooses its intermediate resolutions. */
+/** Borrowed fields from one scene draw. RG always means [hover, selection]. */
 export interface OutlineSource {
-  /** Linear RG stores independent hover/selection contributions. Discrete kernels use textureLoad. */
-  readonly mask: TextureNode;
+  /** Part opacity accumulated without attenuation by other parts. Defines the contour. */
+  readonly fullMask: TextureNode;
+  /** Part contribution remaining after other splats blend over it. Defines visibility. */
+  readonly visibleMask: TextureNode;
+  /** Shared coordinates; both fields have the same physical size and linear color space. */
   readonly uv: Node<'vec2'>;
 }
 
@@ -12,9 +15,11 @@ export interface OutlineSource {
 export interface OutlineGraph {
   /** Independent [hover, selection] coverage in [0, 1]. Only the compositor combines them. */
   readonly coverage: Node<'vec2'>;
+  /** Visibility at the contour, in [0, 1], carried from the filter's interior support. */
+  readonly visibility: Node<'vec2'>;
   /** Sets owned target sizes from positive physical pixels before drawing. No rendering or recompilation. */
   resize(width: number, height: number): void;
-  /** Releases owned intermediate nodes once; never releases the input mask. */
+  /** Releases owned intermediate nodes once; never releases the borrowed masks. */
   dispose(): void;
 }
 

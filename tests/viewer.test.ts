@@ -95,6 +95,10 @@ class Model {
 }
 
 class Renderer {
+  supportsIndependentMRT = true;
+  hasFeature(name: string) {
+    return name === 'core-features-and-limits' && this.supportsIndependentMRT;
+  }
   static instances: Renderer[] = [];
   static nextInit: Promise<void> = Promise.resolve();
   static deferCompile = false;
@@ -302,8 +306,19 @@ test('MRT preparation defers draws and restores renderer state after failure', a
   Loader.requests[0]!.result.resolve(new Compiled('candidate'));
   await flush();
   assert.notEqual(renderer.getRenderTarget(), originalTarget);
-  assert.equal(renderer.getRenderTarget()!.textures[1]!.name, 'mask');
-  assert.equal(renderer.getMRT()!.getBlendMode('mask').blending, THREE.MaterialBlending);
+  assert.equal(renderer.getRenderTarget()!.textures[1]!.name, 'visibleMask');
+  assert.equal(renderer.getMRT()!.getBlendMode('visibleMask').blending, THREE.MaterialBlending);
+  const full = renderer.getRenderTarget()!.textures[2]!;
+  assert.equal(full.name, 'fullMask');
+  assert.equal(full.format, THREE.RGFormat);
+  assert.equal(full.type, THREE.HalfFloatType);
+  const blend = renderer.getMRT()!.getBlendMode('fullMask');
+  assert.equal(blend.blending, THREE.CustomBlending);
+  assert.equal(blend.blendSrc, THREE.OneFactor);
+  assert.equal(blend.blendDst, THREE.OneMinusSrcColorFactor);
+  assert.equal(blend.blendEquation, THREE.AddEquation);
+  assert.equal(blend.blendSrcAlpha, THREE.OneFactor);
+  assert.equal(blend.blendDstAlpha, THREE.ZeroFactor);
   viewer.setHighlightedParts({ hovered: 'case', selected: null });
   renderer.loop!();
   assert.equal(renderer.frames.length, frames);
@@ -331,6 +346,16 @@ test('init failure frees loaded data without accidentally restarting the rendere
   assert.equal(renderer.initCalls, 1);
   assert.equal(renderer.disposals, 0);
   assert.equal(renderer.removals, 1);
+});
+
+test('a backend without independent MRT blending rejects initialization without starting draws', async (t) => {
+  const { viewer, renderer } = setup(t);
+  renderer.supportsIndependentMRT = false;
+  await assert.rejects(viewer.init(), /independent MRT blending/);
+  assert.equal(renderer.loop, null);
+  assert.equal(renderer.frames.length, 0);
+  await viewer.dispose();
+  assert.equal(renderer.disposals, 1);
 });
 
 test('disposal before init creates no GPU work', async (t) => {
@@ -1240,7 +1265,8 @@ class TrackedOutline implements OutlineFilter {
   build(source: OutlineSource): OutlineGraph {
     this.sources.push(source);
     return {
-      coverage: source.mask.rg,
+      coverage: source.fullMask.rg,
+      visibility: source.visibleMask.rg,
       resize: (width, height) => {
         this.sizes.push([width, height]);
       },
@@ -1335,7 +1361,7 @@ test('outline replacement has one owner, ignores identical filters and preserves
   viewer.setOutline(second);
   assert.equal(first.releases, 1);
   assert.equal(first.listeners.size, 0);
-  assert.equal(second.sources[0]!.mask, first.sources[0]!.mask);
+  assert.equal(second.sources[0]!.fullMask, first.sources[0]!.fullMask);
   renderer.loop!();
   const frames = renderer.frames.length;
   first.change();

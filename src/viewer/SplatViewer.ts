@@ -211,6 +211,10 @@ export class SplatViewer<K extends string> {
     if (this.#disposed) {
       return;
     }
+    // Independent MRT blending is required; compatibility backends silently use material blending.
+    if (!this.#renderer.hasFeature('core-features-and-limits')) {
+      throw new Error('Full-silhouette outlines require WebGPU with independent MRT blending.');
+    }
     if (inspector.value) {
       // No UI is created until GPU init and factory loading have both succeeded.
       this.#renderer.inspector = inspector.value();

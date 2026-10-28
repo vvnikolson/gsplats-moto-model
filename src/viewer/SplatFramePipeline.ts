@@ -1,18 +1,25 @@
 import {
   BlendMode,
+  AddEquation,
+  CustomBlending,
   HalfFloatType,
   LinearFilter,
   MaterialBlending,
   NoColorSpace,
+  OneFactor,
+  OneMinusSrcColorFactor,
+  RGFormat,
   RenderPipeline,
   Vector2,
+  ZeroFactor,
   type Camera,
   type Node,
   type Object3D,
   type Scene,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { max, mix, mrt, output, pass, uv, vec4 } from 'three/tsl';
+import { max, mix, output, pass, uv, vec4 } from 'three/tsl';
+import { SplatMRT } from './SplatMRT.ts';
 import type { UnsubscribeFn } from './contracts.ts';
 import type { OutlineFilter, OutlineGraph, OutlineSource } from './outline/contracts.ts';
 import type { OutlineStyle } from './outline/OutlineStyle.ts';
@@ -28,7 +35,7 @@ export interface SplatFramePipelineOptions {
   readonly invalidate: () => void;
 }
 
-/** Owns one color/mask pass and the shared hover/selection composite. */
+/** Owns one color/full/visible scene pass and the shared highlight composite. */
 export class SplatFramePipeline {
   #options: Omit<SplatFramePipelineOptions, 'outline'>;
   #scenePass;
@@ -48,20 +55,34 @@ export class SplatFramePipeline {
     this.#options = dependencies;
     this.#scenePass = pass(options.scene, options.camera, { type: HalfFloatType, samples: 0 });
     this.#scenePass.name = 'Splats MRT';
-    const mask = this.#scenePass.getTextureNode('mask');
-    mask.value.type = HalfFloatType;
-    mask.value.colorSpace = NoColorSpace;
-    mask.value.generateMipmaps = false;
-    // Pyramid kernels use bilinear samples; discrete kernels bypass this sampler.
-    mask.value.minFilter = LinearFilter;
-    mask.value.magFilter = LinearFilter;
+    const visibleMask = this.#scenePass.getTextureNode('visibleMask');
+    const fullMask = this.#scenePass.getTextureNode('fullMask');
+    // PassNode clones the color attachment, so override RG explicitly before GPU allocation.
+    for (const { value } of [fullMask, visibleMask]) {
+      value.format = RGFormat;
+      value.type = HalfFloatType;
+      value.colorSpace = NoColorSpace;
+      value.generateMipmaps = false;
+      value.minFilter = LinearFilter;
+      value.magFilter = LinearFilter;
+    }
+    const fullBlending = new BlendMode(CustomBlending);
+    fullBlending.blendEquation = AddEquation;
+    fullBlending.blendSrc = OneFactor;
+    // Per-component opacity union: s + (1-s)*dst. Foreign parts have s=0.
+    fullBlending.blendDst = OneMinusSrcColorFactor;
+    fullBlending.blendEquationAlpha = AddEquation;
+    fullBlending.blendSrcAlpha = OneFactor;
+    fullBlending.blendDstAlpha = ZeroFactor;
     this.#scenePass.setMRT(
-      mrt({ output, mask: vec4(0) })
+      new SplatMRT({ output, visibleMask: vec4(0), fullMask: vec4(0) })
         // Extra MRT outputs default to NoBlending in Three.js.
-        .setBlendMode('mask', new BlendMode(MaterialBlending))
-        .setClearColor('mask', 0, 0),
+        .setBlendMode('visibleMask', new BlendMode(MaterialBlending))
+        .setBlendMode('fullMask', fullBlending)
+        .setClearColor('visibleMask', 0, 0)
+        .setClearColor('fullMask', 0, 0),
     );
-    this.#source = { mask, uv: uv() };
+    this.#source = { fullMask, visibleMask, uv: uv() };
     this.#measureSize();
     this.#scenePass.setSize(this.#size.x, this.#size.y);
     this.#filter = outline;
@@ -121,7 +142,8 @@ export class SplatFramePipeline {
   #composite(graph: OutlineGraph): Node<'vec4'> {
     const color = this.#scenePass.getTextureNode('output');
     // Combining coverage, not masks, keeps selection independent and avoids double brightness.
-    const channels = graph.coverage.toVar();
+    const style = this.#options.outlineStyle;
+    const channels = graph.coverage.mul(mix(style.hiddenOpacityNode, 1, graph.visibility)).toVar();
     return mix(
       color.sample(this.#source.uv),
       this.#options.outlineStyle.colorNode,

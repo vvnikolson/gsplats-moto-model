@@ -10,13 +10,13 @@
     <p>
       Checks all 256 byte IDs, native sorting, MRT mask blending, derivative-smoothed exterior hover
       coverage, persistent selection, RGBA blending, small camera translations, draw-call budget,
-      resize/DPR, and the SH path. Also checks Cross4 and RG16F separable dilation against
+      resize/DPR, and the SH path. Also checks Cross4 and paired-support separable dilation against
       independent CPU references, including 320 synthetic cases, radius changes, image edges, and
       resource cleanup after swaps. Another 20 checks cover reduced graph sizes down to 1×1 and
       signed R16F fields. Inspector checks cover pass timings and draw counts on devices with GPU
       timestamp support. DoG checks compare two-channel pyramid output with independent CPU
-      convolution, including tiny targets, signed residuals, parameter changes, seven-sample
-      compositing, and target cleanup.
+      convolution, including tiny targets, signed subtraction, X-Ray visibility, parameter changes,
+      nine-sample compositing, and target cleanup.
     </p>
     <pre id="result">Running WebGPU checks…</pre>
     <script type="module">

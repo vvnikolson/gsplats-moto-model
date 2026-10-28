@@ -51,6 +51,7 @@ export async function runInspectorChecks() {
     renderer.inspector = inspector;
     pipeline = new SplatFramePipeline({
       renderer,
+
       scene,
       camera,
       outline: new Cross4Outline(),
@@ -117,12 +118,13 @@ export async function runInspectorChecks() {
     pipeline.setOutline(new SeparableDilationOutline());
     const dilation = await capture(3, [...names, 'Outline dilation horizontal [ RTT ]']);
     pipeline.setOutline(new PyramidDoGOutline());
-    const pyramid = await capture(6, [
+    const pyramid = await capture(7, [
       ...names,
       'OutlineDoGMask [ RTT ]',
       'OutlineDoGDown1 [ RTT ]',
       'OutlineDoGDown2 [ RTT ]',
-      'OutlineDoGPrepare [ RTT ]',
+      'OutlineDoGNear [ RTT ]',
+      'OutlineDoGFar [ RTT ]',
     ]);
     check(errors.length === 0, `GPU errors: ${errors.join('; ')}`);
     return { cross4, dilation, pyramid };
