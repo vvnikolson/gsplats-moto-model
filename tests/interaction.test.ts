@@ -52,6 +52,36 @@ test('pointer moves coalesce into one hover hit per frame; view changes refresh 
   controller.dispose();
 });
 
+test('leaving clears hover before another surface takes over, without a deferred reset', () => {
+  const element = new EventTarget();
+  const events: PartPointerEvent<MotoPartKey>[] = [];
+  let hovered: MotoPartKey | null = null;
+  const controller = new InteractionController<MotoPartKey>({
+    element: element as HTMLElement,
+    canHover: () => true,
+    pick: () => 'case',
+    invalidate: () => {},
+    emit: (event) => {
+      events.push(event);
+      hovered = event.partKey;
+    },
+  });
+
+  pointer(element, 'pointermove');
+  controller.update();
+  pointer(element, 'pointerleave');
+  assert.equal(hovered, null);
+
+  hovered = 'exhaust_pipe';
+  controller.update();
+  assert.equal(hovered, 'exhaust_pipe');
+  assert.deepEqual(events, [
+    { type: 'hover', partKey: 'case' },
+    { type: 'hover', partKey: null },
+  ]);
+  controller.dispose();
+});
+
 test('click uses its own coordinates and dragging back to the origin is not a click', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];

@@ -161,6 +161,7 @@ export class InteractionController<K extends string> {
 
   #onLeave = (): void => {
     this.#pointer = null;
+    this.#setHovered(null);
     this.invalidateView();
   };
 

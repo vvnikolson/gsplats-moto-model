@@ -79,6 +79,8 @@ function activatePart(key: MotoPartKey | null): void {
         :key="part.key"
         type="button"
         :aria-pressed="highlights.selected === part.key"
+        @pointerenter="onPartPointerEvent({ type: 'hover', partKey: part.key })"
+        @pointerleave="onPartPointerEvent({ type: 'hover', partKey: null })"
         @click="activatePart(part.key)"
       >
         {{ part.key }}
