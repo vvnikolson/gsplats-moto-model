@@ -52,16 +52,10 @@ function selectFilter(event: Event): void {
 
 <style scoped>
 .outline-controls {
-  position: absolute;
-  bottom: 12px;
-  right: 12px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   box-sizing: border-box;
-  width: 224px;
-  max-height: calc(100% - 24px);
-  overflow: auto;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -105,12 +99,5 @@ input:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-@media (max-width: 600px) {
-  .outline-controls {
-    width: min(224px, calc(100% - 24px));
-    max-height: calc(50% - 18px);
-  }
 }
 </style>

@@ -22,6 +22,7 @@ import type {
   PartFocusTarget,
   InspectorFactory,
   ViewerDiagnosticsOptions,
+  PartAnnotation,
 } from '../src/viewer/contracts.ts';
 
 function deferred<T = void>() {
@@ -63,6 +64,7 @@ class Model {
   part: MotoPartKey | null = null;
   rays: THREE.Ray[] = [];
   focusQueries: MotoPartKey[] = [];
+  annotationPoses: THREE.Vector3[] = [];
   constructor(compiled: Compiled) {
     this.compiled = compiled;
     Model.instances.push(this);
@@ -91,6 +93,10 @@ class Model {
   pick(raycaster: THREE.Raycaster) {
     this.rays.push(raycaster.ray.clone());
     return this.part;
+  }
+  observeAnnotations(camera: THREE.PerspectiveCamera): readonly PartAnnotation<MotoPartKey>[] {
+    this.annotationPoses.push(camera.position.clone());
+    return Object.freeze([Object.freeze({ partKey: 'case' as const, u: 0.5, v: 0.5 })]);
   }
 }
 
@@ -388,6 +394,95 @@ function setup(t: TestContext, diagnostics?: ViewerDiagnosticsOptions) {
   t.after(() => viewer.dispose());
   return { viewer, renderer: Renderer.instances[0]!, container, outline, outlineStyle };
 }
+
+test('annotations follow the rendered view, skip stationary input and recover from a hidden host', async (t) => {
+  const { viewer, renderer, container } = setup(t);
+  const snapshots: (readonly PartAnnotation<MotoPartKey>[])[] = [];
+  const unsubscribe = viewer.onAnnotations((snapshot) => snapshots.push(snapshot));
+  assert.deepEqual(snapshots, [[]]);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  const model = Model.instances[0]!;
+  renderer.loop!(0);
+  assert.equal(model.annotationPoses.length, 1);
+  assert.deepEqual(model.annotationPoses.at(-1), renderer.poses.at(-1));
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!(10);
+  viewer.setHighlightedParts({ hovered: 'case', selected: 'case' });
+  renderer.loop!(20);
+  assert.equal(model.annotationPoses.length, 1, 'hover and uniforms do not repeat visibility work');
+  Object.assign(container, { clientWidth: 900 });
+  Observer.instances[0]!.notify();
+  renderer.loop!(30);
+  assert.equal(model.annotationPoses.length, 2);
+  Object.assign(container, { clientWidth: 0 });
+  Observer.instances[0]!.notify();
+  renderer.loop!(40);
+  assert.deepEqual(snapshots.at(-1), []);
+  assert.equal(model.annotationPoses.length, 2);
+  Object.assign(container, { clientWidth: 900 });
+  Observer.instances[0]!.notify();
+  renderer.loop!(50);
+  assert.equal(model.annotationPoses.length, 3, 'the same restored size must still observe again');
+  unsubscribe();
+  unsubscribe();
+  const delivered = snapshots.length;
+  viewer.focusPart('case');
+  renderer.loop!(60);
+  renderer.loop!(660);
+  renderer.loop!(1260);
+  assert.deepEqual(
+    model.annotationPoses.at(-1),
+    renderer.poses.at(-1),
+    'final flight pose is observed',
+  );
+  const count = model.annotationPoses.length;
+  renderer.loop!(1360);
+  assert.equal(model.annotationPoses.length, count);
+  assert.equal(snapshots.length, delivered);
+  await viewer.dispose();
+  assert.throws(() => viewer.onAnnotations(() => {}), /disposed/);
+});
+
+test('annotation cache preserves failed replacement and observes a new assembly at an identical pose', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const first = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('first'));
+  await first;
+  renderer.loop!();
+  const previous = Model.instances[0]!;
+  const failed = assert.rejects(viewer.loadAssembly(manifest), /download/);
+  Loader.requests[1]!.result.reject(new Error('download'));
+  await failed;
+  renderer.loop!();
+  assert.equal(previous.annotationPoses.length, 1);
+  const replacement = viewer.loadAssembly(manifest);
+  Loader.requests[2]!.result.resolve(new Compiled('second'));
+  await replacement;
+  renderer.loop!();
+  assert.equal(previous.annotationPoses.length, 1);
+  assert.equal(Model.instances[1]!.annotationPoses.length, 1);
+});
+
+test('continuous diagnostics do not repeat annotation queries or snapshots without a changed view', async (t) => {
+  const { viewer, renderer } = setup(t, {
+    renderMode: 'continuous',
+    loadInspector: async () => () => new THREE.InspectorBase(),
+  });
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
+  await loading;
+  renderer.loop!(0);
+  const delivered = mock.fn();
+  viewer.onAnnotations(delivered);
+  renderer.loop!(10);
+  renderer.loop!(20);
+  pointer(renderer.domElement, 'pointermove');
+  renderer.loop!(30);
+  assert.equal(Model.instances[0]!.annotationPoses.length, 1);
+  assert.equal(delivered.mock.callCount(), 1);
+});
 
 test('init and dispose are idempotent; idle frames do not submit scene renders', async (t) => {
   const { viewer, renderer } = setup(t);

@@ -7,6 +7,7 @@
     :data-selected-part="highlights.selected"
   >
     <p v-if="loadError" class="viewer-error" role="alert">could not load the model</p>
+    <slot name="overlay" :annotations="annotations" />
   </div>
 </template>
 
@@ -19,6 +20,7 @@ import type {
   AssemblyManifest,
   CameraNavigationLimits,
   HighlightState,
+  PartAnnotation,
   PartPointerEvent,
   UnsubscribeFn,
   ViewerDiagnosticsOptions,
@@ -41,12 +43,17 @@ const props = defineProps<{
 const emit = defineEmits<{
   partPointerEvent: [event: PartPointerEvent<K>];
 }>();
+defineSlots<{
+  overlay(props: { annotations: readonly PartAnnotation<K>[] }): unknown;
+}>();
 
 const containerRef = useTemplateRef<HTMLDivElement>('containerRef');
 const highlights = computed(() => props.highlights());
 const loadError = shallowRef<Error | null>(null);
+const annotations = shallowRef<readonly PartAnnotation<K>[]>([]);
 let viewer: SplatViewer<K> | null = null;
 let unsubscribe: UnsubscribeFn | null = null;
+let unsubscribeAnnotations: UnsubscribeFn | null = null;
 
 /** The component exposes a command, never the viewer's mutable camera or scene. */
 function focusPart(key: K): void {
@@ -68,6 +75,9 @@ onMounted(() => {
   });
   viewer = instance;
   unsubscribe = instance.onPartPointerEvent((event) => emit('partPointerEvent', event));
+  unsubscribeAnnotations = instance.onAnnotations((snapshot) => {
+    annotations.value = snapshot;
+  });
 
   watch(
     () => props.outline(),
@@ -101,6 +111,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   unsubscribe?.();
+  unsubscribeAnnotations?.();
   void viewer?.dispose().catch((error: unknown) => console.error(error));
   viewer = null;
 });
@@ -117,7 +128,7 @@ onUnmounted(() => {
 .viewer-error {
   position: absolute;
   inset: 1rem;
-  z-index: 1;
+  z-index: 4;
   height: fit-content;
   padding: 1rem;
   background: var(--bg);

@@ -1,7 +1,9 @@
 import { Matrix3, Matrix4, Raycaster, Sphere, Vector3, type Node } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { HighlightState, PartFocusTarget } from './contracts.ts';
+import type { HighlightState, PartAnnotation, PartFocusTarget } from './contracts.ts';
+import type { PerspectiveCamera } from 'three/webgpu';
+import { PartAnnotations } from './PartAnnotations.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
 /** One scene object and the resources belonging to its assembly. */
@@ -13,6 +15,7 @@ export class SplatAssembly<K extends string> {
     selected: uniform(0, 'uint'),
   });
   #compiled: CompiledSplatAssembly<K>;
+  #annotations: PartAnnotations<K>;
   #disposed = false;
   #localRaycaster = new Raycaster();
   #inverseWorld = new Matrix4();
@@ -44,6 +47,11 @@ export class SplatAssembly<K extends string> {
     this.object.position.set(...(transform.position ?? [0, 0, 0]));
     this.object.scale.setScalar(transform.scale ?? 1);
     this.object.updateMatrixWorld(true);
+    this.#annotations = new PartAnnotations({
+      compiled,
+      object: this.object,
+      pick: (ray) => this.pick(ray),
+    });
   }
 
   /** Updates two numeric uniforms without rewriting geometry, IDs, or materials. */
@@ -83,6 +91,11 @@ export class SplatAssembly<K extends string> {
     const hit = this.#compiled.pickIndex.firstHit(this.#localRaycaster);
     // Noninteractive hits still occlude parts on the far side.
     return hit === null ? null : this.#compiled.partKeyAt(hit);
+  }
+
+  /** Returns approximate visible anchors through the same hit contract as pointer picking. */
+  observeAnnotations(camera: PerspectiveCamera): readonly PartAnnotation<K>[] {
+    return this.#disposed ? Object.freeze([]) : this.#annotations.observe(camera);
   }
 
   /** Copies the complete splat bounds into target in current world coordinates. */

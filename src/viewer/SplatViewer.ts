@@ -10,6 +10,7 @@ import type {
   AssemblyManifest,
   CameraNavigationLimits,
   HighlightState,
+  PartAnnotation,
   PartPointerEvent,
   UnsubscribeFn,
   ViewerDiagnosticsOptions,
@@ -27,6 +28,15 @@ export interface SplatViewerOptions {
 
 /** Update includes camera/input work; render only draws the current scene state. */
 type FrameRequest = 'none' | 'render' | 'update';
+
+/** Cache key for one completed observation. Matrices are reused across frames. */
+interface AnnotationView<K extends string> {
+  assembly: SplatAssembly<K>;
+  readonly world: THREE.Matrix4;
+  readonly projection: THREE.Matrix4;
+  width: number;
+  height: number;
+}
 
 /** Owns the scene, load transactions, input adapters, and renderer lifetime. */
 export class SplatViewer<K extends string> {
@@ -50,6 +60,10 @@ export class SplatViewer<K extends string> {
   #frameRequest: FrameRequest = 'update';
   #raycaster = new THREE.Raycaster();
   #pointerNdc = new THREE.Vector2();
+  #size = new THREE.Vector2();
+  #annotationView: AnnotationView<K> | null = null;
+  #annotations: readonly PartAnnotation<K>[] = Object.freeze([]);
+  #annotationListeners = new Set<(annotations: readonly PartAnnotation<K>[]) => void>();
 
   constructor(options: SplatViewerOptions) {
     this.#container = options.container;
@@ -176,6 +190,22 @@ export class SplatViewer<K extends string> {
     };
   }
 
+  /** Subscribes to complete canvas-relative snapshots, starting with the current one. */
+  onAnnotations(callback: (annotations: readonly PartAnnotation<K>[]) => void): UnsubscribeFn {
+    if (this.#disposed) {
+      throw new Error('Viewer is disposed.');
+    }
+    this.#annotationListeners.add(callback);
+    try {
+      callback(this.#annotations);
+    } catch (error: unknown) {
+      reportError(error);
+    }
+    return () => {
+      this.#annotationListeners.delete(callback);
+    };
+  }
+
   /** Cancels input and loads, waits for initialization/preparation, then frees resources once. */
   dispose(): Promise<void> {
     if (this.#disposePromise) {
@@ -187,6 +217,9 @@ export class SplatViewer<K extends string> {
     this.#interaction.dispose();
     this.#rig.dispose();
     this.#partListeners.clear();
+    this.#annotationListeners.clear();
+    this.#annotationView = null;
+    this.#annotations = Object.freeze([]);
     return (this.#disposePromise = this.#release());
   }
 
@@ -269,6 +302,7 @@ export class SplatViewer<K extends string> {
   #applySize(): void {
     const width = this.#container.clientWidth;
     const height = this.#container.clientHeight;
+    this.#size.set(width, height);
     // A hidden host still starts with valid, minimal target dimensions.
     this.#renderer.setSize(Math.max(1, width), Math.max(1, height));
     if (width === 0 || height === 0) {
@@ -304,10 +338,13 @@ export class SplatViewer<K extends string> {
       return;
     }
     if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
+      this.#annotationView = null;
+      this.#publishAnnotations(Object.freeze([]));
       this.#frameRequest = 'none';
       return;
     }
-    if (this.#frameRequest === 'update') {
+    const updateRequested = this.#frameRequest === 'update';
+    if (updateRequested) {
       const changed = this.#rig.update(timeMs);
       // Camera/input work up to this point belongs to this frame. Later requests survive.
       this.#frameRequest = changed ? 'update' : 'none';
@@ -322,7 +359,59 @@ export class SplatViewer<K extends string> {
     }
     // GaussianSplat alone owns sorting and SH updates in onBeforeRender.
     this.#pipeline.render();
+    if (updateRequested && !this.#disposed) {
+      // The first draw can establish the renderer's camera clip convention.
+      // Observe that rendered pose, including a flight's final update returning false.
+      this.#observeAnnotations();
+    }
   };
+
+  #observeAnnotations(): void {
+    const assembly = this.#assembly;
+    if (!assembly) {
+      return;
+    }
+    const camera = this.#rig.camera;
+    const previous = this.#annotationView;
+    if (
+      previous?.assembly === assembly &&
+      previous.width === this.#size.x &&
+      previous.height === this.#size.y &&
+      previous.world.equals(camera.matrixWorld) &&
+      previous.projection.equals(camera.projectionMatrix)
+    ) {
+      return;
+    }
+    const view = previous ?? {
+      assembly,
+      world: new THREE.Matrix4(),
+      projection: new THREE.Matrix4(),
+      width: 0,
+      height: 0,
+    };
+    const annotations = assembly.observeAnnotations(camera);
+    view.assembly = assembly;
+    view.width = this.#size.x;
+    view.height = this.#size.y;
+    view.world.copy(camera.matrixWorld);
+    view.projection.copy(camera.projectionMatrix);
+    this.#annotationView = view;
+    this.#publishAnnotations(annotations);
+  }
+
+  #publishAnnotations(annotations: readonly PartAnnotation<K>[]): void {
+    if (annotations.length === 0 && this.#annotations.length === 0) {
+      return;
+    }
+    this.#annotations = annotations;
+    for (const callback of this.#annotationListeners) {
+      try {
+        callback(annotations);
+      } catch (error: unknown) {
+        reportError(error);
+      }
+    }
+  }
 
   #pick = (position: { clientX: number; clientY: number }): K | null => {
     if (!this.#assembly) {

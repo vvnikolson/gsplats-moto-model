@@ -71,5 +71,14 @@ export interface PartPointerEvent<K extends string> {
   readonly partKey: K | null;
 }
 
+/** Ray-supported annotation point in canvas coordinates; (0, 0) is the upper left. */
+export interface PartAnnotation<K extends string> {
+  readonly partKey: K;
+  /** Horizontal position in [0, 1], independent of CSS size and DPR. */
+  readonly u: number;
+  /** Vertical position in [0, 1], independent of CSS size and DPR. */
+  readonly v: number;
+}
+
 /** Removes an event subscription. Calling it again has no effect. */
 export type UnsubscribeFn = () => void;

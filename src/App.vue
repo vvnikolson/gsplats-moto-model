@@ -1,22 +1,100 @@
 <script vapor setup lang="ts">
-import { computed, onScopeDispose, shallowRef, triggerRef, useTemplateRef } from 'vue';
+import { computed, onMounted, onScopeDispose, shallowRef, triggerRef, useTemplateRef } from 'vue';
 import { motoAssembly, motoNavigationLimits, type MotoPartKey } from './assemblies/moto';
 import WorkspaceCanvas from './components/WorkspaceCanvas.vue';
 import OutlineControls from './components/OutlineControls.vue';
+import PartAnnotations from './components/PartAnnotations.vue';
+import { createCalloutViewport } from './annotations/calloutLayout';
 import { createOutlineSelections } from './outline/catalog';
 import { OutlineStyle } from './viewer/outline/OutlineStyle';
 import { resolveViewerDiagnostics } from './profiling/threeInspector';
 import type { HighlightState, PartPointerEvent } from './viewer/contracts';
 
-const highlights = shallowRef<HighlightState<MotoPartKey>>({ hovered: null, selected: null });
+/** Actual hover producers own separate inputs; the displayed highlight is derived. */
+interface WorkspaceInteraction {
+  readonly selected: MotoPartKey | null;
+  readonly hover: Readonly<Record<'scene' | 'list' | 'annotation', MotoPartKey | null>>;
+}
+
+const interaction = shallowRef<WorkspaceInteraction>({
+  selected: null,
+  hover: { scene: null, list: null, annotation: null },
+});
+const highlights = computed<HighlightState<MotoPartKey>>(() => ({
+  hovered:
+    interaction.value.hover.annotation ??
+    interaction.value.hover.list ??
+    interaction.value.hover.scene,
+  selected: interaction.value.selected,
+}));
 const canvas = useTemplateRef('canvas');
+const workspace = useTemplateRef<HTMLElement>('workspace');
+const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
+const outlinePanel = useTemplateRef<HTMLElement>('outlinePanel');
+const calloutViewport = shallowRef(createCalloutViewport(0, 0, []));
 const interactiveParts = computed(() => motoAssembly.parts.filter((part) => part.interactive));
+const partLabels: Readonly<Record<MotoPartKey, string>> = {
+  body: 'Body',
+  case: 'Case',
+  crash_bars: 'Crash bars',
+  exhaust_pipe: 'Exhaust pipe',
+  rear_brake_pedal: 'Rear brake pedal',
+  right_footpeg: 'Right footpeg',
+  right_mirror: 'Right mirror',
+  right_pass_footpeg: 'Passenger footpeg',
+};
+const annotationParts = computed(() =>
+  interactiveParts.value.map((part) => ({ key: part.key, label: partLabels[part.key] })),
+);
 const outlineSelections = createOutlineSelections();
 const outline = shallowRef(outlineSelections[0]!);
 const outlineStyle = shallowRef(new OutlineStyle());
 const diagnostics = resolveViewerDiagnostics(window.location.search);
 
 onScopeDispose(outlineStyle.value.onChange(() => triggerRef(outlineStyle)));
+
+onMounted(() => {
+  const host = workspace.value;
+  if (!host) {
+    return;
+  }
+  const measure = () => {
+    const origin = host.getBoundingClientRect();
+    // Only the composition reads its panels. Neither viewer nor callout layout knows their DOM.
+    const obstacles = [partsPanel.value, outlinePanel.value].flatMap((panel) => {
+      if (!panel) {
+        return [];
+      }
+      const rect = panel.getBoundingClientRect();
+      return [
+        {
+          left: rect.left - origin.left,
+          right: rect.right - origin.left,
+          top: rect.top - origin.top,
+          bottom: rect.bottom - origin.top,
+        },
+      ];
+    });
+    calloutViewport.value = createCalloutViewport(host.clientWidth, host.clientHeight, obstacles);
+  };
+  const observer = new ResizeObserver(measure);
+  for (const element of [host, partsPanel.value, outlinePanel.value]) {
+    if (element) {
+      observer.observe(element);
+    }
+  }
+  measure();
+  onScopeDispose(() => observer.disconnect());
+});
+
+function setHover(source: keyof WorkspaceInteraction['hover'], key: MotoPartKey | null): void {
+  if (interaction.value.hover[source] !== key) {
+    interaction.value = {
+      ...interaction.value,
+      hover: { ...interaction.value.hover, [source]: key },
+    };
+  }
+}
 
 function getOutline() {
   return outline.value.filter;
@@ -35,7 +113,7 @@ function getHighlights(): HighlightState<MotoPartKey> {
 
 function onPartPointerEvent(event: PartPointerEvent<MotoPartKey>): void {
   if (event.type === 'hover') {
-    highlights.value = { ...highlights.value, hovered: event.partKey };
+    setHover('scene', event.partKey);
     if (event.partKey !== null) {
       console.log(`[hover] ${event.partKey}`);
     }
@@ -46,7 +124,7 @@ function onPartPointerEvent(event: PartPointerEvent<MotoPartKey>): void {
 
 /** Both click sources select immediately, even when no camera transition is needed. */
 function activatePart(key: MotoPartKey | null): void {
-  highlights.value = { ...highlights.value, selected: key };
+  interaction.value = { ...interaction.value, selected: key };
   if (key !== null) {
     console.log(`[click] ${key}`);
     canvas.value?.focusPart(key);
@@ -55,7 +133,7 @@ function activatePart(key: MotoPartKey | null): void {
 </script>
 
 <template>
-  <main class="workspace">
+  <main ref="workspace" class="workspace">
     <WorkspaceCanvas
       ref="canvas"
       :manifest="motoAssembly"
@@ -65,22 +143,36 @@ function activatePart(key: MotoPartKey | null): void {
       :outline-style="outlineStyle"
       :diagnostics="diagnostics"
       @part-pointer-event="onPartPointerEvent"
-    />
-    <OutlineControls
-      :selection="outline"
-      :selections="outlineSelections"
-      :color="outlineStyle.color"
-      @filter-change="selectOutline"
-      @color-change="outlineStyle.setColor($event)"
-    />
-    <nav class="parts" aria-label="Motorcycle parts">
+    >
+      <template #overlay="{ annotations }">
+        <PartAnnotations
+          :annotations="annotations"
+          :parts="annotationParts"
+          :viewport="calloutViewport"
+          :hovered="highlights.hovered"
+          :selected="highlights.selected"
+          @activate="activatePart"
+          @hover-change="setHover('annotation', $event)"
+        />
+      </template>
+    </WorkspaceCanvas>
+    <div ref="outlinePanel" class="outline-panel">
+      <OutlineControls
+        :selection="outline"
+        :selections="outlineSelections"
+        :color="outlineStyle.color"
+        @filter-change="selectOutline"
+        @color-change="outlineStyle.setColor($event)"
+      />
+    </div>
+    <nav ref="partsPanel" class="parts" aria-label="Motorcycle parts">
       <button
         v-for="part in interactiveParts"
         :key="part.key"
         type="button"
         :aria-pressed="highlights.selected === part.key"
-        @pointerenter="onPartPointerEvent({ type: 'hover', partKey: part.key })"
-        @pointerleave="onPartPointerEvent({ type: 'hover', partKey: null })"
+        @pointerenter="setHover('list', part.key)"
+        @pointerleave="setHover('list', null)"
         @click="activatePart(part.key)"
       >
         {{ part.key }}
@@ -101,11 +193,22 @@ function activatePart(key: MotoPartKey | null): void {
   position: absolute;
   top: 12px;
   left: 12px;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   gap: 4px;
   max-height: calc(100% - 24px);
   max-width: calc(100% - 24px);
+  overflow: auto;
+}
+
+.outline-panel {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  z-index: 3;
+  width: 224px;
+  max-height: calc(100% - 24px);
   overflow: auto;
 }
 
@@ -131,6 +234,10 @@ function activatePart(key: MotoPartKey | null): void {
 }
 
 @media (max-width: 600px) {
+  .outline-panel {
+    width: min(224px, calc(100% - 24px));
+    max-height: calc(50% - 18px);
+  }
   .parts {
     max-height: calc(50% - 18px);
   }

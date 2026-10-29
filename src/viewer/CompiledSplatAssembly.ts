@@ -6,12 +6,14 @@ import {
   RedFormat,
   UnsignedByteType,
   Sphere,
+  type Vector3,
   type BufferGeometry,
 } from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyTransform } from './contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
 import { SplatPickIndex } from './SplatPickIndex.ts';
+import { compileAnnotationProbes, type AnnotationProbeGroups } from './annotationProbes.ts';
 
 // GaussianSplat truncates the source Gaussian at two standard deviations.
 const KERNEL_RADIUS = 2;
@@ -25,6 +27,7 @@ interface CompiledSplatAssemblyResources<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly localBounds: Sphere;
   readonly partBounds: ReadonlyMap<K, Sphere>;
+  readonly annotationProbes: ReadonlyMap<K, AnnotationProbeGroups>;
 }
 
 /**
@@ -40,6 +43,7 @@ export class CompiledSplatAssembly<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly #localBounds: Sphere;
   readonly #partBounds: ReadonlyMap<K, Sphere>;
+  readonly #annotationProbes: ReadonlyMap<K, AnnotationProbeGroups>;
   #disposed = false;
 
   /** Takes ownership of ready resources without compiling or copying them. */
@@ -51,6 +55,7 @@ export class CompiledSplatAssembly<K extends string> {
     this.pickIndex = resources.pickIndex;
     this.#localBounds = resources.localBounds;
     this.#partBounds = resources.partBounds;
+    this.#annotationProbes = resources.annotationProbes;
   }
 
   /** Source count excludes unused texels at the end of the ID texture. */
@@ -81,6 +86,20 @@ export class CompiledSplatAssembly<K extends string> {
     return this.parts.keyForId(this.partIdLookup.image.data![splatIndex]!);
   }
 
+  /** Visits scalar probe identities; owned groups and arrays never escape. */
+  forEachPartAnnotationProbe(key: K, visit: (sourceIndex: number, group: number) => void): void {
+    this.#annotationProbes.get(key)?.forEach((indices, group) => {
+      for (const sourceIndex of indices) {
+        visit(sourceIndex, group);
+      }
+    });
+  }
+
+  /** Copies a source position for a probe supplied by this assembly. */
+  copySplatLocalPosition(sourceIndex: number, target: Vector3): Vector3 {
+    return target.fromBufferAttribute(this.mergedGeometry.getAttribute('position'), sourceIndex);
+  }
+
   /** Releases the owned merged geometry, texture, and pick index exactly once. */
   dispose(): void {
     if (this.#disposed) {
@@ -102,17 +121,22 @@ export function compileSplatAssembly<K extends string>(
 ): CompiledSplatAssembly<K> {
   const orderedGeometries: BufferGeometry[] = [];
   const partBounds = new Map<K, Sphere>();
+  const annotationProbes = new Map<K, AnnotationProbeGroups>();
   const wholeBox = new Box3();
   const partBox = new Box3();
   let splatCount = 0;
   // The registry owns ordering and identity, regardless of download or map insertion order.
-  for (const [key] of parts) {
+  for (const [key, id] of parts) {
     const geometry = geometries.get(key);
     if (!geometry) {
       throw new Error(`Missing source geometry for part: ${key}`);
     }
-    splatCount += validateSourceGeometry(geometry);
+    const count = validateSourceGeometry(geometry);
     computePartBox(geometry, partBox);
+    if (id !== 0) {
+      annotationProbes.set(key, compileAnnotationProbes(geometry, splatCount));
+    }
+    splatCount += count;
     partBounds.set(key, sphereFromBox(partBox, new Sphere()));
     wholeBox.union(partBox);
     orderedGeometries.push(geometry);
@@ -157,6 +181,7 @@ export function compileSplatAssembly<K extends string>(
       pickIndex,
       localBounds,
       partBounds,
+      annotationProbes,
     });
   } catch (error) {
     // Until construction succeeds, the factory owns every allocated resource.

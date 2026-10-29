@@ -5,10 +5,9 @@ import {
   type BufferGeometry,
   type Raycaster,
 } from 'three/webgpu';
+import { isPickableSplat } from './splatEligibility.ts';
 
 const LEAF_SIZE = 32;
-// Match the existing dense-ellipsoid picking contract, including its faint-splat cutoff.
-const MIN_OPACITY = 0.2;
 const KERNEL_RADIUS = 2;
 const COVARIANCE_FLOOR = 1e-4;
 
@@ -48,7 +47,7 @@ export class SplatPickIndex {
     const indices = new Uint32Array(positions.count);
     let count = 0;
     for (let index = 0; index < positions.count; index++) {
-      if (colors.getW(index) >= MIN_OPACITY && this.#maxVariance(index) > 0) {
+      if (isPickableSplat(colors, covariances, index)) {
         indices[count++] = index;
       }
     }
