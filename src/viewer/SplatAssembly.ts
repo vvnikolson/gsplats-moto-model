@@ -1,7 +1,7 @@
 import { Sphere, Vector3, type Vector2, type Node } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { HighlightState, PartAnnotation, PartFocusTarget } from './contracts.ts';
+import type { AnnotationObservation, HighlightState, PartFocusTarget } from './contracts.ts';
 import type { PerspectiveCamera } from 'three/webgpu';
 import { PartAnnotations } from './PartAnnotations.ts';
 import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
@@ -51,6 +51,8 @@ export class SplatAssembly<K extends string> {
       object: this.object,
       camera,
       pick: (ndc) => this.pick(ndc),
+      now: () => performance.now(),
+      onError: (error) => reportError(error),
     });
   }
 
@@ -83,9 +85,16 @@ export class SplatAssembly<K extends string> {
     return hit === null ? null : this.#compiled.partKeyAt(hit);
   }
 
-  /** Returns approximate visible anchors through the same hit contract as pointer picking. */
-  observeAnnotations(): readonly PartAnnotation<K>[] {
-    return this.#disposed ? Object.freeze([]) : this.#annotations.observe();
+  /** Observes the rendered pose through the canonical picker, with bounded sampling. */
+  observeAnnotations(timeMs: number): AnnotationObservation<K> {
+    return this.#disposed
+      ? Object.freeze({ annotations: Object.freeze([]), nextUpdateAt: null })
+      : this.#annotations.observe(timeMs);
+  }
+
+  /** Ends an observation epoch when the viewport becomes hidden. */
+  resetAnnotations(): void {
+    this.#annotations.reset();
   }
 
   /** Copies the complete splat bounds into target in current world coordinates. */

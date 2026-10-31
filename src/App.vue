@@ -1,10 +1,9 @@
 <script vapor setup lang="ts">
-import { computed, onMounted, onScopeDispose, shallowRef, triggerRef, useTemplateRef } from 'vue';
+import { computed, onScopeDispose, shallowRef, triggerRef, useTemplateRef } from 'vue';
 import { motoAssembly, motoNavigationLimits, type MotoPartKey } from './assemblies/moto';
 import WorkspaceCanvas from './components/WorkspaceCanvas.vue';
 import OutlineControls from './components/OutlineControls.vue';
 import PartAnnotations from './components/PartAnnotations.vue';
-import { createCalloutViewport } from './annotations/calloutLayout';
 import { createOutlineSelections } from './outline/catalog';
 import { OutlineStyle } from './viewer/outline/OutlineStyle';
 import { resolveViewerDiagnostics } from './profiling/threeInspector';
@@ -28,10 +27,6 @@ const highlights = computed<HighlightState<MotoPartKey>>(() => ({
   selected: interaction.value.selected,
 }));
 const canvas = useTemplateRef('canvas');
-const workspace = useTemplateRef<HTMLElement>('workspace');
-const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
-const outlinePanel = useTemplateRef<HTMLElement>('outlinePanel');
-const calloutViewport = shallowRef(createCalloutViewport(0, 0, []));
 const interactiveParts = computed(() => motoAssembly.parts.filter((part) => part.interactive));
 const partLabels: Readonly<Record<MotoPartKey, string>> = {
   body: 'Body',
@@ -52,40 +47,6 @@ const outlineStyle = shallowRef(new OutlineStyle());
 const diagnostics = resolveViewerDiagnostics(window.location.search);
 
 onScopeDispose(outlineStyle.value.onChange(() => triggerRef(outlineStyle)));
-
-onMounted(() => {
-  const host = workspace.value;
-  if (!host) {
-    return;
-  }
-  const measure = () => {
-    const origin = host.getBoundingClientRect();
-    // Only the composition reads its panels. Neither viewer nor callout layout knows their DOM.
-    const obstacles = [partsPanel.value, outlinePanel.value].flatMap((panel) => {
-      if (!panel) {
-        return [];
-      }
-      const rect = panel.getBoundingClientRect();
-      return [
-        {
-          left: rect.left - origin.left,
-          right: rect.right - origin.left,
-          top: rect.top - origin.top,
-          bottom: rect.bottom - origin.top,
-        },
-      ];
-    });
-    calloutViewport.value = createCalloutViewport(host.clientWidth, host.clientHeight, obstacles);
-  };
-  const observer = new ResizeObserver(measure);
-  for (const element of [host, partsPanel.value, outlinePanel.value]) {
-    if (element) {
-      observer.observe(element);
-    }
-  }
-  measure();
-  onScopeDispose(() => observer.disconnect());
-});
 
 function setHover(source: keyof WorkspaceInteraction['hover'], key: MotoPartKey | null): void {
   if (interaction.value.hover[source] !== key) {
@@ -133,7 +94,7 @@ function activatePart(key: MotoPartKey | null): void {
 </script>
 
 <template>
-  <main ref="workspace" class="workspace">
+  <main class="workspace">
     <WorkspaceCanvas
       ref="canvas"
       :manifest="motoAssembly"
@@ -148,7 +109,6 @@ function activatePart(key: MotoPartKey | null): void {
         <PartAnnotations
           :annotations="annotations"
           :parts="annotationParts"
-          :viewport="calloutViewport"
           :hovered="highlights.hovered"
           :selected="highlights.selected"
           @activate="activatePart"
@@ -156,7 +116,7 @@ function activatePart(key: MotoPartKey | null): void {
         />
       </template>
     </WorkspaceCanvas>
-    <div ref="outlinePanel" class="outline-panel">
+    <div class="outline-panel">
       <OutlineControls
         :selection="outline"
         :selections="outlineSelections"
@@ -165,7 +125,7 @@ function activatePart(key: MotoPartKey | null): void {
         @color-change="outlineStyle.setColor($event)"
       />
     </div>
-    <nav ref="partsPanel" class="parts" aria-label="Motorcycle parts">
+    <nav class="parts" aria-label="Motorcycle parts">
       <button
         v-for="part in interactiveParts"
         :key="part.key"

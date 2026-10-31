@@ -13,7 +13,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyTransform } from './contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
 import { SplatPickIndex } from './SplatPickIndex.ts';
-import { compileAnnotationProbes, type AnnotationProbeGroups } from './annotationProbes.ts';
+import { compileAnnotationProbes, type AnnotationGeometry } from './annotationProbes.ts';
 
 // GaussianSplat truncates the source Gaussian at two standard deviations.
 const KERNEL_RADIUS = 2;
@@ -27,7 +27,7 @@ interface CompiledSplatAssemblyResources<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly localBounds: Sphere;
   readonly partBounds: ReadonlyMap<K, Sphere>;
-  readonly annotationProbes: ReadonlyMap<K, AnnotationProbeGroups>;
+  readonly annotationProbes: ReadonlyMap<K, AnnotationGeometry>;
 }
 
 /**
@@ -43,7 +43,7 @@ export class CompiledSplatAssembly<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly #localBounds: Sphere;
   readonly #partBounds: ReadonlyMap<K, Sphere>;
-  readonly #annotationProbes: ReadonlyMap<K, AnnotationProbeGroups>;
+  readonly #annotationProbes: ReadonlyMap<K, AnnotationGeometry>;
   #disposed = false;
 
   /** Takes ownership of ready resources without compiling or copying them. */
@@ -86,13 +86,22 @@ export class CompiledSplatAssembly<K extends string> {
     return this.parts.keyForId(this.partIdLookup.image.data![splatIndex]!);
   }
 
-  /** Visits scalar probe identities; owned groups and arrays never escape. */
-  forEachPartAnnotationProbe(key: K, visit: (sourceIndex: number, group: number) => void): void {
-    this.#annotationProbes.get(key)?.forEach((indices, group) => {
-      for (const sourceIndex of indices) {
-        visit(sourceIndex, group);
-      }
-    });
+  /** Copies the fixed local anchor; absent annotation geometry leaves target unchanged. */
+  copyPartAnnotationAnchor(key: K, target: Vector3): Vector3 | null {
+    const geometry = this.#annotationProbes.get(key);
+    return geometry ? this.copySplatLocalPosition(geometry.anchor, target) : null;
+  }
+
+  /** Visits visibility probes without exposing owned arrays or anchor selection rules. */
+  forEachPartAnnotationProbe(key: K, visit: (sourceIndex: number) => void): void {
+    const geometry = this.#annotationProbes.get(key);
+    if (!geometry) {
+      return;
+    }
+    // Array.forEach would also pass the owned array as a third callback argument.
+    for (const sourceIndex of geometry.probes) {
+      visit(sourceIndex);
+    }
   }
 
   /** Copies a source position for a probe supplied by this assembly. */
@@ -121,7 +130,7 @@ export function compileSplatAssembly<K extends string>(
 ): CompiledSplatAssembly<K> {
   const orderedGeometries: BufferGeometry[] = [];
   const partBounds = new Map<K, Sphere>();
-  const annotationProbes = new Map<K, AnnotationProbeGroups>();
+  const annotationProbes = new Map<K, AnnotationGeometry>();
   const wholeBox = new Box3();
   const partBox = new Box3();
   let splatCount = 0;
@@ -134,7 +143,10 @@ export function compileSplatAssembly<K extends string>(
     const count = validateSourceGeometry(geometry);
     computePartBox(geometry, partBox);
     if (id !== 0) {
-      annotationProbes.set(key, compileAnnotationProbes(geometry, splatCount));
+      const annotation = compileAnnotationProbes(geometry, splatCount);
+      if (annotation) {
+        annotationProbes.set(key, annotation);
+      }
     }
     splatCount += count;
     partBounds.set(key, sphereFromBox(partBox, new Sphere()));

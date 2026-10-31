@@ -23,6 +23,7 @@ import type {
   InspectorFactory,
   ViewerDiagnosticsOptions,
   PartAnnotation,
+  AnnotationObservation,
 } from '../src/viewer/contracts.ts';
 
 function deferred<T = void>() {
@@ -98,9 +99,30 @@ class Model {
     this.rays.push(raycaster.ray.clone());
     return this.part;
   }
-  observeAnnotations(): readonly PartAnnotation<MotoPartKey>[] {
-    this.annotationPoses.push(this.camera.position.clone());
-    return Object.freeze([Object.freeze({ partKey: 'case' as const, u: 0.5, v: 0.5 })]);
+  nextAnnotationUpdateAt: number | null = null;
+  observationTimes: number[] = [];
+  annotationView: { world: THREE.Matrix4; projection: THREE.Matrix4 } | null = null;
+  annotationSnapshot: readonly PartAnnotation<MotoPartKey>[] = [];
+  resetAnnotations() {
+    this.annotationView = null;
+  }
+  observeAnnotations(timeMs: number): AnnotationObservation<MotoPartKey> {
+    this.observationTimes.push(timeMs);
+    if (
+      !this.annotationView ||
+      !this.annotationView.world.equals(this.camera.matrixWorld) ||
+      !this.annotationView.projection.equals(this.camera.projectionMatrix)
+    ) {
+      this.annotationPoses.push(this.camera.position.clone());
+      this.annotationView = {
+        world: this.camera.matrixWorld.clone(),
+        projection: this.camera.projectionMatrix.clone(),
+      };
+      this.annotationSnapshot = Object.freeze([
+        Object.freeze({ partKey: 'case' as const, u: 0.5, v: 0.5, depth: 0.5, visibility: 1 }),
+      ]);
+    }
+    return { annotations: this.annotationSnapshot, nextUpdateAt: this.nextAnnotationUpdateAt };
   }
 }
 
@@ -1601,4 +1623,33 @@ test('a failed candidate resize releases its graph without replacing the current
   assert.equal(candidate.releases, 1);
   assert.equal(active.releases, 0);
   assert.equal(active.listeners.size, 1);
+});
+
+test('annotation deadlines skip all work before due time and sample without a GPU draw', async (t) => {
+  const { viewer, renderer } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('deadline'));
+  await loading;
+  const model = Model.instances[0]!;
+  model.nextAnnotationUpdateAt = 130;
+  renderer.loop!(100);
+  const frames = renderer.frames.length;
+  const controls = Controls.instances.at(-1)!;
+  const updates = controls.updates;
+  const rays = model.rays.length;
+  for (const time of [108, 116, 125]) {
+    renderer.loop!(time);
+  }
+  assert.deepEqual(model.observationTimes, [100]);
+  assert.equal(renderer.frames.length, frames);
+  assert.equal(controls.updates, updates);
+  assert.equal(model.rays.length, rays);
+  model.nextAnnotationUpdateAt = null;
+  renderer.loop!(133);
+  assert.deepEqual(model.observationTimes, [100, 133]);
+  assert.equal(renderer.frames.length, frames);
+  assert.equal(controls.updates, updates);
+  assert.equal(model.rays.length, rays);
+  renderer.loop!(150);
+  assert.deepEqual(model.observationTimes, [100, 133]);
 });

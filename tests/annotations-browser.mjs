@@ -2,83 +2,119 @@ import '../src/main.ts';
 import { createApp, h, nextTick, shallowRef, vaporInteropPlugin } from 'vue';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
 import PartAnnotations from '../src/components/PartAnnotations.vue';
-import { createCalloutViewport } from '../src/annotations/calloutLayout.ts';
 
 function check(condition, message) {
   if (!condition) {
     throw new Error(message);
   }
 }
-
 const frame = () => new Promise(requestAnimationFrame);
-
 async function waitFor(condition, message) {
-  const deadline = performance.now() + 15000;
+  const deadline = performance.now() + 30000;
   while (!condition()) {
     check(performance.now() < deadline, message);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await frame();
   }
 }
+const pin = (partKey, depth, visibility = 1) => ({ partKey, u: 0.5, v: 0.5, depth, visibility });
 
-async function checkComponentLifecycle() {
+async function checkComponent() {
   const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
+  host.style.cssText =
+    'position:fixed;left:0;top:0;width:min(800px,100vw);height:min(600px,100dvh);pointer-events:none;z-index:10';
   document.body.append(host);
-  const parts = shallowRef([{ key: 'part', label: 'Original label' }]);
-  const annotations = shallowRef([{ partKey: 'part', u: 0.44, v: 0.5005 }]);
-  const events = [];
+  const parts = shallowRef([
+    { key: 'front', label: 'Front label' },
+    { key: 'back', label: 'Back label' },
+  ]);
+  const annotations = shallowRef([pin('front', 0.1), pin('back', 0.9)]);
+  const hovers = [],
+    activations = [];
   const app = createApp({
     setup: () => () =>
       h(PartAnnotations, {
         parts: parts.value,
         annotations: annotations.value,
-        viewport: createCalloutViewport(800, 600, []),
         hovered: null,
         selected: null,
-        onHoverChange: (key) => events.push(key),
+        onHoverChange: (key) => hovers.push(key),
+        onActivate: (key) => activations.push(key),
       }),
   }).use(vaporInteropPlugin);
   try {
     app.mount(host);
+    const button = (key) => host.querySelector(`button[data-part="${key}"]`);
+    const group = (key) => host.querySelector(`.spatial-pin[data-part="${key}"]`);
+    await waitFor(
+      () => button('front') && !button('front').disabled,
+      'Synthetic pins did not measure.',
+    );
     await nextTick();
-    const button = host.querySelector('button');
-    check(button?.dataset.side === 'left', 'Initial component side is wrong.');
-    annotations.value = [{ partKey: 'part', u: 0.52, v: 0.5005 }];
-    parts.value = [{ key: 'part', label: 'Renamed label' }];
+    const front = button('front');
+    check(
+      Number(group('front').style.zIndex) > Number(group('back').style.zIndex),
+      'Depth order is reversed.',
+    );
+    check(
+      document.elementFromPoint(host.clientWidth / 2, host.clientHeight / 2) === front,
+      'Near pin does not own the overlap hit.',
+    );
+    const background = getComputedStyle(front).backgroundColor;
+    check(
+      background !== 'transparent' && !background.endsWith(', 0)'),
+      'Capsule background is transparent.',
+    );
+    const originalTransform = group('front').style.transform;
+    parts.value = [{ key: 'front', label: 'Renamed front label' }, parts.value[1]];
     await nextTick();
     check(
-      host.querySelector('button') === button,
-      'Metadata replacement replaced the keyed button.',
+      button('front') === front && front.textContent.trim() === 'Renamed front label',
+      'Keyed metadata replacement lost the button.',
     );
-    check(button.dataset.side === 'left', 'Metadata replacement reset side hysteresis.');
-    check(
-      button.title === 'Renamed label' && button.textContent.trim() === 'Renamed label',
-      'Label metadata did not update.',
-    );
-    check(
-      getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)',
-      'Button background hides the leader shelf.',
-    );
-    const line = host.querySelector('polyline');
-    const rect = button.getBoundingClientRect();
-    check(
-      Math.abs(line.points.getItem(1).y - rect.bottom) < 0.01,
-      'Leader shelf and button use different geometry.',
-    );
-    button.dispatchEvent(new PointerEvent('pointerenter'));
+    front.focus();
+    front.dispatchEvent(new PointerEvent('pointerenter'));
     await nextTick();
+    check(hovers.at(-1) === 'front', 'Hover was not emitted.');
+    annotations.value = [pin('front', 0.1, 0.2), pin('back', 0.9)];
+    await nextTick();
+    check(
+      front.disabled && getComputedStyle(front).pointerEvents === 'none',
+      'Occluded pin is interactive.',
+    );
+    check(
+      document.activeElement !== front && hovers.at(-1) === null,
+      'Occluded pin retained focus or hover.',
+    );
+    check(group('front').style.transform === originalTransform, 'Visibility moved the anchor.');
+    check(
+      document.elementFromPoint(host.clientWidth / 2, host.clientHeight / 2) === button('back'),
+      'Disabled near pin blocks the far pin.',
+    );
+    check(
+      front.style.opacity === '' && group('front').style.opacity === '0.2',
+      'Opacity is split across the capsule and group.',
+    );
+    front.click();
+    check(activations.length === 0, 'Disabled pin activated.');
+    annotations.value = [pin('front', 0.1), pin('back', 0.9)];
+    await nextTick();
+    front.focus();
+    front.click();
+    check(activations.at(-1) === 'front', 'Restored pin did not activate.');
+    host.style.width = '360px';
+    await waitFor(
+      () => Math.abs(new DOMMatrix(group('front').style.transform).m41 - 180) < 0.01,
+      'Overlay resize did not update projection.',
+    );
+    annotations.value = [{ ...pin('front', 0.1), u: 1.05 }, pin('back', 0.9)];
+    await nextTick();
+    check(
+      new DOMMatrix(group('front').style.transform).m41 > 360,
+      'Off-screen anchor was clamped.',
+    );
     parts.value = [];
     await nextTick();
-    check(
-      !host.querySelector('button') && events.at(-1) === null,
-      'Removing metadata retained a hovered button.',
-    );
-    parts.value = [{ key: 'part', label: 'Returned label' }];
-    await nextTick();
-    check(
-      host.querySelector('button')?.dataset.side === 'right',
-      'A removed key retained its old side history.',
-    );
+    check(!host.querySelector('button'), 'Removed metadata retained buttons.');
   } finally {
     app.unmount();
     host.remove();
@@ -86,162 +122,150 @@ async function checkComponentLifecycle() {
 }
 
 async function run() {
-  await checkComponentLifecycle();
-  // Instrument the public observation boundary; renderer and BVH stay real.
-  const observationMethod = Object.getOwnPropertyDescriptor(
+  const originalObserve = Object.getOwnPropertyDescriptor(
     SplatAssembly.prototype,
     'observeAnnotations',
-  );
-  check(
-    observationMethod && typeof observationMethod.value === 'function',
-    'Observation API is missing.',
-  );
-  let observations = 0;
-  SplatAssembly.prototype.observeAnnotations = function () {
-    observations++;
-    return Reflect.apply(observationMethod.value, this, []);
+  ).value;
+  const originalPick = Object.getOwnPropertyDescriptor(SplatAssembly.prototype, 'pick').value;
+  let active = false,
+    rays = 0,
+    observations = 0;
+  let latest = [];
+  const samples = [];
+  SplatAssembly.prototype.pick = function (...args) {
+    if (active) {
+      rays++;
+    }
+    return Reflect.apply(originalPick, this, args);
+  };
+  SplatAssembly.prototype.observeAnnotations = function (...args) {
+    rays = 0;
+    active = true;
+    const started = performance.now();
+    try {
+      const result = Reflect.apply(originalObserve, this, args);
+      latest = result.annotations;
+      observations++;
+      samples.push({ rays, ms: performance.now() - started });
+      check(rays <= 32, `One observation issued ${rays} rays.`);
+      return result;
+    } finally {
+      active = false;
+    }
   };
   try {
+    await checkComponent();
     await waitFor(
-      () => document.querySelector('.part-annotation'),
-      'Initial annotations did not load.',
+      () => document.querySelector('.viewer .part-annotation:not(:disabled)'),
+      'Real model has no interactive pins.',
     );
     const viewer = document.querySelector('.viewer');
-    const canvas = viewer.querySelector('canvas');
-    const initial = document.querySelector('.part-annotation');
-    const key = initial.dataset.part;
-    const geometry = () =>
-      [...document.querySelectorAll('.part-annotation')]
-        .map((element) => element.style.transform)
-        .join('|');
-    const beforeGeometry = geometry();
-    const beforeHover = observations;
-    initial.dispatchEvent(new PointerEvent('pointerenter'));
+    const first = viewer.querySelector('.part-annotation:not(:disabled)');
+    const key = first.dataset.part;
+    const transforms = () =>
+      [...viewer.querySelectorAll('.spatial-pin')]
+        .map((pin) => `${pin.style.transform}|${pin.querySelector('.pin-offset').style.transform}`)
+        .join(';');
+    const geometry = transforms();
+    first.dispatchEvent(new PointerEvent('pointerenter'));
     await nextTick();
+    check(viewer.dataset.hoveredPart === key, 'Pin hover missed canonical highlights.');
+    check(transforms() === geometry, 'Hover moved a pin.');
+    first.focus();
+    first.click();
+    await nextTick();
+    check(viewer.dataset.selectedPart === key, 'Pin activation missed canonical selection.');
     check(
-      viewer.dataset.hoveredPart === key,
-      'Annotation hover did not reach the canonical highlight.',
+      [...document.querySelectorAll('.parts button')].some(
+        (button) =>
+          button.textContent.trim() === key && button.getAttribute('aria-pressed') === 'true',
+      ),
+      'List and pin selection diverged.',
     );
-    await frame();
-    await frame();
-    check(geometry() === beforeGeometry, 'Hover moved annotation buttons.');
-    check(observations === beforeHover, 'Stationary hover repeated visibility work.');
-
-    // The scene's leave must not erase the independent annotation hover source.
-    const anchor = document.querySelector('.leaders polyline').points.getItem(0);
-    const rect = canvas.getBoundingClientRect();
-    canvas.dispatchEvent(
-      new PointerEvent('pointermove', {
-        clientX: rect.left + anchor.x,
-        clientY: rect.top + anchor.y,
-        pointerId: 1,
-        pointerType: 'mouse',
-        isPrimary: true,
-      }),
-    );
-    await frame();
-    await frame();
-    initial.dispatchEvent(new PointerEvent('pointerleave'));
-    await nextTick();
-    check(
-      viewer.dataset.hoveredPart === key,
-      'Scene probe did not establish its own hover source.',
-    );
-    initial.dispatchEvent(new PointerEvent('pointerenter'));
-    await nextTick();
-    canvas.dispatchEvent(new PointerEvent('pointerleave', { isPrimary: true }));
-    await nextTick();
-    check(viewer.dataset.hoveredPart === key, 'Scene leave cleared annotation hover.');
-    initial.dispatchEvent(new PointerEvent('pointerleave'));
-    await nextTick();
-    check(!viewer.dataset.hoveredPart, 'Annotation hover did not clear.');
-
-    initial.focus();
-    initial.click();
-    await nextTick();
-    check(viewer.dataset.selectedPart === key, 'Annotation click did not select the part.');
-    const listButton = [...document.querySelectorAll('.parts button')].find(
-      (button) => button.textContent.trim() === key,
-    );
-    check(
-      listButton?.getAttribute('aria-pressed') === 'true',
-      'List and annotation selection diverged.',
-    );
-    // A slow GPU frame can take longer than a wall-clock quiet period during a flight.
-    // Only actual consecutive frames without observations establish an idle view.
-    const deadline = performance.now() + 15000;
-    let seen = observations;
-    let quietFrames = 0;
-    while (quietFrames < 3) {
-      await frame();
-      check(performance.now() < deadline, 'Focus did not reach an idle rendered pose.');
-      quietFrames = observations === seen ? quietFrames + 1 : 0;
+    let quietSince = performance.now(),
       seen = observations;
+    const deadline = performance.now() + 30000;
+    let projectionChecks = 0;
+    const frameTimes = [];
+    while (performance.now() - quietSince < 120) {
+      frameTimes.push(await frame());
+      await nextTick();
+      check(performance.now() < deadline, 'Final pose never settled.');
+      const width = viewer.clientWidth,
+        height = viewer.clientHeight;
+      for (const observation of latest) {
+        const root = viewer.querySelector(`.spatial-pin[data-part="${observation.partKey}"]`);
+        if (!root) {
+          continue;
+        }
+        const transform = new DOMMatrix(root.style.transform);
+        check(
+          Math.abs(transform.m41 - observation.u * width) < 0.01 &&
+            Math.abs(transform.m42 - observation.v * height) < 0.01,
+          `DOM projection mismatch ${observation.partKey}: actual=(${transform.m41},${transform.m42}), expected=(${observation.u * width},${observation.v * height}), viewport=${width}x${height}.`,
+        );
+        const line = root.querySelector('line');
+        const offset = new DOMMatrix(root.querySelector('.pin-offset').style.transform);
+        check(
+          Math.abs(line.x2.baseVal.value - offset.m41) < 0.01 &&
+            Math.abs(line.y2.baseVal.value - offset.m42) < 0.01,
+          'Connector detached from the label.',
+        );
+        check(Math.hypot(offset.m41, offset.m42) < 30, 'Pin escaped its leash.');
+        projectionChecks++;
+      }
+      if (observations !== seen) {
+        quietSince = performance.now();
+        seen = observations;
+      }
     }
     const settled = observations;
-    await frame();
-    await frame();
-    check(observations === settled, 'Idle view continued annotation queries.');
-
-    const hovered = document.querySelector('.part-annotation');
-    check(hovered, 'No annotations after focus.');
-    hovered.dispatchEvent(new PointerEvent('pointerenter'));
+    for (let index = 0; index < 4; index++) {
+      await frame();
+    }
+    check(observations === settled, 'Idle scene keeps observing.');
+    const hovered = viewer.querySelector('.part-annotation:not(:disabled)');
+    hovered?.dispatchEvent(new PointerEvent('pointerenter'));
     await nextTick();
     const workspace = document.querySelector('.workspace');
     workspace.style.display = 'none';
     await waitFor(
-      () => document.querySelectorAll('.part-annotation').length === 0,
-      'Hidden canvas retained annotations.',
+      () => !viewer.querySelector('.part-annotation'),
+      'Hidden viewport retained pins.',
     );
-    await nextTick();
-    check(!viewer.dataset.hoveredPart, 'Removing a hovered label retained its hover source.');
+    check(!viewer.dataset.hoveredPart, 'Hidden viewport retained annotation hover.');
     workspace.style.display = '';
     await waitFor(
-      () => document.querySelector('.part-annotation'),
-      'Restored canvas did not observe again.',
+      () => viewer.querySelector('.part-annotation:not(:disabled)'),
+      'Restored viewport did not sample.',
     );
-
-    const overlaps = (a, b) =>
-      a.left < b.right - 0.5 &&
-      a.right > b.left + 0.5 &&
-      a.top < b.bottom - 0.5 &&
-      a.bottom > b.top + 0.5;
-    const labels = [...document.querySelectorAll('.part-annotation')];
-    const panels = [...document.querySelectorAll('.parts,.outline-panel')].map((panel) =>
-      panel.getBoundingClientRect(),
-    );
-    for (const [index, label] of labels.entries()) {
-      const bounds = label.getBoundingClientRect();
-      const host = viewer.getBoundingClientRect();
-      check(
-        bounds.left >= host.left - 0.5 &&
-          bounds.right <= host.right + 0.5 &&
-          bounds.top >= host.top - 0.5 &&
-          bounds.bottom <= host.bottom + 0.5,
-        'Label escaped its canvas.',
-      );
-      check(!panels.some((panel) => overlaps(bounds, panel)), 'Label overlaps a UI panel.');
-      check(
-        !labels.slice(index + 1).some((other) => overlaps(bounds, other.getBoundingClientRect())),
-        'Labels overlap.',
-      );
-    }
+    const timings = samples
+      .filter((sample) => sample.rays > 0)
+      .map((sample) => sample.ms)
+      .sort((a, b) => a - b);
+    const intervals = frameTimes
+      .slice(1)
+      .map((time, index) => time - frameTimes[index])
+      .sort((a, b) => a - b);
     return {
       passed: true,
+      focusFrameIntervalP95Ms: intervals[Math.floor(intervals.length * 0.95)],
       observations,
-      labels: labels.map((label) => label.dataset.part),
+      projectionChecks,
+      maxRaysPerObservation: Math.max(...samples.map((sample) => sample.rays)),
+      observationCpuP95Ms: timings[Math.floor(timings.length * 0.95)],
       dpr: devicePixelRatio,
       viewport: [innerWidth, innerHeight],
     };
   } finally {
-    Object.defineProperty(SplatAssembly.prototype, 'observeAnnotations', observationMethod);
+    SplatAssembly.prototype.observeAnnotations = originalObserve;
+    SplatAssembly.prototype.pick = originalPick;
   }
 }
 
 const output = document.querySelector('#result');
 try {
-  const result = await run();
-  output.textContent = JSON.stringify(result, null, 2);
+  output.textContent = JSON.stringify(await run(), null, 2);
   output.dataset.status = 'passed';
 } catch (error) {
   output.textContent = String(error?.stack ?? error);

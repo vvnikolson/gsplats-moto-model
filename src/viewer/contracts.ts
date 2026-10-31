@@ -71,13 +71,24 @@ export interface PartPointerEvent<K extends string> {
   readonly partKey: K | null;
 }
 
-/** Ray-supported annotation point in canvas coordinates; (0, 0) is the upper left. */
+/** Current anchor projection and the part's latest independently sampled visibility. */
 export interface PartAnnotation<K extends string> {
   readonly partKey: K;
-  /** Horizontal position in [0, 1], independent of CSS size and DPR. */
+  /** Canvas-relative X; values outside [0, 1] are clipped by the UI, never clamped. */
   readonly u: number;
-  /** Vertical position in [0, 1], independent of CSS size and DPR. */
+  /** Canvas-relative Y, with zero at the top; independent of CSS size and DPR. */
   readonly v: number;
+  /** Camera-axis depth within the assembly sphere: zero near, one far. */
+  readonly depth: number;
+  /** Fraction of open probes in [0, 1]. This value never chooses the anchor. */
+  readonly visibility: number;
+}
+
+/** One observation and its earliest useful next tick on the animation clock. */
+export interface AnnotationObservation<K extends string> {
+  readonly annotations: readonly PartAnnotation<K>[];
+  /** Null means caught up; a future deadline needs no work before that time. */
+  readonly nextUpdateAt: number | null;
 }
 
 /** Removes an event subscription. Calling it again has no effect. */

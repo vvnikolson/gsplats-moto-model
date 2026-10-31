@@ -1,14 +1,17 @@
 import { BufferAttribute, type BufferGeometry } from 'three/webgpu';
 import { isPickableSplat } from './splatEligibility.ts';
 
-/** Immutable source indices, grouped in initial preference order. */
-export type AnnotationProbeGroups = readonly (readonly number[])[];
+/** Fixed source indices for one part. Sampling can never replace the anchor. */
+export interface AnnotationGeometry {
+  readonly anchor: number;
+  readonly probes: readonly number[];
+}
 
-/** Builds at most four groups of four probes without touching source attributes. */
+/** Compiles a robust anchor and up to sixteen independent visibility samples. */
 export function compileAnnotationProbes(
   geometry: BufferGeometry,
   sourceOffset: number,
-): AnnotationProbeGroups {
+): AnnotationGeometry | null {
   const positions = geometry.getAttribute('position');
   const covariances = geometry.getAttribute('covariance');
   const colors = geometry.getAttribute('color');
@@ -26,10 +29,52 @@ export function compileAnnotationProbes(
     }
   }
   if (indices.length === 0) {
-    return Object.freeze([]);
+    return null;
   }
 
-  const bounds = (group: readonly number[]) => {
+  const squaredDistance = (index: number, point: readonly number[]): number => {
+    let result = 0;
+    for (let axis = 0; axis < 3; axis++) {
+      result += (positions.getComponent(index, axis) - point[axis]!) ** 2;
+    }
+    return result;
+  };
+  const nearestToMean = (group: readonly number[]): number => {
+    const mean = [0, 0, 0];
+    for (const index of group) {
+      for (let axis = 0; axis < 3; axis++) {
+        mean[axis]! += positions.getComponent(index, axis);
+      }
+    }
+    for (let axis = 0; axis < 3; axis++) {
+      mean[axis]! /= group.length;
+    }
+    let nearest = group[0]!;
+    let best = Infinity;
+    for (const index of group) {
+      const distance = squaredDistance(index, mean);
+      if (distance < best || (distance === best && index < nearest)) {
+        nearest = index;
+        best = distance;
+      }
+    }
+    return nearest;
+  };
+  const median = [0, 1, 2].map((axis) => {
+    const ordered = indices
+      .map((index) => positions.getComponent(index, axis))
+      .sort((a, b) => a - b);
+    return (
+      (ordered[Math.floor((ordered.length - 1) / 2)]! + ordered[Math.floor(ordered.length / 2)]!) /
+      2
+    );
+  });
+  // Trim distant outliers only for the anchor. Probes still cover the whole part.
+  const core = [...indices]
+    .sort((a, b) => squaredDistance(a, median) - squaredDistance(b, median) || a - b)
+    .slice(0, Math.ceil(indices.length * 0.8));
+  const anchor = nearestToMean(core) + sourceOffset;
+  const split = (group: number[], levels: number): number[] => {
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
     for (const index of group) {
@@ -39,88 +84,23 @@ export function compileAnnotationProbes(
         max[axis] = Math.max(max[axis]!, value);
       }
     }
-    return max.map((value, axis) => value - min[axis]!);
-  };
-  const split = (group: number[], depth: number): number[][] => {
-    if (depth === 0 || group.length < 2) {
-      return [group];
-    }
-    const extents = bounds(group);
-    if (extents.every((extent) => extent === 0)) {
-      return [group];
-    }
     let axis = 0;
     for (let next = 1; next < 3; next++) {
-      if (extents[next]! > extents[axis]!) {
+      if (max[next]! - min[next]! > max[axis]! - min[axis]!) {
         axis = next;
       }
+    }
+    if (levels === 0 || group.length < 2 || max[axis] === min[axis]) {
+      return [nearestToMean(group) + sourceOffset];
     }
     group.sort(
       (a, b) => positions.getComponent(a, axis) - positions.getComponent(b, axis) || a - b,
     );
     const middle = Math.floor(group.length / 2);
-    return [...split(group.slice(0, middle), depth - 1), ...split(group.slice(middle), depth - 1)];
+    return [
+      ...split(group.slice(0, middle), levels - 1),
+      ...split(group.slice(middle), levels - 1),
+    ];
   };
-  const distanceSquared = (a: number, b: number): number => {
-    let distance = 0;
-    for (let axis = 0; axis < 3; axis++) {
-      distance += (positions.getComponent(a, axis) - positions.getComponent(b, axis)) ** 2;
-    }
-    return distance;
-  };
-
-  const groups = split(indices, 2);
-  // Dense groups get the first chance on initial observation. Ties use source order.
-  const firstSource = (group: readonly number[]) =>
-    group.reduce((first, index) => Math.min(first, index), Infinity);
-  groups.sort((a, b) => b.length - a.length || firstSource(a) - firstSource(b));
-  return Object.freeze(
-    groups.map((group) => {
-      const mean = [0, 0, 0];
-      for (const index of group) {
-        for (let axis = 0; axis < 3; axis++) {
-          mean[axis]! += positions.getComponent(index, axis);
-        }
-      }
-      for (let axis = 0; axis < 3; axis++) {
-        mean[axis]! /= group.length;
-      }
-      let primary = group[0]!;
-      let nearest = Infinity;
-      for (const index of group) {
-        let distance = 0;
-        for (let axis = 0; axis < 3; axis++) {
-          distance += (positions.getComponent(index, axis) - mean[axis]!) ** 2;
-        }
-        if (distance < nearest || (distance === nearest && index < primary)) {
-          primary = index;
-          nearest = distance;
-        }
-      }
-      const diagonalSquared = bounds(group).reduce((sum, extent) => sum + extent ** 2, 0);
-      const probes = [primary];
-      if (diagonalSquared > 0) {
-        const local = group.filter(
-          (index) => distanceSquared(index, primary) <= 0.01 * diagonalSquared,
-        );
-        while (probes.length < 4) {
-          let candidate = -1;
-          let separation = -1;
-          for (const index of local) {
-            const distance = Math.min(...probes.map((probe) => distanceSquared(index, probe)));
-            if (distance > separation || (distance === separation && index < candidate)) {
-              candidate = index;
-              separation = distance;
-            }
-          }
-          // Nearby distinct splats can project to the same pixel. Spread the backup probes.
-          if (candidate < 0 || separation < 0.0004 * diagonalSquared) {
-            break;
-          }
-          probes.push(candidate);
-        }
-      }
-      return Object.freeze(probes.map((index) => index + sourceOffset));
-    }),
-  );
+  return Object.freeze({ anchor, probes: Object.freeze(split(indices, 4)) });
 }

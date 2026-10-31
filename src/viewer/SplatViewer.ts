@@ -29,15 +29,6 @@ export interface SplatViewerOptions {
 /** Update includes camera/input work; render only draws the current scene state. */
 type FrameRequest = 'none' | 'render' | 'update';
 
-/** Cache key for one completed observation. Matrices are reused across frames. */
-interface AnnotationView<K extends string> {
-  assembly: SplatAssembly<K>;
-  readonly world: THREE.Matrix4;
-  readonly projection: THREE.Matrix4;
-  width: number;
-  height: number;
-}
-
 /** Owns the scene, load transactions, input adapters, and renderer lifetime. */
 export class SplatViewer<K extends string> {
   #container: HTMLElement;
@@ -60,7 +51,7 @@ export class SplatViewer<K extends string> {
   #frameRequest: FrameRequest = 'update';
   #pointerNdc = new THREE.Vector2();
   #size = new THREE.Vector2();
-  #annotationView: AnnotationView<K> | null = null;
+  #nextAnnotationUpdateAt: number | null = null;
   #annotations: readonly PartAnnotation<K>[] = Object.freeze([]);
   #annotationListeners = new Set<(annotations: readonly PartAnnotation<K>[]) => void>();
 
@@ -217,7 +208,7 @@ export class SplatViewer<K extends string> {
     this.#rig.dispose();
     this.#partListeners.clear();
     this.#annotationListeners.clear();
-    this.#annotationView = null;
+    this.#nextAnnotationUpdateAt = null;
     this.#annotations = Object.freeze([]);
     return (this.#disposePromise = this.#release());
   }
@@ -326,9 +317,13 @@ export class SplatViewer<K extends string> {
   }
 
   #render = (timeMs = performance.now()): void => {
+    const annotationDue =
+      this.#nextAnnotationUpdateAt !== null && timeMs >= this.#nextAnnotationUpdateAt;
     if (
       this.#state !== 'ready' ||
-      (this.#frameRequest === 'none' && this.#diagnostics?.renderMode !== 'continuous')
+      (this.#frameRequest === 'none' &&
+        this.#diagnostics?.renderMode !== 'continuous' &&
+        !annotationDue)
     ) {
       return;
     }
@@ -337,11 +332,14 @@ export class SplatViewer<K extends string> {
       return;
     }
     if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
-      this.#annotationView = null;
+      this.#nextAnnotationUpdateAt = null;
+      this.#assembly?.resetAnnotations();
       this.#publishAnnotations(Object.freeze([]));
       this.#frameRequest = 'none';
       return;
     }
+    const drawRequested =
+      this.#frameRequest !== 'none' || this.#diagnostics?.renderMode === 'continuous';
     const updateRequested = this.#frameRequest === 'update';
     if (updateRequested) {
       const changed = this.#rig.update(timeMs);
@@ -357,49 +355,30 @@ export class SplatViewer<K extends string> {
       this.#frameRequest = 'none';
     }
     // GaussianSplat alone owns sorting and SH updates in onBeforeRender.
-    this.#pipeline.render();
-    if (updateRequested && !this.#disposed) {
+    if (drawRequested) {
+      this.#pipeline.render();
+    }
+    if ((updateRequested || annotationDue) && !this.#disposed) {
       // The first draw can establish the renderer's camera clip convention.
       // Observe that rendered pose, including a flight's final update returning false.
-      this.#observeAnnotations();
+      this.#observeAnnotations(timeMs);
     }
   };
 
-  #observeAnnotations(): void {
-    const assembly = this.#assembly;
-    if (!assembly) {
+  #observeAnnotations(timeMs: number): void {
+    if (!this.#assembly) {
       return;
     }
-    const camera = this.#rig.camera;
-    const previous = this.#annotationView;
-    if (
-      previous?.assembly === assembly &&
-      previous.width === this.#size.x &&
-      previous.height === this.#size.y &&
-      previous.world.equals(camera.matrixWorld) &&
-      previous.projection.equals(camera.projectionMatrix)
-    ) {
-      return;
-    }
-    const view = previous ?? {
-      assembly,
-      world: new THREE.Matrix4(),
-      projection: new THREE.Matrix4(),
-      width: 0,
-      height: 0,
-    };
-    const annotations = assembly.observeAnnotations();
-    view.assembly = assembly;
-    view.width = this.#size.x;
-    view.height = this.#size.y;
-    view.world.copy(camera.matrixWorld);
-    view.projection.copy(camera.projectionMatrix);
-    this.#annotationView = view;
-    this.#publishAnnotations(annotations);
+    const observation = this.#assembly.observeAnnotations(timeMs);
+    this.#nextAnnotationUpdateAt = observation.nextUpdateAt;
+    this.#publishAnnotations(observation.annotations);
   }
 
   #publishAnnotations(annotations: readonly PartAnnotation<K>[]): void {
-    if (annotations.length === 0 && this.#annotations.length === 0) {
+    if (
+      annotations === this.#annotations ||
+      (annotations.length === 0 && this.#annotations.length === 0)
+    ) {
       return;
     }
     this.#annotations = annotations;
