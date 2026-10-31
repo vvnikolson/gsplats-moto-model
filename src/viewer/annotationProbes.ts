@@ -79,8 +79,11 @@ export function compileAnnotationProbes(
       const mean = [0, 0, 0];
       for (const index of group) {
         for (let axis = 0; axis < 3; axis++) {
-          mean[axis]! += positions.getComponent(index, axis) / group.length;
+          mean[axis]! += positions.getComponent(index, axis);
         }
+      }
+      for (let axis = 0; axis < 3; axis++) {
+        mean[axis]! /= group.length;
       }
       let primary = group[0]!;
       let nearest = Infinity;

@@ -65,7 +65,9 @@ class Model {
   rays: THREE.Ray[] = [];
   focusQueries: MotoPartKey[] = [];
   annotationPoses: THREE.Vector3[] = [];
-  constructor(compiled: Compiled) {
+  readonly camera: THREE.PerspectiveCamera;
+  constructor(compiled: Compiled, camera: THREE.PerspectiveCamera) {
+    this.camera = camera;
     this.compiled = compiled;
     Model.instances.push(this);
   }
@@ -90,12 +92,14 @@ class Model {
     this.object.removeFromParent();
     this.compiled.dispose();
   }
-  pick(raycaster: THREE.Raycaster) {
+  pick(ndc: THREE.Vector2) {
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, this.camera);
     this.rays.push(raycaster.ray.clone());
     return this.part;
   }
-  observeAnnotations(camera: THREE.PerspectiveCamera): readonly PartAnnotation<MotoPartKey>[] {
-    this.annotationPoses.push(camera.position.clone());
+  observeAnnotations(): readonly PartAnnotation<MotoPartKey>[] {
+    this.annotationPoses.push(this.camera.position.clone());
     return Object.freeze([Object.freeze({ partKey: 'case' as const, u: 0.5, v: 0.5 })]);
   }
 }

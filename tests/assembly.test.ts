@@ -6,7 +6,8 @@ import {
   BufferAttribute,
   BufferGeometry,
   DataTexture,
-  Raycaster,
+  PerspectiveCamera,
+  Vector2,
   RedFormat,
   Sphere,
   Texture,
@@ -354,7 +355,7 @@ test('view presets are optional, validated before I/O, and snapshotted with part
   preset.distanceFactor = 10;
   pending.resolve(geometry(0));
   const compiled = await loading;
-  const model = new SplatAssembly(compiled);
+  const model = new SplatAssembly(compiled, new PerspectiveCamera());
   try {
     const focus = model.getPartFocusTarget('case')!;
     assert.equal(focus.distanceFactor, 1.5);
@@ -376,7 +377,7 @@ test('view presets are optional, validated before I/O, and snapshotted with part
     },
     new AbortController().signal,
   );
-  const automaticModel = new SplatAssembly(automatic);
+  const automaticModel = new SplatAssembly(automatic, new PerspectiveCamera());
   assert.equal(automaticModel.getPartFocusTarget('case')!.direction, null);
   automaticModel.dispose();
 });
@@ -505,7 +506,7 @@ test('part names and interactivity belong to the manifest, including an interact
     [0, 1, 2].map((index) => compiled.partKeyAt(index)),
     ['body', 'housing', null],
   );
-  const model = new SplatAssembly(compiled);
+  const model = new SplatAssembly(compiled, new PerspectiveCamera());
   model.setHighlightedParts({ hovered: 'housing', selected: 'body' });
   assert.equal(model.highlightUniforms.hovered.value, 2);
   assert.equal(model.highlightUniforms.selected.value, 1);
@@ -524,12 +525,24 @@ test('body blocks a rear part; root transforms apply equally to rendering and pi
     },
     new AbortController().signal,
   );
-  const model = new SplatAssembly(compiled);
-  assert.equal(model.pick(new Raycaster(new Vector3(20, 0, 0), new Vector3(-1, 0, 0))), null);
-  assert.equal(model.pick(new Raycaster(new Vector3(0, 0, 0), new Vector3(1, 0, 0))), 'case');
-  assert.equal(model.pick(new Raycaster(new Vector3(0, 10, 0), new Vector3(1, 0, 0))), null);
-  assert.equal(model.pick(new Raycaster(new Vector3(20, 0, 0), new Vector3(-1, 0, 0), 6)), 'case');
-  assert.equal(model.pick(new Raycaster(new Vector3(20, 0, 0), new Vector3(-1, 0, 0), 0, 5)), null);
+  const camera = new PerspectiveCamera(50, 1, 0.01, 100);
+  const model = new SplatAssembly(compiled, camera);
+  const at = (position: Vector3, target: Vector3) => {
+    camera.position.copy(position);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+    return model.pick(new Vector2());
+  };
+  assert.equal(at(new Vector3(20, 0, 0), new Vector3(10, 0, 0)), null);
+  assert.equal(at(new Vector3(0, 0, 0), new Vector3(10, 0, 0)), 'case');
+  assert.equal(at(new Vector3(0, 10, 0), new Vector3(10, 10, 0)), null);
+  camera.near = 7;
+  camera.updateProjectionMatrix();
+  assert.equal(at(new Vector3(20, 0, 0), new Vector3(10, 0, 0)), 'case');
+  camera.near = 0.01;
+  camera.far = 5;
+  camera.updateProjectionMatrix();
+  assert.equal(at(new Vector3(20, 0, 0), new Vector3(10, 0, 0)), null);
   model.dispose();
 });
 
@@ -539,7 +552,7 @@ test('hover and selection have independent uniforms and never rewrite geometry',
       return geometry(0);
     },
   }).load(manifest, new AbortController().signal);
-  const model = new SplatAssembly(compiled);
+  const model = new SplatAssembly(compiled, new PerspectiveCamera());
   const geometryBefore = compiled.mergedGeometry;
   const positions = geometryBefore.getAttribute('position');
   const lookup = compiled.partIdLookup;

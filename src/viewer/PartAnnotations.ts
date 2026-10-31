@@ -1,7 +1,6 @@
 import {
   Frustum,
   Matrix4,
-  Raycaster,
   Sphere,
   Vector2,
   Vector3,
@@ -16,7 +15,8 @@ import type { PartAnnotation } from './contracts.ts';
 export interface PartAnnotationsOptions<K extends string> {
   readonly compiled: CompiledSplatAssembly<K>;
   readonly object: Object3D;
-  readonly pick: (ray: Raycaster) => K | null;
+  readonly camera: PerspectiveCamera;
+  readonly pick: (ndc: Vector2) => K | null;
 }
 
 /** One projected probe in the current camera, never a retained screen-space anchor. */
@@ -37,16 +37,14 @@ export class PartAnnotations<K extends string> {
   #point = new Vector3();
   #clip = new Vector4();
   #ndc = new Vector2();
-  #forward = new Vector3();
-  #ray = new Raycaster();
 
   constructor(options: PartAnnotationsOptions<K>) {
     this.#options = options;
   }
 
   /** Uses the committed camera pose. Missing entries have no confirmed probe in this view. */
-  observe(camera: PerspectiveCamera): readonly PartAnnotation<K>[] {
-    const { compiled, object, pick } = this.#options;
+  observe(): readonly PartAnnotation<K>[] {
+    const { compiled, object, camera, pick } = this.#options;
     object.updateWorldMatrix(true, false);
     this.#viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.#frustum.setFromProjectionMatrix(
@@ -54,7 +52,6 @@ export class PartAnnotations<K extends string> {
       camera.coordinateSystem,
       camera.reversedDepth,
     );
-    camera.getWorldDirection(this.#forward);
     const annotations: PartAnnotation<K>[] = [];
     const nextProbes = new Map(this.#lastProbe);
     for (const [partKey, id] of compiled.parts) {
@@ -116,12 +113,7 @@ export class PartAnnotations<K extends string> {
       });
       for (const probe of candidates) {
         this.#ndc.set(probe.x, probe.y);
-        this.#ray.setFromCamera(this.#ndc, camera);
-        // Ray distances are along the ray; camera clipping distances are along its forward axis.
-        const forward = this.#ray.ray.direction.dot(this.#forward);
-        this.#ray.near = camera.near / forward;
-        this.#ray.far = camera.far / forward;
-        if (pick(this.#ray) === partKey) {
+        if (pick(this.#ndc) === partKey) {
           nextProbes.set(partKey, probe.sourceIndex);
           annotations.push(
             Object.freeze({

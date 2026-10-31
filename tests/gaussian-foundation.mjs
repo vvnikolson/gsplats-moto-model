@@ -59,7 +59,8 @@ export async function runGaussianFoundationChecks() {
     },
     new AbortController().signal,
   );
-  const assembly = new SplatAssembly(compiled);
+  const camera = new PerspectiveCamera(50, 1, 0.01, 10);
+  const assembly = new SplatAssembly(compiled, camera);
   const renderer = new WebGPURenderer({ antialias: false });
   const target = new RenderTarget(64, 64);
   target.texture.name = 'output';
@@ -70,7 +71,6 @@ export async function runGaussianFoundationChecks() {
     renderer.setClearColor(0, 0);
     const scene = new Scene();
     scene.add(assembly.object);
-    const camera = new PerspectiveCamera(50, 1, 0.01, 10);
     camera.position.set(0, 0, 3);
     camera.lookAt(0, 0, 0.2);
     camera.updateMatrixWorld();

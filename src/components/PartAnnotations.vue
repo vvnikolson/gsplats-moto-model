@@ -1,5 +1,5 @@
 <script setup vapor lang="ts" generic="K extends string">
-import { onBeforeUnmount, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue';
 import {
   CALLOUT_HEIGHT,
   CalloutLayout,
@@ -28,8 +28,8 @@ const emit = defineEmits<{
   hoverChange: [key: K | null];
 }>();
 const placements = shallowRef<readonly CalloutPlacement<K>[]>([]);
-let labels: readonly AnnotationLabel[] | null = null;
-let layout: CalloutLayout<K> | null = null;
+const layout = new CalloutLayout(() => props.parts.map((part) => part.key));
+const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
 let pointerPart: K | null = null;
 
 function setHovered(key: K | null): void {
@@ -45,17 +45,9 @@ function leave(key: K): void {
   }
 }
 
-function labelFor(key: K): string {
-  return props.parts.find((part) => part.key === key)?.label ?? key;
-}
-
 watch(
   [() => props.annotations, () => props.viewport, () => props.parts],
   () => {
-    if (labels !== props.parts || !layout) {
-      labels = props.parts;
-      layout = new CalloutLayout(labels.map((part) => part.key));
-    }
     placements.value = layout.update(props.annotations, props.viewport);
     // Removing a hovered button does not reliably deliver pointerleave.
     if (
@@ -93,7 +85,7 @@ onBeforeUnmount(() => setHovered(null));
       :data-part="placement.partKey"
       :data-side="placement.side"
       :aria-pressed="selected === placement.partKey"
-      :title="labelFor(placement.partKey)"
+      :title="labels.get(placement.partKey) ?? placement.partKey"
       :style="{
         transform: `translate(${placement.x}px, ${placement.y}px)`,
         width: `${placement.width}px`,
@@ -103,7 +95,7 @@ onBeforeUnmount(() => setHovered(null));
       @pointerleave="leave(placement.partKey)"
       @click="emit('activate', placement.partKey)"
     >
-      {{ labelFor(placement.partKey) }}
+      {{ labels.get(placement.partKey) ?? placement.partKey }}
     </button>
   </div>
 </template>
@@ -132,7 +124,7 @@ onBeforeUnmount(() => setHovered(null));
   box-sizing: border-box;
   padding: 5px 8px;
   border: 0;
-  background: var(--bg);
+  background: transparent;
   color: var(--accent);
   font: 12px/20px var(--sans);
   text-align: left;

@@ -1,15 +1,15 @@
-import {
-  BufferAttribute,
-  Matrix3,
-  Vector3,
-  type BufferGeometry,
-  type Raycaster,
-} from 'three/webgpu';
+import { BufferAttribute, Matrix3, Vector3, type BufferGeometry, type Ray } from 'three/webgpu';
 import { isPickableSplat } from './splatEligibility.ts';
 
 const LEAF_SIZE = 32;
 const KERNEL_RADIUS = 2;
 const COVARIANCE_FLOOR = 1e-4;
+
+/** A local ray and the center eligibility of the view that owns it. */
+export interface SplatPickQuery {
+  readonly ray: Ray;
+  containsCenter(point: Vector3): boolean;
+}
 
 /**
  * Immutable local-space BVH over the assembly's source splats, including the body.
@@ -61,18 +61,18 @@ export class SplatPickIndex {
     }
   }
 
-  /** Returns the closest original splat index within near/far, without an all-hits array. */
-  firstHit(raycaster: Raycaster): number | null {
+  /** Returns the nearest eligible ellipsoid; camera clipping never clips its surface. */
+  firstHit(query: SplatPickQuery): number | null {
     if (this.#indices.length === 0) {
       return null;
     }
-    let closest = raycaster.far;
+    let closest = Infinity;
     let hit: number | null = null;
     let pending = 1;
     this.#stack[0] = 0;
     while (pending > 0) {
       const node = this.#stack[--pending]!;
-      if (this.#entryDistance(node, raycaster, closest) === Infinity) {
+      if (this.#entryDistance(node, query.ray, closest) === Infinity) {
         continue;
       }
       const first = this.#ranges[node * 2]!;
@@ -80,7 +80,7 @@ export class SplatPickIndex {
       if (count > 0) {
         for (let offset = first; offset < first + count; offset++) {
           const index = this.#indices[offset]!;
-          const distance = this.#intersectSplat(index, raycaster);
+          const distance = this.#intersectSplat(index, query);
           // Stable ties retain the original source order, just like the previous raycast.
           if (
             distance !== Infinity &&
@@ -94,8 +94,8 @@ export class SplatPickIndex {
       } else {
         const left = node + 1;
         const right = first;
-        const leftDistance = this.#entryDistance(left, raycaster, closest);
-        const rightDistance = this.#entryDistance(right, raycaster, closest);
+        const leftDistance = this.#entryDistance(left, query.ray, closest);
+        const rightDistance = this.#entryDistance(right, query.ray, closest);
         // Visit the near child first so its hit can prune the far child's entire subtree.
         const near = leftDistance <= rightDistance ? left : right;
         const far = near === left ? right : left;
@@ -193,12 +193,12 @@ export class SplatPickIndex {
     }
   }
 
-  #entryDistance(node: number, raycaster: Raycaster, far: number): number {
-    let entry = raycaster.near;
+  #entryDistance(node: number, ray: Ray, far: number): number {
+    let entry = 0;
     let exit = far;
     for (let axis = 0; axis < 3; axis++) {
-      const origin = raycaster.ray.origin.getComponent(axis);
-      const direction = raycaster.ray.direction.getComponent(axis);
+      const origin = ray.origin.getComponent(axis);
+      const direction = ray.direction.getComponent(axis);
       const min = this.#bounds[node * 6 + axis]!;
       const max = this.#bounds[node * 6 + axis + 3]!;
       // Division by zero on a slab boundary produces NaN, so handle parallel rays explicitly.
@@ -222,15 +222,18 @@ export class SplatPickIndex {
     return entry;
   }
 
-  #intersectSplat(index: number, raycaster: Raycaster): number {
+  #intersectSplat(index: number, query: SplatPickQuery): number {
+    this.#center.fromBufferAttribute(this.#positions, index);
+    if (!query.containsCenter(this.#center)) {
+      return Infinity;
+    }
     const covariance = this.#covariances;
     const c00 = covariance.getComponent(index, 0);
     const c11 = covariance.getComponent(index, 3);
     const c22 = covariance.getComponent(index, 5);
     const maxVariance = Math.max(c00, c11, c22);
-    this.#center.fromBufferAttribute(this.#positions, index);
     const radius = KERNEL_RADIUS * Math.sqrt(maxVariance);
-    const ray = raycaster.ray;
+    const ray = query.ray;
     if (ray.distanceSqToPoint(this.#center) > radius * radius) {
       return Infinity;
     }
@@ -262,6 +265,6 @@ export class SplatPickIndex {
     if (distance < 0) {
       distance = (-b + root) / (2 * a);
     }
-    return distance >= raycaster.near && distance <= raycaster.far ? distance : Infinity;
+    return distance >= 0 ? distance : Infinity;
   }
 }

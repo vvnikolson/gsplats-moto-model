@@ -5,6 +5,7 @@ import {
   BufferGeometry,
   Group,
   PerspectiveCamera,
+  Vector2,
   Vector3,
   WebGPUCoordinateSystem,
   WebGLCoordinateSystem,
@@ -95,30 +96,86 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       ]),
       { rotation: [0, 0, 0] },
     );
-    const assembly = new SplatAssembly(compiled);
+    const view = camera();
+    const assembly = new SplatAssembly(compiled, view);
     t.after(() => {
       assembly.dispose();
       body.dispose();
       part.dispose();
     });
-    const view = camera();
     view.coordinateSystem = coordinateSystem;
     view.updateProjectionMatrix();
-    assert.deepEqual(assembly.observeAnnotations(view), [], 'body blocks the part');
+    assert.deepEqual(assembly.observeAnnotations(), [], 'body blocks the part');
     view.position.z = -5;
     view.lookAt(0, 0, 0);
     view.updateMatrixWorld();
-    const visible = assembly.observeAnnotations(view);
+    const visible = assembly.observeAnnotations();
     assert.deepEqual(visible, [{ partKey: 'part', u: 0.5, v: 0.5 }]);
     assert.ok(Object.isFrozen(visible) && Object.isFrozen(visible[0]));
     view.far = 1;
     view.updateProjectionMatrix();
-    assert.deepEqual(assembly.observeAnnotations(view), []);
+    assert.deepEqual(assembly.observeAnnotations(), []);
     view.far = 100;
     view.lookAt(0, 0, -10);
     view.updateProjectionMatrix();
-    assert.deepEqual(assembly.observeAnnotations(view), []);
+    view.updateMatrixWorld();
+    assert.deepEqual(assembly.observeAnnotations(), []);
   });
+}
+
+for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
+  for (const [name, bodyDepth, partDepth, expected] of [
+    ['body entry before near still occludes', 1.1, 2, null],
+    ['clipped body entirely before near', 0.5, 2, 'part'],
+    ['clipped body overlaps near', 0.9, 2, 'part'],
+    ['part entry before near remains pickable', null, 1.1, 'part'],
+    ['part center before near is clipped', null, 0.9, null],
+    ['part center beyond far is clipped', null, 3.1, null],
+    ['part exit beyond far remains pickable', null, 2.9, 'part'],
+  ] as const) {
+    test(`${name}, camera convention ${coordinateSystem}`, (t) => {
+      // All centers lie on one oblique ray: near/far are depths, not ray lengths.
+      const point = (depth: number) => [0.4 * depth, 0, -depth];
+      const part = geometry(point(partDepth));
+      const body = geometry(bodyDepth === null ? [10, 0, -2] : point(bodyDepth));
+      const compiled = compileSplatAssembly(
+        new Map([
+          ['body', body],
+          ['part', part],
+        ]),
+        new PartRegistry([
+          { key: 'body', url: 'body', interactive: false },
+          { key: 'part', url: 'part', interactive: true },
+        ]),
+        { rotation: [0, 0, 0] },
+      );
+      const view = new PerspectiveCamera(50, 4 / 3, 1, 3);
+      view.coordinateSystem = coordinateSystem;
+      view.updateProjectionMatrix();
+      view.updateMatrixWorld();
+      const assembly = new SplatAssembly(compiled, view);
+      t.after(() => {
+        assembly.dispose();
+        body.dispose();
+        part.dispose();
+      });
+      const projected = new Vector3(...point(partDepth)).project(view);
+      assert.equal(assembly.pick(new Vector2(projected.x, projected.y)), expected);
+      const observed = assembly.observeAnnotations();
+      assert.deepEqual(
+        observed.map((entry) => entry.partKey),
+        expected === null ? [] : ['part'],
+      );
+      if (observed[0]) {
+        const ndc = new Vector2(observed[0].u * 2 - 1, 1 - observed[0].v * 2);
+        assert.equal(
+          assembly.pick(ndc),
+          observed[0].partKey,
+          'the pointer uses the identical query',
+        );
+      }
+    });
+  }
 }
 
 test('root and parent transforms agree with the annotation point and nearest-hit path', (t) => {
@@ -128,23 +185,90 @@ test('root and parent transforms agree with the annotation point and nearest-hit
     new PartRegistry([{ key: 'part', url: 'part', interactive: true }]),
     { rotation: [Math.PI, 0.3, 0], position: [3, 4, 0], scale: 2 },
   );
-  const assembly = new SplatAssembly(compiled);
+  const view = camera();
+  const assembly = new SplatAssembly(compiled, view);
   const parent = new Group();
   parent.rotation.z = 0.2;
   parent.position.set(1, 1, 0);
   parent.add(assembly.object);
   parent.updateMatrixWorld(true);
   const point = new Vector3(1, 2, 0).applyMatrix4(assembly.object.matrixWorld);
-  const view = camera(point.clone().add(new Vector3(0, 0, 5)), point);
+  view.position.copy(point).add(new Vector3(0, 0, 5));
+  view.lookAt(point);
+  view.updateMatrixWorld();
   const pick = t.mock.method(assembly, 'pick');
-  const first = assembly.observeAnnotations(view)[0]!;
+  const first = assembly.observeAnnotations()[0]!;
   assert.equal(first.partKey, 'part');
   assert.ok(Math.abs(first.u - 0.5) < 1e-8 && Math.abs(first.v - 0.5) < 1e-8);
-  assembly.observeAnnotations(view);
+  assembly.observeAnnotations();
   assert.equal(pick.mock.callCount(), 2, 'the retained successful probe needs only one ray');
   assembly.dispose();
-  assert.deepEqual(assembly.observeAnnotations(view), []);
+  assert.deepEqual(assembly.observeAnnotations(), []);
   source.dispose();
+});
+
+test('center clipping uses camera depth under rotated, translated and nonuniform parent transforms', (t) => {
+  const body = geometry([0, 0, -1.1]);
+  const part = geometry([0, 0, -2]);
+  const compiled = compileSplatAssembly(
+    new Map([
+      ['body', body],
+      ['part', part],
+    ]),
+    new PartRegistry([
+      { key: 'body', url: 'body', interactive: false },
+      { key: 'part', url: 'part', interactive: true },
+    ]),
+    { rotation: [0.2, 0.6, 0.1], position: [3, 4, 5], scale: 2 },
+  );
+  const view = new PerspectiveCamera(50, 1, 1, 100);
+  const assembly = new SplatAssembly(compiled, view);
+  t.after(() => {
+    assembly.dispose();
+    body.dispose();
+    part.dispose();
+  });
+  const parent = new Group();
+  parent.position.set(-4, 2, 1);
+  parent.rotation.z = 0.3;
+  parent.scale.set(2, 1, 3);
+  parent.add(assembly.object);
+  parent.updateMatrixWorld(true);
+  const origin = new Vector3().applyMatrix4(assembly.object.matrixWorld);
+  const target = new Vector3(0, 0, -1).applyMatrix4(assembly.object.matrixWorld);
+  view.position.copy(origin);
+  view.lookAt(target);
+  view.near = origin.distanceTo(target);
+  view.updateProjectionMatrix();
+  view.updateMatrixWorld();
+  assert.equal(assembly.pick(new Vector2()), null, 'body spans near but still blocks');
+  assert.deepEqual(assembly.observeAnnotations(), []);
+  view.near *= 1.2;
+  view.updateProjectionMatrix();
+  assert.equal(assembly.pick(new Vector2()), 'part', 'clipped body no longer blocks');
+  assert.equal(assembly.observeAnnotations()[0]?.partKey, 'part');
+});
+
+test('picking and annotations respect the renderer minimum center depth when near is smaller', (t) => {
+  const part = geometry([0, 0, -0.005]);
+  const compiled = compileSplatAssembly(
+    new Map([['part', part]]),
+    new PartRegistry([{ key: 'part', url: 'part', interactive: true }]),
+    { rotation: [0, 0, 0] },
+  );
+  const view = new PerspectiveCamera(50, 1, 0.001, 1);
+  const assembly = new SplatAssembly(compiled, view);
+  t.after(() => {
+    assembly.dispose();
+    part.dispose();
+  });
+  view.updateMatrixWorld();
+  assert.equal(assembly.pick(new Vector2()), null);
+  assert.deepEqual(assembly.observeAnnotations(), []);
+  view.position.z = 0.02;
+  view.updateMatrixWorld();
+  assert.equal(assembly.pick(new Vector2()), 'part');
+  assert.equal(assembly.observeAnnotations()[0]?.partKey, 'part');
 });
 
 test('replacement probes use the current projection of the old source point after a large camera step', (t) => {
@@ -169,18 +293,19 @@ test('replacement probes use the current projection of the old source point afte
   compiled.forEachPartAnnotationProbe('part', (sourceIndex, group) =>
     probes.push({ sourceIndex, group }),
   );
-  const calls: Vector3[] = [];
+  const calls: Vector2[] = [];
   let rejectFirst = false;
+  const view = camera();
   const observer = new PartAnnotations({
+    camera: view,
     compiled,
     object,
-    pick: (ray) => {
-      calls.push(ray.ray.direction.clone());
+    pick: (ndc) => {
+      calls.push(ndc.clone());
       return rejectFirst && calls.length === 1 ? null : 'part';
     },
   });
-  const view = camera();
-  observer.observe(view);
+  observer.observe();
   const active = probes[0]!;
   const activePosition = compiled.copySplatLocalPosition(active.sourceIndex, new Vector3());
   view.position.set(3, 1, 4);
@@ -203,7 +328,7 @@ test('replacement probes use the current projection of the old source point afte
   assert.ok(alternatives.length > 0);
   calls.length = 0;
   rejectFirst = true;
-  const observed = observer.observe(view)[0]!;
+  const observed = observer.observe()[0]!;
   assert.equal(calls.length, 2);
   assert.ok(Math.abs(observed.u - (alternatives[0]!.point.x + 1) / 2) < 1e-10);
   assert.ok(Math.abs(observed.v - (1 - alternatives[0]!.point.y) / 2) < 1e-10);
@@ -221,7 +346,9 @@ test('a former probe behind the camera falls back to finite candidates in the ne
     input.dispose();
   });
   let rays = 0;
+  const view = camera();
   const observer = new PartAnnotations({
+    camera: view,
     compiled,
     object: new Group(),
     pick: () => {
@@ -229,12 +356,11 @@ test('a former probe behind the camera falls back to finite candidates in the ne
       return 'part';
     },
   });
-  const view = camera();
-  assert.equal(observer.observe(view).length, 1);
+  assert.equal(observer.observe().length, 1);
   view.position.set(0, 0, 0);
   view.lookAt(0, 0, 1);
   view.updateMatrixWorld();
-  const result = observer.observe(view);
+  const result = observer.observe();
   assert.equal(rays, 2, 'behind-camera probes are not raycast');
   assert.deepEqual(result, [{ partKey: 'part', u: 0.5, v: 0.5 }]);
 });
@@ -266,12 +392,14 @@ test('a query failure cannot commit only some parts of the new anchor history', 
   });
   let fail = false;
   let queries = 0;
+  const view = camera();
   const observer = new PartAnnotations({
+    camera: view,
     compiled,
     object: new Group(),
-    pick: (ray) => {
+    pick: (ndc) => {
       queries++;
-      if (ray.ray.direction.x > 0) {
+      if (ndc.x > 0) {
         if (fail) {
           throw new Error('query failed');
         }
@@ -280,11 +408,10 @@ test('a query failure cannot commit only some parts of the new anchor history', 
       return fail && queries === 1 ? null : 'a';
     },
   });
-  const view = camera();
-  const original = observer.observe(view);
+  const original = observer.observe();
   fail = true;
   queries = 0;
-  assert.throws(() => observer.observe(view), /query failed/);
+  assert.throws(() => observer.observe(), /query failed/);
   fail = false;
-  assert.deepEqual(observer.observe(view), original);
+  assert.deepEqual(observer.observe(), original);
 });

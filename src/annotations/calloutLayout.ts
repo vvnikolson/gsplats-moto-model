@@ -89,11 +89,11 @@ export function createCalloutViewport(
 
 /** Retains only side hysteresis; placements are derived together on each update. */
 export class CalloutLayout<K extends string> {
-  #order: readonly K[];
+  #partKeys: () => readonly K[];
   #sides = new Map<K, 'left' | 'right'>();
 
-  constructor(partKeys: readonly K[]) {
-    this.#order = Object.freeze([...partKeys]);
+  constructor(partKeys: () => readonly K[]) {
+    this.#partKeys = partKeys;
   }
 
   /** Hover and selection are deliberately absent: they cannot move a label. */
@@ -102,22 +102,29 @@ export class CalloutLayout<K extends string> {
     viewport: CalloutLayoutViewport,
   ): readonly CalloutPlacement<K>[] {
     const width = calloutColumnWidth(viewport.width);
+    const points = new Map(annotations.map((point) => [point.partKey, point]));
+    const nextSides = new Map<K, 'left' | 'right'>();
     const columns: Record<'left' | 'right', PartAnnotation<K>[]> = { left: [], right: [] };
-    for (const partKey of this.#order) {
-      const point = annotations.find((annotation) => annotation.partKey === partKey);
+    for (const partKey of this.#partKeys()) {
+      const previous = this.#sides.get(partKey);
+      const point = points.get(partKey);
       if (!point) {
+        if (previous) {
+          nextSides.set(partKey, previous);
+        }
         continue;
       }
-      let side = this.#sides.get(partKey) ?? (point.u < 0.5 ? 'left' : 'right');
+      let side = previous ?? (point.u < 0.5 ? 'left' : 'right');
       if (point.u < 0.45) {
         side = 'left';
       }
       if (point.u > 0.55) {
         side = 'right';
       }
-      this.#sides.set(partKey, side);
+      nextSides.set(partKey, side);
       columns[side].push(point);
     }
+    this.#sides = nextSides;
     if (width === 0) {
       return [];
     }
@@ -128,7 +135,7 @@ export class CalloutLayout<K extends string> {
         0,
         Math.floor((bounds.bottom - bounds.top + CALLOUT_GAP) / (CALLOUT_HEIGHT + CALLOUT_GAP)),
       );
-      // Admission is stable manifest order; spatial order is applied only after admission.
+      // Admit in manifest order; stable sort also retains it when vertical positions tie.
       const admitted = columns[side].slice(0, capacity).sort((a, b) => a.v - b.v);
       const positions = admitted.map((point) => {
         const anchorY = point.v * viewport.height;

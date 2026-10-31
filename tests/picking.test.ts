@@ -2,7 +2,31 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BufferAttribute, BufferGeometry, Euler, Matrix4, Raycaster, Vector3 } from 'three/webgpu';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import { SplatPickIndex } from '../src/viewer/SplatPickIndex.ts';
+import { SplatPickIndex, type SplatPickQuery } from '../src/viewer/SplatPickIndex.ts';
+
+/** Independent center-depth slab, aligned with an arbitrary test ray. */
+function query(raycaster: Raycaster): SplatPickQuery {
+  return {
+    ray: raycaster.ray,
+    containsCenter(point) {
+      const depth = point.clone().sub(raycaster.ray.origin).dot(raycaster.ray.direction);
+      return depth >= raycaster.near && depth <= raycaster.far;
+    },
+  };
+}
+
+function nativeHit(native: GaussianSplat, raycaster: Raycaster): number | null {
+  const volume = query(raycaster);
+  const ray = new Raycaster(raycaster.ray.origin, raycaster.ray.direction);
+  const positions = native.splatGeometry.getAttribute('position');
+  return (
+    ray
+      .intersectObject(native, false)
+      .find((hit) =>
+        volume.containsCenter(new Vector3().fromBufferAttribute(positions, hit.index!)),
+      )?.index ?? null
+  );
+}
 
 function geometry(
   positions: Float32Array,
@@ -84,8 +108,8 @@ test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clippi
       sample % 5 === 0 ? random() * 5 : 0,
       sample % 7 === 0 ? random() * 15 : Infinity,
     );
-    const expected = ray.intersectObject(native, false)[0]?.index ?? null;
-    assert.equal(index.firstHit(ray), expected, `ray ${sample}`);
+    const expected = nativeHit(native, ray);
+    assert.equal(index.firstHit(query(ray)), expected, `ray ${sample}`);
     if (expected !== null) {
       hits++;
     }
@@ -112,12 +136,12 @@ test('parallel rays, tangent hits, inside origins, and stable ties survive parti
     new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1), 0, 4),
   ];
   for (const ray of rays) {
-    assert.equal(index.firstHit(ray), ray.intersectObject(native, false)[0]?.index ?? null);
+    assert.equal(index.firstHit(query(ray)), nativeHit(native, ray));
   }
-  assert.equal(index.firstHit(rays[0]!), 0);
+  assert.equal(index.firstHit(query(rays[0]!)), 0);
   index.dispose();
   index.dispose();
-  assert.equal(index.firstHit(rays[0]!), null);
+  assert.equal(index.firstHit(query(rays[0]!)), null);
   native.geometry.dispose();
   native.material.dispose();
   source.dispose();
@@ -126,12 +150,18 @@ test('parallel rays, tangent hits, inside origins, and stable ties survive parti
 test('faint and zero-size splats never enter the acceleration structure', () => {
   const dense = geometry(new Float32Array([0, 0, 2, 0, 0, 1, 0, 0, 0]), undefined, [50, 51, 255]);
   const denseIndex = new SplatPickIndex(dense);
-  assert.equal(denseIndex.firstHit(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1))), 1);
+  assert.equal(
+    denseIndex.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
+    1,
+  );
   denseIndex.dispose();
   dense.dispose();
   const source = geometry(new Float32Array(9), new Float32Array(18), [0, 50, 255]);
   const index = new SplatPickIndex(source);
-  assert.equal(index.firstHit(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1))), null);
+  assert.equal(
+    index.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
+    null,
+  );
   index.dispose();
   source.dispose();
 });
@@ -150,7 +180,10 @@ test('a localized query tests a bounded set of candidates instead of scanning ev
     reads++;
     return original(splat, component);
   });
-  assert.equal(index.firstHit(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1))), 0);
+  assert.equal(
+    index.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
+    0,
+  );
   assert.ok(reads < 512, `read ${reads} covariance components`);
   index.dispose();
   source.dispose();

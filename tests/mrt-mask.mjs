@@ -243,10 +243,10 @@ export async function runMrtMaskChecks(renderer) {
       },
       new AbortController().signal,
     );
-    const assembly = new SplatAssembly(compiled);
+    const camera = new PerspectiveCamera(50, 1, 0.01, 10);
+    const assembly = new SplatAssembly(compiled, camera);
     const scene = new Scene();
     scene.add(assembly.object);
-    const camera = new PerspectiveCamera(50, 1, 0.01, 10);
     const originalColorSpace = renderer.outputColorSpace;
     const originalToneMapping = renderer.toneMapping;
     const originalAutoReset = renderer.info.autoReset;

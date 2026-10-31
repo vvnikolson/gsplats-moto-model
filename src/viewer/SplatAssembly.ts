@@ -1,9 +1,10 @@
-import { Matrix3, Matrix4, Raycaster, Sphere, Vector3, type Node } from 'three/webgpu';
+import { Sphere, Vector3, type Vector2, type Node } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
 import type { HighlightState, PartAnnotation, PartFocusTarget } from './contracts.ts';
 import type { PerspectiveCamera } from 'three/webgpu';
 import { PartAnnotations } from './PartAnnotations.ts';
+import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
 /** One scene object and the resources belonging to its assembly. */
@@ -17,13 +18,10 @@ export class SplatAssembly<K extends string> {
   #compiled: CompiledSplatAssembly<K>;
   #annotations: PartAnnotations<K>;
   #disposed = false;
-  #localRaycaster = new Raycaster();
-  #inverseWorld = new Matrix4();
-  #worldLinear = new Matrix3();
-  #worldDirection = new Vector3();
+  #pickQuery: CameraSplatPickQuery;
 
   /** Takes ownership of compiled data only if construction succeeds. */
-  constructor(compiled: CompiledSplatAssembly<K>) {
+  constructor(compiled: CompiledSplatAssembly<K>, camera: PerspectiveCamera) {
     this.#compiled = compiled;
     this.object = new GaussianSplat(compiled.mergedGeometry);
     const partId = this.partIdNode(this.object.sourceIndexNode);
@@ -47,10 +45,12 @@ export class SplatAssembly<K extends string> {
     this.object.position.set(...(transform.position ?? [0, 0, 0]));
     this.object.scale.setScalar(transform.scale ?? 1);
     this.object.updateMatrixWorld(true);
+    this.#pickQuery = new CameraSplatPickQuery(camera, this.object);
     this.#annotations = new PartAnnotations({
       compiled,
       object: this.object,
-      pick: (ray) => this.pick(ray),
+      camera,
+      pick: (ndc) => this.pick(ndc),
     });
   }
 
@@ -71,31 +71,21 @@ export class SplatAssembly<K extends string> {
     return textureLoad(lookup, uv).r.mul(255).round().toUint();
   }
 
-  /** Indexed nearest-ellipsoid query, including noninteractive splats as blockers. */
-  pick(raycaster: Raycaster): K | null {
+  /** Canonical camera query for pointer hits and annotation visibility, including body blockers. */
+  pick(ndc: Vector2): K | null {
     if (this.#disposed) {
       return null;
     }
 
-    this.object.updateWorldMatrix(true, false);
-    this.#inverseWorld.copy(this.object.matrixWorld).invert();
-    this.#localRaycaster.ray.copy(raycaster.ray).applyMatrix4(this.#inverseWorld);
-    // Ray.applyMatrix4 normalizes direction. Convert distance limits to the new ray's units.
-    this.#worldLinear.setFromMatrix4(this.object.matrixWorld);
-    const worldUnits = this.#worldDirection
-      .copy(this.#localRaycaster.ray.direction)
-      .applyMatrix3(this.#worldLinear)
-      .length();
-    this.#localRaycaster.near = raycaster.near / worldUnits;
-    this.#localRaycaster.far = raycaster.far / worldUnits;
-    const hit = this.#compiled.pickIndex.firstHit(this.#localRaycaster);
+    this.#pickQuery.setFromCamera(ndc);
+    const hit = this.#compiled.pickIndex.firstHit(this.#pickQuery);
     // Noninteractive hits still occlude parts on the far side.
     return hit === null ? null : this.#compiled.partKeyAt(hit);
   }
 
   /** Returns approximate visible anchors through the same hit contract as pointer picking. */
-  observeAnnotations(camera: PerspectiveCamera): readonly PartAnnotation<K>[] {
-    return this.#disposed ? Object.freeze([]) : this.#annotations.observe(camera);
+  observeAnnotations(): readonly PartAnnotation<K>[] {
+    return this.#disposed ? Object.freeze([]) : this.#annotations.observe();
   }
 
   /** Copies the complete splat bounds into target in current world coordinates. */

@@ -58,7 +58,6 @@ export class SplatViewer<K extends string> {
   #abortController: AbortController | null = null;
   #loads = new Set<Promise<void>>();
   #frameRequest: FrameRequest = 'update';
-  #raycaster = new THREE.Raycaster();
   #pointerNdc = new THREE.Vector2();
   #size = new THREE.Vector2();
   #annotationView: AnnotationView<K> | null = null;
@@ -277,7 +276,7 @@ export class SplatViewer<K extends string> {
       if (initialization.status === 'rejected') {
         throw initialization.reason;
       }
-      candidate = new SplatAssembly(compiled);
+      candidate = new SplatAssembly(compiled, this.#rig.camera);
     } catch (error: unknown) {
       compiled.dispose();
       throw error;
@@ -389,7 +388,7 @@ export class SplatViewer<K extends string> {
       width: 0,
       height: 0,
     };
-    const annotations = assembly.observeAnnotations(camera);
+    const annotations = assembly.observeAnnotations();
     view.assembly = assembly;
     view.width = this.#size.x;
     view.height = this.#size.y;
@@ -427,8 +426,7 @@ export class SplatViewer<K extends string> {
       return null;
     }
     this.#pointerNdc.set(x * 2 - 1, 1 - y * 2);
-    this.#raycaster.setFromCamera(this.#pointerNdc, this.#rig.camera);
-    return this.#assembly.pick(this.#raycaster);
+    return this.#assembly.pick(this.#pointerNdc);
   };
 
   #emit = (event: PartPointerEvent<K>): void => {

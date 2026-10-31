@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BufferAttribute, BufferGeometry, Group, Sphere, Vector3 } from 'three/webgpu';
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Group,
+  PerspectiveCamera,
+  Sphere,
+  Vector3,
+} from 'three/webgpu';
 import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
 import { compileSplatAssembly } from '../src/viewer/CompiledSplatAssembly.ts';
 import { PartRegistry } from '../src/viewer/PartRegistry.ts';
@@ -124,7 +131,7 @@ test('world bounds apply current root and parent transforms without changing loc
     },
     new AbortController().signal,
   );
-  const assembly = new SplatAssembly(compiled);
+  const assembly = new SplatAssembly(compiled, new PerspectiveCamera());
   t.after(() => assembly.dispose());
   const local = compiled.getPartLocalBounds('part', new Sphere())!;
   const parent = new Group();

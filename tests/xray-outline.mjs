@@ -384,7 +384,7 @@ export async function runOpacityUnionChecks(renderer) {
         },
         new AbortController().signal,
       );
-      assembly = new SplatAssembly(compiled);
+      assembly = new SplatAssembly(compiled, camera);
       scene.add(assembly.object);
       assembly.setHighlightedParts({ hovered: 'part', selected: 'part' });
       await pipeline.prepare(assembly.object, new AbortController().signal);

@@ -16,7 +16,7 @@ test('composition selects one free interval per column, with upper tie preferenc
   assert.deepEqual(viewport.rightColumn, { top: 12, bottom: 588 });
   const blocked = createCalloutViewport(800, 600, [{ left: 0, right: 800, top: 0, bottom: 600 }]);
   assert.deepEqual(
-    new CalloutLayout(['part']).update([{ partKey: 'part', u: 0.2, v: 0.5 }], blocked),
+    new CalloutLayout(() => ['part']).update([{ partKey: 'part', u: 0.2, v: 0.5 }], blocked),
     [],
   );
 });
@@ -28,7 +28,7 @@ test('admission uses manifest order, placement uses vertical order, and overflow
     leftColumn: { top: 10, bottom: 114 },
     rightColumn: { top: 10, bottom: 290 },
   };
-  const layout = new CalloutLayout(['a', 'b', 'c', 'd']);
+  const layout = new CalloutLayout(() => ['a', 'b', 'c', 'd']);
   const result = layout.update(
     [
       { partKey: 'd', u: 0.2, v: 0.1 },
@@ -50,7 +50,7 @@ test('admission uses manifest order, placement uses vertical order, and overflow
 });
 
 test('side hysteresis retains a side through the center and has exact leader shelf geometry', () => {
-  const layout = new CalloutLayout(['part']);
+  const layout = new CalloutLayout(() => ['part']);
   const viewport = createCalloutViewport(800, 600, []);
   const at = (u: number) => layout.update([{ partKey: 'part', u, v: 0.5 }], viewport)[0]!;
   assert.equal(at(0.49).side, 'left');
@@ -80,7 +80,7 @@ test('seeded layouts keep all admitted rectangles inside their columns and apart
       { left: 0, right: 200, top: 0, bottom: height / 3 },
     ]);
     const input = keys.map((partKey) => ({ partKey, u: random(), v: random() }));
-    const layout = new CalloutLayout(keys);
+    const layout = new CalloutLayout(() => keys);
     const output = layout.update(input, viewport);
     assert.deepEqual(
       layout.update(input, viewport),
@@ -100,4 +100,39 @@ test('seeded layouts keep all admitted rectangles inside their columns and apart
       }
     }
   }
+});
+
+test('key identity retains hysteresis through replacement, reorder and occlusion; removal ends it', () => {
+  let keys = ['a', 'b'];
+  const layout = new CalloutLayout(() => keys);
+  const viewport = createCalloutViewport(800, 600, []);
+  const at = (u: number) =>
+    layout.update(
+      keys.map((partKey) => ({ partKey, u, v: 0.5 })),
+      viewport,
+    );
+  assert.ok(at(0.44).every((entry) => entry.side === 'left'));
+  keys = [...keys];
+  assert.ok(at(0.52).every((entry) => entry.side === 'left'));
+  keys = ['b', 'a'];
+  assert.deepEqual(
+    at(0.52).map((entry) => entry.partKey),
+    keys,
+    'equal v follows current manifest order',
+  );
+  layout.update([], viewport);
+  assert.ok(
+    at(0.52).every((entry) => entry.side === 'left'),
+    'occlusion retains history',
+  );
+  keys = ['b'];
+  at(0.52);
+  keys = ['a', 'b'];
+  assert.deepEqual(
+    at(0.52).map(({ partKey, side }) => [partKey, side]),
+    [
+      ['b', 'left'],
+      ['a', 'right'],
+    ],
+  );
 });
