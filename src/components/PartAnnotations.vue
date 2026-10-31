@@ -94,9 +94,8 @@ function observeButtons(): void {
 }
 
 watch(
-  [() => props.parts, () => JSON.stringify(pins.value.map((pin) => pin.partKey))],
+  () => props.parts,
   () => {
-    observeButtons();
     const widths = new Map(
       [...measurements.value.widths].filter(([key]) =>
         props.parts.some((part) => part.key === key),
@@ -111,7 +110,14 @@ watch(
 
 watch(
   pins,
-  (current) => {
+  (current, previous) => {
+    // Compare existing arrays; camera-only frames need no DOM query or key allocation.
+    for (let index = 0; index < Math.max(current.length, previous.length); index++) {
+      if (current[index]?.partKey !== previous[index]?.partKey) {
+        observeButtons();
+        break;
+      }
+    }
     // Disabled nodes remain mounted for optical transitions, so pointerleave is insufficient.
     if (
       pointerPart !== null &&
@@ -179,31 +185,31 @@ onBeforeUnmount(() => {
       </svg>
       <div
         class="pin-offset"
-        :style="{ transform: `translate(${pin.offsetX}px, ${pin.offsetY}px)` }"
+        :style="{
+          transform: `translate(${pin.offsetX}px, ${pin.offsetY}px) scale(${pin.depthScale})`,
+        }"
       >
-        <div class="pin-depth" :style="{ transform: `scale(${pin.depthScale})` }">
-          <div
-            class="pin-optics"
-            :style="{
-              transform: `scale(${PIN_MIN_OCCLUSION_SCALE + (1 - PIN_MIN_OCCLUSION_SCALE) * pin.visibility})`,
-            }"
+        <div
+          class="pin-optics"
+          :style="{
+            transform: `scale(${PIN_MIN_OCCLUSION_SCALE + (1 - PIN_MIN_OCCLUSION_SCALE) * pin.visibility})`,
+          }"
+        >
+          <button
+            type="button"
+            class="part-annotation"
+            :data-part="pin.partKey"
+            :class="{ 'is-hovered': hovered === pin.partKey }"
+            :aria-pressed="selected === pin.partKey"
+            :disabled="!pin.interactive"
+            :title="pin.label"
+            :style="{ pointerEvents: pin.interactive ? 'auto' : 'none' }"
+            @pointerenter="pin.interactive && setHovered(pin.partKey)"
+            @pointerleave="leave(pin.partKey)"
+            @click="pin.interactive && emit('activate', pin.partKey)"
           >
-            <button
-              type="button"
-              class="part-annotation"
-              :data-part="pin.partKey"
-              :class="{ 'is-hovered': hovered === pin.partKey }"
-              :aria-pressed="selected === pin.partKey"
-              :disabled="!pin.interactive"
-              :title="pin.label"
-              :style="{ pointerEvents: pin.interactive ? 'auto' : 'none' }"
-              @pointerenter="pin.interactive && setHovered(pin.partKey)"
-              @pointerleave="leave(pin.partKey)"
-              @click="pin.interactive && emit('activate', pin.partKey)"
-            >
-              {{ pin.label }}
-            </button>
-          </div>
+            {{ pin.label }}
+          </button>
         </div>
       </div>
     </div>
@@ -240,8 +246,6 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0;
   left: 0;
-}
-.pin-depth {
   width: max-content;
   transform-origin: 0 0;
 }
