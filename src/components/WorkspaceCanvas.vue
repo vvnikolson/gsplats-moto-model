@@ -7,20 +7,21 @@
     :data-selected-part="highlights.selected"
   >
     <p v-if="loadError" class="viewer-error" role="alert">could not load the model</p>
-    <slot name="overlay" :annotations="annotations" />
+    <slot name="overlay" :snapshot="annotationSnapshot" />
   </div>
 </template>
 
 <script setup vapor lang="ts" generic="K extends string">
 import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue';
 import { SplatViewer } from '@/viewer/SplatViewer';
+import { EMPTY_ANNOTATION_SNAPSHOT } from '@/viewer/contracts';
 import type { OutlineFilter } from '@/viewer/outline/contracts';
 import type { OutlineStyle } from '@/viewer/outline/OutlineStyle';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
   HighlightState,
-  PartAnnotation,
+  AnnotationSnapshot,
   PartPointerEvent,
   UnsubscribeFn,
   ViewerDiagnosticsOptions,
@@ -44,13 +45,13 @@ const emit = defineEmits<{
   partPointerEvent: [event: PartPointerEvent<K>];
 }>();
 defineSlots<{
-  overlay(props: { annotations: readonly PartAnnotation<K>[] }): unknown;
+  overlay(props: { snapshot: AnnotationSnapshot<K> }): unknown;
 }>();
 
 const containerRef = useTemplateRef<HTMLDivElement>('containerRef');
 const highlights = computed(() => props.highlights());
 const loadError = shallowRef<Error | null>(null);
-const annotations = shallowRef<readonly PartAnnotation<K>[]>([]);
+const annotationSnapshot = shallowRef<AnnotationSnapshot<K>>(EMPTY_ANNOTATION_SNAPSHOT);
 let viewer: SplatViewer<K> | null = null;
 let unsubscribe: UnsubscribeFn | null = null;
 let unsubscribeAnnotations: UnsubscribeFn | null = null;
@@ -76,7 +77,7 @@ onMounted(() => {
   viewer = instance;
   unsubscribe = instance.onPartPointerEvent((event) => emit('partPointerEvent', event));
   unsubscribeAnnotations = instance.onAnnotations((snapshot) => {
-    annotations.value = snapshot;
+    annotationSnapshot.value = snapshot;
   });
 
   watch(

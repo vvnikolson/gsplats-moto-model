@@ -8,7 +8,24 @@
   </head>
   <body>
     <div id="app"></div>
-    <pre id="result" hidden>Running annotation checks…</pre>
+    <pre
+      id="result"
+      hidden
+      style="
+        position: fixed;
+        left: 12px;
+        bottom: 12px;
+        z-index: 20;
+        max-width: 90vw;
+        max-height: 50vh;
+        overflow: auto;
+        padding: 12px;
+        background: #111;
+        color: #ddd;
+        font: 12px monospace;
+      "
+    >
+Running annotation checks…</pre>
     <script type="module" src="./annotations-browser.mjs"></script>
   </body>
 </html>

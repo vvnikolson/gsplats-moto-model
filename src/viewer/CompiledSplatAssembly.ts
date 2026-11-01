@@ -13,10 +13,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyTransform } from './contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
 import { SplatPickIndex } from './SplatPickIndex.ts';
-import { compileAnnotationProbes, type AnnotationGeometry } from './annotationProbes.ts';
-
-// GaussianSplat truncates the source Gaussian at two standard deviations.
-const KERNEL_RADIUS = 2;
+import { compileAnnotationProbes, type AnnotationRegion } from './annotationProbes.ts';
+import { partitionSplatIndices } from './spatialPartition.ts';
+import { includeSplatBounds } from './splatBounds.ts';
 
 /** Ready resources transferred to the assembly. Callers must not mutate or release them afterward. */
 interface CompiledSplatAssemblyResources<K extends string> {
@@ -27,7 +26,8 @@ interface CompiledSplatAssemblyResources<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly localBounds: Sphere;
   readonly partBounds: ReadonlyMap<K, Sphere>;
-  readonly annotationProbes: ReadonlyMap<K, AnnotationGeometry>;
+  readonly annotationProbes: ReadonlyMap<K, readonly AnnotationRegion[]>;
+  readonly annotationCoverage: readonly Box3[];
 }
 
 /**
@@ -43,7 +43,8 @@ export class CompiledSplatAssembly<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly #localBounds: Sphere;
   readonly #partBounds: ReadonlyMap<K, Sphere>;
-  readonly #annotationProbes: ReadonlyMap<K, AnnotationGeometry>;
+  readonly #annotationProbes: ReadonlyMap<K, readonly AnnotationRegion[]>;
+  readonly #annotationCoverage: readonly Box3[];
   #disposed = false;
 
   /** Takes ownership of ready resources without compiling or copying them. */
@@ -56,6 +57,7 @@ export class CompiledSplatAssembly<K extends string> {
     this.#localBounds = resources.localBounds;
     this.#partBounds = resources.partBounds;
     this.#annotationProbes = resources.annotationProbes;
+    this.#annotationCoverage = resources.annotationCoverage;
   }
 
   /** Source count excludes unused texels at the end of the ID texture. */
@@ -86,15 +88,20 @@ export class CompiledSplatAssembly<K extends string> {
     return this.parts.keyForId(this.partIdLookup.image.data![splatIndex]!);
   }
 
-  /** Copies the fixed local anchor; absent annotation geometry leaves target unchanged. */
-  copyPartAnnotationAnchor(key: K, target: Vector3): Vector3 | null {
-    const geometry = this.#annotationProbes.get(key);
+  /** Number of fixed spatial regions; absent annotation geometry has no regions. */
+  getPartAnnotationRegionCount(key: K): number {
+    return this.#annotationProbes.get(key)?.length ?? 0;
+  }
+
+  /** Copies a region's fixed anchor without exposing owned geometry. */
+  copyPartAnnotationAnchor(key: K, region: number, target: Vector3): Vector3 | null {
+    const geometry = this.#annotationProbes.get(key)?.[region];
     return geometry ? this.copySplatLocalPosition(geometry.anchor, target) : null;
   }
 
   /** Visits visibility probes without exposing owned arrays or anchor selection rules. */
-  forEachPartAnnotationProbe(key: K, visit: (sourceIndex: number) => void): void {
-    const geometry = this.#annotationProbes.get(key);
+  forEachPartAnnotationProbe(key: K, region: number, visit: (sourceIndex: number) => void): void {
+    const geometry = this.#annotationProbes.get(key)?.[region];
     if (!geometry) {
       return;
     }
@@ -102,6 +109,17 @@ export class CompiledSplatAssembly<K extends string> {
     for (const sourceIndex of geometry.probes) {
       visit(sourceIndex);
     }
+  }
+
+  /** Number of source-space blocks covering all rendered parts, including faint splats. */
+  get annotationCoverageCount(): number {
+    return this.#annotationCoverage.length;
+  }
+
+  /** Copies one coverage block; its lifetime belongs to this compiled assembly. */
+  copyAnnotationCoverageBox(index: number, target: Box3): Box3 | null {
+    const box = this.#annotationCoverage[index];
+    return box ? target.copy(box) : null;
   }
 
   /** Copies a source position for a probe supplied by this assembly. */
@@ -130,7 +148,7 @@ export function compileSplatAssembly<K extends string>(
 ): CompiledSplatAssembly<K> {
   const orderedGeometries: BufferGeometry[] = [];
   const partBounds = new Map<K, Sphere>();
-  const annotationProbes = new Map<K, AnnotationGeometry>();
+  const annotationProbes = new Map<K, readonly AnnotationRegion[]>();
   const wholeBox = new Box3();
   const partBox = new Box3();
   let splatCount = 0;
@@ -176,6 +194,20 @@ export function compileSplatAssembly<K extends string>(
   let pickIndex: SplatPickIndex | undefined;
   let partIdLookup: DataTexture | undefined;
   try {
+    // Coverage uses every splat, unlike the pick index. Compile it once, never per frame.
+    const positions = mergedGeometry.getAttribute('position') as BufferAttribute;
+    const covariances = mergedGeometry.getAttribute('covariance') as BufferAttribute;
+    const annotationCoverage = partitionSplatIndices(
+      positions,
+      Array.from({ length: splatCount }, (_, index) => index),
+      4,
+    ).map((indices) => {
+      const box = new Box3();
+      for (const index of indices) {
+        includeSplatBounds(positions, covariances, index, box);
+      }
+      return box;
+    });
     pickIndex = new SplatPickIndex(mergedGeometry);
     // CPU picking and the texture share these exact bytes; no geometry attribute is needed.
     // Three's WebGPU backend supports byte RedFormat, not byte RedIntegerFormat.
@@ -194,6 +226,7 @@ export function compileSplatAssembly<K extends string>(
       localBounds,
       partBounds,
       annotationProbes,
+      annotationCoverage,
     });
   } catch (error) {
     // Until construction succeeds, the factory owns every allocated resource.
@@ -206,14 +239,9 @@ export function compileSplatAssembly<K extends string>(
 
 /** Computes one source part's AABB, including Gaussian extents, without per-splat objects or ID lookups. */
 function computePartBox(geometry: BufferGeometry, target: Box3): void {
-  const positions = geometry.getAttribute('position');
-  const covariances = geometry.getAttribute('covariance');
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
+  const positions = geometry.getAttribute('position') as BufferAttribute;
+  const covariances = geometry.getAttribute('covariance') as BufferAttribute;
+  target.makeEmpty();
   for (let index = 0; index < positions.count; index++) {
     const x = positions.getX(index);
     const y = positions.getY(index);
@@ -240,20 +268,8 @@ function computePartBox(geometry: BufferGeometry, target: Box3): void {
     if (varianceX < 0 || varianceY < 0 || varianceZ < 0) {
       throw new Error(`Negative splat variance at index ${index}.`);
     }
-    // Diagonal covariance gives each axis extent, including rotated ellipsoids.
-    // This is a source-space bound; the renderer owns its screen-space filter.
-    const rx = KERNEL_RADIUS * Math.sqrt(varianceX);
-    const ry = KERNEL_RADIUS * Math.sqrt(varianceY);
-    const rz = KERNEL_RADIUS * Math.sqrt(varianceZ);
-    minX = Math.min(minX, x - rx);
-    minY = Math.min(minY, y - ry);
-    minZ = Math.min(minZ, z - rz);
-    maxX = Math.max(maxX, x + rx);
-    maxY = Math.max(maxY, y + ry);
-    maxZ = Math.max(maxZ, z + rz);
+    includeSplatBounds(positions, covariances, index, target);
   }
-  target.min.set(minX, minY, minZ);
-  target.max.set(maxX, maxY, maxZ);
 }
 
 /** Checks each source before merging, so mismatched part counts cannot cancel each other out. */

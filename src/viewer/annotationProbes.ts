@@ -1,17 +1,18 @@
 import { BufferAttribute, type BufferGeometry } from 'three/webgpu';
 import { isPickableSplat } from './splatEligibility.ts';
+import { partitionSplatIndices } from './spatialPartition.ts';
 
-/** Fixed source indices for one part. Sampling can never replace the anchor. */
-export interface AnnotationGeometry {
+/** One spatial region with a fixed source anchor included among its probes. */
+export interface AnnotationRegion {
   readonly anchor: number;
   readonly probes: readonly number[];
 }
 
-/** Compiles a robust anchor and up to sixteen independent visibility samples. */
+/** Compiles up to four regions, each with at most four unique source probes. */
 export function compileAnnotationProbes(
   geometry: BufferGeometry,
   sourceOffset: number,
-): AnnotationGeometry | null {
+): readonly AnnotationRegion[] | null {
   const positions = geometry.getAttribute('position');
   const covariances = geometry.getAttribute('covariance');
   const colors = geometry.getAttribute('color');
@@ -60,47 +61,26 @@ export function compileAnnotationProbes(
     }
     return nearest;
   };
-  const median = [0, 1, 2].map((axis) => {
-    const ordered = indices
-      .map((index) => positions.getComponent(index, axis))
-      .sort((a, b) => a - b);
-    return (
-      (ordered[Math.floor((ordered.length - 1) / 2)]! + ordered[Math.floor(ordered.length / 2)]!) /
-      2
+  const regions = partitionSplatIndices(positions, indices, 2).map((group) => {
+    const median = [0, 1, 2].map((axis) => {
+      const ordered = group
+        .map((index) => positions.getComponent(index, axis))
+        .sort((a, b) => a - b);
+      return (
+        (ordered[Math.floor((ordered.length - 1) / 2)]! +
+          ordered[Math.floor(ordered.length / 2)]!) /
+        2
+      );
+    });
+    // Trim only within this region; a distant region cannot pull its anchor inward.
+    const core = [...group]
+      .sort((a, b) => squaredDistance(a, median) - squaredDistance(b, median) || a - b)
+      .slice(0, Math.ceil(group.length * 0.8));
+    const anchor = nearestToMean(core);
+    const probes = partitionSplatIndices(positions, group, 2).map(
+      (cell) => (cell.includes(anchor) ? anchor : nearestToMean(cell)) + sourceOffset,
     );
+    return Object.freeze({ anchor: anchor + sourceOffset, probes: Object.freeze(probes) });
   });
-  // Trim distant outliers only for the anchor. Probes still cover the whole part.
-  const core = [...indices]
-    .sort((a, b) => squaredDistance(a, median) - squaredDistance(b, median) || a - b)
-    .slice(0, Math.ceil(indices.length * 0.8));
-  const anchor = nearestToMean(core) + sourceOffset;
-  const split = (group: number[], levels: number): number[] => {
-    const min = [Infinity, Infinity, Infinity];
-    const max = [-Infinity, -Infinity, -Infinity];
-    for (const index of group) {
-      for (let axis = 0; axis < 3; axis++) {
-        const value = positions.getComponent(index, axis);
-        min[axis] = Math.min(min[axis]!, value);
-        max[axis] = Math.max(max[axis]!, value);
-      }
-    }
-    let axis = 0;
-    for (let next = 1; next < 3; next++) {
-      if (max[next]! - min[next]! > max[axis]! - min[axis]!) {
-        axis = next;
-      }
-    }
-    if (levels === 0 || group.length < 2 || max[axis] === min[axis]) {
-      return [nearestToMean(group) + sourceOffset];
-    }
-    group.sort(
-      (a, b) => positions.getComponent(a, axis) - positions.getComponent(b, axis) || a - b,
-    );
-    const middle = Math.floor(group.length / 2);
-    return [
-      ...split(group.slice(0, middle), levels - 1),
-      ...split(group.slice(middle), levels - 1),
-    ];
-  };
-  return Object.freeze({ anchor, probes: Object.freeze(split(indices, 4)) });
+  return Object.freeze(regions);
 }

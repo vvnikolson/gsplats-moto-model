@@ -1,28 +1,30 @@
 <script setup vapor lang="ts" generic="K extends string">
-import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  shallowRef,
+  Transition,
+  useTemplateRef,
+  watch,
+} from 'vue';
 import {
   layoutSpatialPins,
   PIN_HEIGHT,
   PIN_MAX_WIDTH,
-  PIN_MIN_OCCLUSION_SCALE,
   type SpatialPinViewport,
 } from '@/annotations/spatialPinLayout';
-import type { PartAnnotation } from '@/viewer/contracts';
+import type { AnnotationSnapshot } from '@/viewer/contracts';
 
-/** Text and identity stay with the application, in manifest order. */
+/** Application-owned text and identity, in manifest order. */
 interface AnnotationLabel {
   readonly key: K;
   readonly label: string;
 }
 
-/** Browser measurements are the only UI-owned geometry state. */
-interface PinMeasurements {
-  readonly viewport: SpatialPinViewport;
-  readonly widths: ReadonlyMap<K, number>;
-}
-
 const props = defineProps<{
-  annotations: readonly PartAnnotation<K>[];
+  snapshot: AnnotationSnapshot<K>;
+  viewport: SpatialPinViewport;
   parts: readonly AnnotationLabel[];
   hovered: K | null;
   selected: K | null;
@@ -32,33 +34,24 @@ const emit = defineEmits<{
   hoverChange: [key: K | null];
 }>();
 const overlay = useTemplateRef<HTMLDivElement>('overlay');
-const measurements = shallowRef<PinMeasurements>({
-  viewport: { width: 0, height: 0 },
-  widths: new Map(),
-});
-const buttons = new Set<HTMLButtonElement>();
+const widths = shallowRef<ReadonlyMap<K, number>>(new Map());
+const measured = new Set<HTMLElement>();
 let observer: ResizeObserver | null = null;
 let pointerPart: K | null = null;
 
-const pins = computed(() => {
-  const labels = new Map(props.parts.map((part) => [part.key, part.label]));
-  const observations = new Map(props.annotations.map((part) => [part.partKey, part]));
-  const sizes = props.parts.map((part) => ({
-    partKey: part.key,
-    width: measurements.value.widths.get(part.key) ?? PIN_MAX_WIDTH,
-    height: PIN_HEIGHT,
-  }));
-  return layoutSpatialPins(props.annotations, sizes, measurements.value.viewport).map(
-    (placement) => {
-      const visibility = observations.get(placement.partKey)!.visibility;
-      return {
-        ...placement,
-        label: labels.get(placement.partKey)!,
-        visibility,
-        interactive: visibility >= 0.35 && placement.inViewport,
-      };
-    },
+const items = computed(() => {
+  // A callout needs its measured box before its leader can meet the actual button edge.
+  const sizes = props.parts.flatMap((part) => {
+    const width = widths.value.get(part.key);
+    return width === undefined ? [] : [{ partKey: part.key, width, height: PIN_HEIGHT }];
+  });
+  const placements = new Map(
+    layoutSpatialPins(props.snapshot, sizes, props.viewport, props.selected).map((placement) => [
+      placement.partKey,
+      placement,
+    ]),
   );
+  return props.parts.map((part) => ({ ...part, placement: placements.get(part.key) }));
 });
 
 function setHovered(key: K | null): void {
@@ -74,145 +67,143 @@ function leave(key: K): void {
   }
 }
 
-/** Observe membership changes only; camera frames never read layout from the DOM. */
-function observeButtons(): void {
-  const current = new Set(
-    overlay.value?.querySelectorAll<HTMLButtonElement>('button[data-part]') ?? [],
-  );
-  for (const button of buttons) {
-    if (!current.has(button)) {
-      observer?.unobserve(button);
-      buttons.delete(button);
-    }
+/** Leaving DOM survives the opacity transition, but must stop interacting immediately. */
+function retirePin(element: Element): void {
+  const button = element.querySelector('button');
+  if (!button) {
+    return;
   }
-  for (const button of current) {
-    if (!buttons.has(button)) {
-      buttons.add(button);
-      observer?.observe(button, { box: 'border-box' });
-    }
+  button.disabled = true;
+  if (document.activeElement === button) {
+    button.blur();
+  }
+  leave(button.dataset.part as K);
+}
+
+function restorePin(element: Element): void {
+  const button = element.querySelector('button');
+  if (button) {
+    button.disabled = false;
   }
 }
 
-watch(
-  () => props.parts,
-  () => {
-    const widths = new Map(
-      [...measurements.value.widths].filter(([key]) =>
-        props.parts.some((part) => part.key === key),
-      ),
-    );
-    if (widths.size !== measurements.value.widths.size) {
-      measurements.value = { ...measurements.value, widths };
+/** Measure all labels, even those not admitted. Otherwise a wide fallback can hide a label forever. */
+function observeLabels(): void {
+  const current = new Set(
+    overlay.value?.querySelectorAll<HTMLElement>('[data-measure-part]') ?? [],
+  );
+  for (const element of measured) {
+    if (!current.has(element)) {
+      observer?.unobserve(element);
+      measured.delete(element);
     }
-  },
-  { flush: 'post' },
-);
+  }
+  for (const element of current) {
+    if (!measured.has(element)) {
+      measured.add(element);
+      observer?.observe(element, { box: 'border-box' });
+    }
+  }
+  const retained = new Map(
+    [...widths.value].filter(([key]) => props.parts.some((part) => part.key === key)),
+  );
+  if (retained.size !== widths.value.size) {
+    widths.value = retained;
+  }
+}
 
-watch(
-  pins,
-  (current, previous) => {
-    // Compare existing arrays; camera-only frames need no DOM query or key allocation.
-    for (let index = 0; index < Math.max(current.length, previous.length); index++) {
-      if (current[index]?.partKey !== previous[index]?.partKey) {
-        observeButtons();
-        break;
-      }
-    }
-    // Disabled nodes remain mounted for optical transitions, so pointerleave is insufficient.
-    if (
-      pointerPart !== null &&
-      !current.some((pin) => pin.partKey === pointerPart && pin.interactive)
-    ) {
-      setHovered(null);
-    }
-    const focused = document.activeElement;
-    if (
-      focused instanceof HTMLButtonElement &&
-      buttons.has(focused) &&
-      !current.some((pin) => pin.partKey === focused.dataset.part && pin.interactive)
-    ) {
-      focused.blur();
-    }
-  },
-  { flush: 'post' },
-);
+watch(() => props.parts, observeLabels, { flush: 'post' });
 
 onMounted(() => {
   observer = new ResizeObserver((entries) => {
-    let viewport = measurements.value.viewport;
-    const widths = new Map(measurements.value.widths);
+    const next = new Map(widths.value);
+    let changed = false;
     for (const entry of entries) {
-      if (entry.target === overlay.value) {
-        // Match canvas sizing: clientWidth rounds fractional CSS layout in the viewer too.
-        viewport = { width: entry.target.clientWidth, height: entry.target.clientHeight };
-      } else if (entry.target instanceof HTMLButtonElement && buttons.has(entry.target)) {
-        // Border-box size excludes CSS transforms, including the optical scale transition.
-        widths.set(entry.target.dataset.part as K, entry.borderBoxSize[0]!.inlineSize);
+      if (entry.target instanceof HTMLElement && measured.has(entry.target)) {
+        const key = entry.target.dataset.measurePart as K;
+        const width = entry.borderBoxSize[0]!.inlineSize;
+        if (width !== next.get(key)) {
+          next.set(key, width);
+          changed = true;
+        }
       }
     }
-    measurements.value = { viewport, widths };
+    if (changed) {
+      widths.value = next;
+    }
   });
-  if (overlay.value) {
-    observer.observe(overlay.value);
-  }
-  observeButtons();
+  observeLabels();
 });
 
 onBeforeUnmount(() => {
   observer?.disconnect();
-  buttons.clear();
+  measured.clear();
   setHovered(null);
 });
 </script>
 
 <template>
-  <div ref="overlay" class="part-annotations" role="group" aria-label="Motorcycle parts">
-    <div
-      v-for="pin in pins"
-      :key="pin.partKey"
-      class="spatial-pin"
-      :data-part="pin.partKey"
-      :style="{
-        transform: `translate(${pin.anchorX}px, ${pin.anchorY}px)`,
-        zIndex: pin.zIndex,
-        opacity: pin.visibility,
-        filter: `blur(${4 * (1 - pin.visibility) ** 2}px)`,
-      }"
-    >
-      <svg aria-hidden="true" class="pin-leader" width="1" height="1">
-        <line x1="0" y1="0" :x2="pin.offsetX" :y2="pin.offsetY" />
-        <circle cx="0" cy="0" r="2.5" />
-      </svg>
-      <div
-        class="pin-offset"
-        :style="{
-          transform: `translate(${pin.offsetX}px, ${pin.offsetY}px) scale(${pin.depthScale})`,
-        }"
+  <div
+    ref="overlay"
+    class="part-annotations"
+    role="group"
+    aria-label="Motorcycle parts"
+    :style="{ '--pin-max-width': `${PIN_MAX_WIDTH}px`, '--pin-height': `${PIN_HEIGHT}px` }"
+  >
+    <div class="pin-measurements" aria-hidden="true" inert>
+      <span
+        v-for="part in parts"
+        :key="part.key"
+        class="part-annotation"
+        :data-measure-part="part.key"
+      >
+        {{ part.label }}
+      </span>
+    </div>
+    <!-- Separate transitions avoid TransitionGroup's position reads on camera updates. -->
+    <template v-for="item in items" :key="item.key">
+      <Transition
+        name="pin"
+        @before-leave="retirePin"
+        @before-enter="restorePin"
+        @leave-cancelled="restorePin"
       >
         <div
-          class="pin-optics"
+          v-if="item.placement"
+          class="spatial-pin"
+          :data-part="item.key"
           :style="{
-            transform: `scale(${PIN_MIN_OCCLUSION_SCALE + (1 - PIN_MIN_OCCLUSION_SCALE) * pin.visibility})`,
+            transform: `translate(${item.placement.anchorX}px, ${item.placement.anchorY}px)`,
+            zIndex: item.placement.zIndex,
           }"
         >
-          <button
-            type="button"
-            class="part-annotation"
-            :data-part="pin.partKey"
-            :class="{ 'is-hovered': hovered === pin.partKey }"
-            :aria-pressed="selected === pin.partKey"
-            :disabled="!pin.interactive"
-            :title="pin.label"
-            :style="{ pointerEvents: pin.interactive ? 'auto' : 'none' }"
-            @pointerenter="pin.interactive && setHovered(pin.partKey)"
-            @pointerleave="leave(pin.partKey)"
-            @click="pin.interactive && emit('activate', pin.partKey)"
+          <svg aria-hidden="true" class="pin-leader" width="1" height="1">
+            <line x1="0" y1="0" :x2="item.placement.leaderX" :y2="item.placement.leaderY" />
+            <circle cx="0" cy="0" r="2.5" />
+          </svg>
+          <div
+            class="pin-offset"
+            :style="{
+              transform: `translate(${item.placement.offsetX}px, ${item.placement.offsetY}px)`,
+            }"
           >
-            {{ pin.label }}
-          </button>
+            <button
+              type="button"
+              class="part-annotation"
+              :data-part="item.key"
+              :class="{ 'is-hovered': hovered === item.key }"
+              :aria-pressed="selected === item.key"
+              :title="item.label"
+              @pointerenter="setHovered(item.key)"
+              @pointerleave="leave(item.key)"
+              @click="emit('activate', item.key)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
         </div>
-      </div>
-    </div>
+      </Transition>
+    </template>
   </div>
 </template>
 
@@ -225,41 +216,32 @@ onBeforeUnmount(() => {
   isolation: isolate;
   pointer-events: none;
 }
-.spatial-pin {
+.pin-measurements {
+  position: absolute;
+  visibility: hidden;
+}
+.spatial-pin,
+.pin-leader,
+.pin-offset {
   position: absolute;
   top: 0;
   left: 0;
-  transition:
-    opacity 100ms linear,
-    filter 100ms linear;
 }
 .pin-leader {
-  position: absolute;
-  top: 0;
-  left: 0;
   overflow: visible;
   fill: var(--accent);
   stroke: var(--accent);
   stroke-width: 1.5;
 }
 .pin-offset {
-  position: absolute;
-  top: 0;
-  left: 0;
   width: max-content;
-  transform-origin: 0 0;
-}
-.pin-optics {
-  width: max-content;
-  transform-origin: 0 0;
-  transition: transform 100ms linear;
 }
 .part-annotation {
   display: block;
   box-sizing: border-box;
   width: max-content;
-  max-width: 160px;
-  height: 32px;
+  max-width: var(--pin-max-width);
+  height: var(--pin-height);
   padding: 5px 8px;
   border: 0;
   border-radius: 6px;
@@ -270,8 +252,14 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
+}
+button.part-annotation {
   cursor: pointer;
+  pointer-events: auto;
   transform: translate(-50%, -50%);
+}
+.part-annotation:disabled {
+  pointer-events: none;
 }
 .part-annotation.is-hovered,
 .part-annotation[aria-pressed='true'] {
@@ -281,9 +269,17 @@ onBeforeUnmount(() => {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+.pin-enter-active,
+.pin-leave-active {
+  transition: opacity 100ms linear;
+}
+.pin-enter-from,
+.pin-leave-to {
+  opacity: 0;
+}
 @media (prefers-reduced-motion: reduce) {
-  .spatial-pin,
-  .pin-optics {
+  .pin-enter-active,
+  .pin-leave-active {
     transition: none;
   }
 }

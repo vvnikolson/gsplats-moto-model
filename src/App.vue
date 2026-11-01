@@ -1,5 +1,14 @@
 <script vapor setup lang="ts">
-import { computed, onScopeDispose, shallowRef, triggerRef, useTemplateRef } from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  onScopeDispose,
+  shallowRef,
+  triggerRef,
+  useTemplateRef,
+} from 'vue';
+import type { SpatialPinViewport } from './annotations/spatialPinLayout';
 import { motoAssembly, motoNavigationLimits, type MotoPartKey } from './assemblies/moto';
 import WorkspaceCanvas from './components/WorkspaceCanvas.vue';
 import OutlineControls from './components/OutlineControls.vue';
@@ -27,6 +36,43 @@ const highlights = computed<HighlightState<MotoPartKey>>(() => ({
   selected: interaction.value.selected,
 }));
 const canvas = useTemplateRef('canvas');
+const workspace = useTemplateRef<HTMLElement>('workspace');
+const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
+const outlinePanel = useTemplateRef<HTMLDivElement>('outlinePanel');
+const annotationViewport = shallowRef<SpatialPinViewport>({ width: 0, height: 0, obstacles: [] });
+let layoutObserver: ResizeObserver | null = null;
+
+onMounted(() => {
+  const root = workspace.value;
+  if (!root) {
+    return;
+  }
+  const panels = [partsPanel.value, outlinePanel.value].filter((panel) => panel !== null);
+  // The composition owns these panels. Camera updates never measure foreign DOM.
+  const measure = (): void => {
+    const origin = root.getBoundingClientRect();
+    annotationViewport.value = {
+      width: root.clientWidth,
+      height: root.clientHeight,
+      obstacles: panels.map((panel) => {
+        const rect = panel.getBoundingClientRect();
+        return {
+          left: rect.left - origin.left,
+          right: rect.right - origin.left,
+          top: rect.top - origin.top,
+          bottom: rect.bottom - origin.top,
+        };
+      }),
+    };
+  };
+  layoutObserver = new ResizeObserver(measure);
+  layoutObserver.observe(root);
+  for (const panel of panels) {
+    layoutObserver.observe(panel);
+  }
+  measure();
+});
+onBeforeUnmount(() => layoutObserver?.disconnect());
 const interactiveParts = computed(() => motoAssembly.parts.filter((part) => part.interactive));
 const partLabels: Readonly<Record<MotoPartKey, string>> = {
   body: 'Body',
@@ -94,7 +140,7 @@ function activatePart(key: MotoPartKey | null): void {
 </script>
 
 <template>
-  <main class="workspace">
+  <main ref="workspace" class="workspace">
     <WorkspaceCanvas
       ref="canvas"
       :manifest="motoAssembly"
@@ -105,9 +151,10 @@ function activatePart(key: MotoPartKey | null): void {
       :diagnostics="diagnostics"
       @part-pointer-event="onPartPointerEvent"
     >
-      <template #overlay="{ annotations }">
+      <template #overlay="{ snapshot }">
         <PartAnnotations
-          :annotations="annotations"
+          :snapshot="snapshot"
+          :viewport="annotationViewport"
           :parts="annotationParts"
           :hovered="highlights.hovered"
           :selected="highlights.selected"
@@ -116,7 +163,7 @@ function activatePart(key: MotoPartKey | null): void {
         />
       </template>
     </WorkspaceCanvas>
-    <div class="outline-panel">
+    <div ref="outlinePanel" class="outline-panel">
       <OutlineControls
         :selection="outline"
         :selections="outlineSelections"
@@ -125,7 +172,7 @@ function activatePart(key: MotoPartKey | null): void {
         @color-change="outlineStyle.setColor($event)"
       />
     </div>
-    <nav class="parts" aria-label="Motorcycle parts">
+    <nav ref="partsPanel" class="parts" aria-label="Motorcycle parts">
       <button
         v-for="part in interactiveParts"
         :key="part.key"

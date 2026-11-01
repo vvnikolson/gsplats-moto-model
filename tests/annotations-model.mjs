@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
+import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
+import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
+import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { layoutSpatialPins } from '../src/annotations/spatialPinLayout.ts';
+
+// Optional local-model check: the SPZ files are deliberately not part of the unit suite.
+const recorded = JSON.parse(
+  await readFile(new URL('../diagnostics/picking/models.json', import.meta.url), 'utf8'),
+);
+const manifest = {
+  parts: recorded.files.map(({ name }) => ({
+    key: name.slice(0, -4).toLowerCase(),
+    url: new URL(`../public/models/moto/${name}`, import.meta.url).href,
+    interactive: name !== 'body.spz',
+  })),
+  rootTransform: { rotation: [Math.PI, 0, 0] },
+};
+const started = performance.now();
+const compiled = await new AssemblyLoader({
+  async load(url) {
+    const bytes = await readFile(new URL(url));
+    const geometry = await new SPZLoader().parse(
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    );
+    assert.ok(geometry, `Cannot decode ${url}`);
+    return geometry;
+  },
+}).load(manifest, new AbortController().signal);
+const loadAndCompileMs = performance.now() - started;
+const camera = new PerspectiveCamera(50, 1, 0.01, 100);
+camera.coordinateSystem = WebGPUCoordinateSystem;
+const assembly = new SplatAssembly(compiled, camera);
+
+try {
+  const bounds = assembly.getWorldBounds(new Sphere());
+  const pick = assembly.pick.bind(assembly);
+  let rays = 0,
+    time = 0,
+    maxRays = 0;
+  const samples = [],
+    cases = [];
+  assembly.pick = (ndc) => {
+    rays++;
+    return pick(ndc);
+  };
+  const sizes = manifest.parts
+    .filter((part) => part.interactive)
+    .map(({ key }) => ({ partKey: key, width: 160, height: 32 }));
+  for (const viewport of [
+    { width: 1280, height: 960, obstacles: [] },
+    { width: 360, height: 640, obstacles: [] },
+  ]) {
+    camera.aspect = viewport.width / viewport.height;
+    camera.updateProjectionMatrix();
+    for (let angle = 0; angle < 360; angle += 30) {
+      const a = (angle * Math.PI) / 180;
+      camera.position
+        .copy(bounds.center)
+        .add(
+          new Vector3(Math.cos(a), 0.15, Math.sin(a))
+            .normalize()
+            .multiplyScalar(bounds.radius * 2.8),
+        );
+      camera.lookAt(bounds.center);
+      camera.updateMatrixWorld();
+      let observation,
+        ticks = 0;
+      do {
+        rays = 0;
+        const before = performance.now();
+        observation = assembly.observeAnnotations((time += 50));
+        samples.push(performance.now() - before);
+        maxRays = Math.max(maxRays, rays);
+        assert.ok(rays <= 32, 'Sampling budget exceeded');
+        assert.ok(++ticks <= 20, 'Sampling did not settle');
+      } while (observation.nextUpdateAt !== null);
+      const snapshot = observation.snapshot;
+      assert.ok(
+        snapshot.annotations.some((part) => part.partKey === 'crash_bars'),
+        `Crash bars hidden at ${angle}, width ${viewport.width}`,
+      );
+      assert.ok(
+        Object.isFrozen(snapshot) &&
+          Object.isFrozen(snapshot.annotations) &&
+          Object.isFrozen(snapshot.envelope),
+      );
+      for (const point of snapshot.envelope) {
+        assert.ok(
+          Number.isFinite(point.x) &&
+            point.x >= 0 &&
+            point.x <= 1 &&
+            Number.isFinite(point.y) &&
+            point.y >= 0 &&
+            point.y <= 1,
+        );
+      }
+      const placements = layoutSpatialPins(snapshot, sizes, viewport, 'crash_bars');
+      // Selected is placed before every other label, whenever its own rectangle fits.
+      if (placements.length) {
+        assert.ok(placements.some((pin) => pin.partKey === 'crash_bars'));
+      }
+      cases.push({
+        width: viewport.width,
+        angle,
+        annotations: snapshot.annotations.length,
+        placements: placements.length,
+      });
+    }
+  }
+  samples.sort((a, b) => a - b);
+  console.log(
+    JSON.stringify(
+      {
+        passed: true,
+        splats: compiled.splatCount,
+        coverageBlocks: compiled.annotationCoverageCount,
+        loadAndCompileMs,
+        maxRaysPerObservation: maxRays,
+        observationCpuP95Ms: samples[Math.floor(samples.length * 0.95)],
+        cases,
+      },
+      null,
+      2,
+    ),
+  );
+} finally {
+  assembly.dispose();
+}

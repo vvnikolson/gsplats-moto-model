@@ -6,11 +6,12 @@ import { SplatAssembly } from './SplatAssembly.ts';
 import { SplatFramePipeline } from './SplatFramePipeline.ts';
 import type { OutlineFilter } from './outline/contracts.ts';
 import type { OutlineStyle } from './outline/OutlineStyle.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT } from './contracts.ts';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
   HighlightState,
-  PartAnnotation,
+  AnnotationSnapshot,
   PartPointerEvent,
   UnsubscribeFn,
   ViewerDiagnosticsOptions,
@@ -52,8 +53,8 @@ export class SplatViewer<K extends string> {
   #pointerNdc = new THREE.Vector2();
   #size = new THREE.Vector2();
   #nextAnnotationUpdateAt: number | null = null;
-  #annotations: readonly PartAnnotation<K>[] = Object.freeze([]);
-  #annotationListeners = new Set<(annotations: readonly PartAnnotation<K>[]) => void>();
+  #annotationSnapshot: AnnotationSnapshot<K> = EMPTY_ANNOTATION_SNAPSHOT;
+  #annotationListeners = new Set<(snapshot: AnnotationSnapshot<K>) => void>();
 
   constructor(options: SplatViewerOptions) {
     this.#container = options.container;
@@ -181,13 +182,13 @@ export class SplatViewer<K extends string> {
   }
 
   /** Subscribes to complete canvas-relative snapshots, starting with the current one. */
-  onAnnotations(callback: (annotations: readonly PartAnnotation<K>[]) => void): UnsubscribeFn {
+  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn {
     if (this.#disposed) {
       throw new Error('Viewer is disposed.');
     }
     this.#annotationListeners.add(callback);
     try {
-      callback(this.#annotations);
+      callback(this.#annotationSnapshot);
     } catch (error: unknown) {
       reportError(error);
     }
@@ -209,7 +210,7 @@ export class SplatViewer<K extends string> {
     this.#partListeners.clear();
     this.#annotationListeners.clear();
     this.#nextAnnotationUpdateAt = null;
-    this.#annotations = Object.freeze([]);
+    this.#annotationSnapshot = EMPTY_ANNOTATION_SNAPSHOT;
     return (this.#disposePromise = this.#release());
   }
 
@@ -334,7 +335,7 @@ export class SplatViewer<K extends string> {
     if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
       this.#nextAnnotationUpdateAt = null;
       this.#assembly?.resetAnnotations();
-      this.#publishAnnotations(Object.freeze([]));
+      this.#publishAnnotations(EMPTY_ANNOTATION_SNAPSHOT);
       this.#frameRequest = 'none';
       return;
     }
@@ -371,20 +372,21 @@ export class SplatViewer<K extends string> {
     }
     const observation = this.#assembly.observeAnnotations(timeMs);
     this.#nextAnnotationUpdateAt = observation.nextUpdateAt;
-    this.#publishAnnotations(observation.annotations);
+    this.#publishAnnotations(observation.snapshot);
   }
 
-  #publishAnnotations(annotations: readonly PartAnnotation<K>[]): void {
+  #publishAnnotations(snapshot: AnnotationSnapshot<K>): void {
     if (
-      annotations === this.#annotations ||
-      (annotations.length === 0 && this.#annotations.length === 0)
+      snapshot === this.#annotationSnapshot ||
+      (snapshot.annotations.length === 0 && this.#annotationSnapshot.annotations.length === 0)
     ) {
       return;
     }
-    this.#annotations = annotations;
+    // The envelope has no UI consumer without labels, even if the camera keeps moving.
+    this.#annotationSnapshot = snapshot;
     for (const callback of this.#annotationListeners) {
       try {
-        callback(annotations);
+        callback(snapshot);
       } catch (error: unknown) {
         reportError(error);
       }

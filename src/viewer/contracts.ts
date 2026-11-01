@@ -1,4 +1,5 @@
 import type { InspectorBase, Sphere, Vector3 } from 'three/webgpu';
+import type { Point2 } from '../annotations/polygon.ts';
 
 /** Draw only after a request, or on every available animation tick. */
 export type RenderMode = 'on-demand' | 'continuous';
@@ -71,22 +72,32 @@ export interface PartPointerEvent<K extends string> {
   readonly partKey: K | null;
 }
 
-/** Current anchor projection and the part's latest independently sampled visibility. */
+/** Fixed region anchor whose latest local measurement passed the visibility quorum. */
 export interface PartAnnotation<K extends string> {
   readonly partKey: K;
-  /** Canvas-relative X; values outside [0, 1] are clipped by the UI, never clamped. */
+  /** Canvas-relative X in [0, 1]; off-screen anchors are omitted, never clamped. */
   readonly u: number;
-  /** Canvas-relative Y, with zero at the top; independent of CSS size and DPR. */
+  /** Canvas-relative Y in [0, 1], with zero at the top; independent of CSS size and DPR. */
   readonly v: number;
   /** Camera-axis depth within the assembly sphere: zero near, one far. */
   readonly depth: number;
-  /** Fraction of open probes in [0, 1]. This value never chooses the anchor. */
-  readonly visibility: number;
 }
+
+/** One UI observation. The envelope covers the anchors in normalized canvas coordinates. */
+export interface AnnotationSnapshot<K extends string> {
+  readonly annotations: readonly PartAnnotation<K>[];
+  readonly envelope: readonly Point2[];
+}
+
+/** Shared empty observation: no labels need no envelope or new UI identity. */
+export const EMPTY_ANNOTATION_SNAPSHOT: AnnotationSnapshot<never> = Object.freeze({
+  annotations: Object.freeze([]),
+  envelope: Object.freeze([]),
+});
 
 /** One observation and its earliest useful next tick on the animation clock. */
 export interface AnnotationObservation<K extends string> {
-  readonly annotations: readonly PartAnnotation<K>[];
+  readonly snapshot: AnnotationSnapshot<K>;
   /** Null means caught up; a future deadline needs no work before that time. */
   readonly nextUpdateAt: number | null;
 }

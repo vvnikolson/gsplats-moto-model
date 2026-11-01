@@ -2,6 +2,7 @@ import { Sphere, Vector3, type Vector2, type Node } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
 import type { AnnotationObservation, HighlightState, PartFocusTarget } from './contracts.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT } from './contracts.ts';
 import type { PerspectiveCamera } from 'three/webgpu';
 import { PartAnnotations } from './PartAnnotations.ts';
 import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
@@ -88,7 +89,7 @@ export class SplatAssembly<K extends string> {
   /** Observes the rendered pose through the canonical picker, with bounded sampling. */
   observeAnnotations(timeMs: number): AnnotationObservation<K> {
     return this.#disposed
-      ? Object.freeze({ annotations: Object.freeze([]), nextUpdateAt: null })
+      ? Object.freeze({ snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: null })
       : this.#annotations.observe(timeMs);
   }
 

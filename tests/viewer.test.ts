@@ -22,9 +22,10 @@ import type {
   PartFocusTarget,
   InspectorFactory,
   ViewerDiagnosticsOptions,
-  PartAnnotation,
+  AnnotationSnapshot,
   AnnotationObservation,
 } from '../src/viewer/contracts.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/viewer/contracts.ts';
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -102,7 +103,7 @@ class Model {
   nextAnnotationUpdateAt: number | null = null;
   observationTimes: number[] = [];
   annotationView: { world: THREE.Matrix4; projection: THREE.Matrix4 } | null = null;
-  annotationSnapshot: readonly PartAnnotation<MotoPartKey>[] = [];
+  annotationSnapshot: AnnotationSnapshot<MotoPartKey> = EMPTY_ANNOTATION_SNAPSHOT;
   resetAnnotations() {
     this.annotationView = null;
   }
@@ -118,11 +119,18 @@ class Model {
         world: this.camera.matrixWorld.clone(),
         projection: this.camera.projectionMatrix.clone(),
       };
-      this.annotationSnapshot = Object.freeze([
-        Object.freeze({ partKey: 'case' as const, u: 0.5, v: 0.5, depth: 0.5, visibility: 1 }),
-      ]);
+      this.annotationSnapshot = Object.freeze({
+        annotations: Object.freeze([
+          Object.freeze({ partKey: 'case' as const, u: 0.5, v: 0.5, depth: 0.5 }),
+        ]),
+        envelope: Object.freeze([
+          { x: 0.4, y: 0.4 },
+          { x: 0.6, y: 0.4 },
+          { x: 0.5, y: 0.6 },
+        ]),
+      });
     }
-    return { annotations: this.annotationSnapshot, nextUpdateAt: this.nextAnnotationUpdateAt };
+    return { snapshot: this.annotationSnapshot, nextUpdateAt: this.nextAnnotationUpdateAt };
   }
 }
 
@@ -423,9 +431,9 @@ function setup(t: TestContext, diagnostics?: ViewerDiagnosticsOptions) {
 
 test('annotations follow the rendered view, skip stationary input and recover from a hidden host', async (t) => {
   const { viewer, renderer, container } = setup(t);
-  const snapshots: (readonly PartAnnotation<MotoPartKey>[])[] = [];
+  const snapshots: AnnotationSnapshot<MotoPartKey>[] = [];
   const unsubscribe = viewer.onAnnotations((snapshot) => snapshots.push(snapshot));
-  assert.deepEqual(snapshots, [[]]);
+  assert.deepEqual(snapshots, [EMPTY_ANNOTATION_SNAPSHOT]);
   const loading = viewer.loadAssembly(manifest);
   Loader.requests[0]!.result.resolve(new Compiled('model'));
   await loading;
@@ -445,7 +453,7 @@ test('annotations follow the rendered view, skip stationary input and recover fr
   Object.assign(container, { clientWidth: 0 });
   Observer.instances[0]!.notify();
   renderer.loop!(40);
-  assert.deepEqual(snapshots.at(-1), []);
+  assert.equal(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
   assert.equal(model.annotationPoses.length, 2);
   Object.assign(container, { clientWidth: 900 });
   Observer.instances[0]!.notify();
@@ -508,6 +516,59 @@ test('continuous diagnostics do not repeat annotation queries or snapshots witho
   renderer.loop!(30);
   assert.equal(Model.instances[0]!.annotationPoses.length, 1);
   assert.equal(delivered.mock.callCount(), 1);
+});
+
+test('empty-to-empty observations never notify Vue, even when envelope identity changes', async (t) => {
+  const { viewer, renderer, container } = setup(t);
+  const loading = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('empty'));
+  await loading;
+  let visible = false;
+  const model = Model.instances[0]!;
+  const observe = t.mock.method(model, 'observeAnnotations', (time: number) => ({
+    snapshot: {
+      annotations: visible ? [{ partKey: 'case' as const, u: 0.5, v: 0.5, depth: 0.5 }] : [],
+      envelope: [{ x: time / 10000, y: 0 }],
+    },
+    nextUpdateAt: null,
+  }));
+  const state = shallowRef<AnnotationSnapshot<MotoPartKey>>(EMPTY_ANNOTATION_SNAPSHOT);
+  const compute = mock.fn(() => state.value.annotations.length);
+  const count = computed(compute);
+  const watcher = mock.fn();
+  const stop = watch(state, watcher, { flush: 'sync' });
+  t.after(stop);
+  const delivered = mock.fn((snapshot: AnnotationSnapshot<MotoPartKey>) => {
+    state.value = snapshot;
+  });
+  viewer.onAnnotations(delivered);
+  assert.equal(count.value, 0);
+  viewer.focusPart('case');
+  for (const time of [0, 100, 600, 1200]) {
+    renderer.loop!(time);
+    assert.equal(count.value, 0);
+  }
+  assert.ok(observe.mock.callCount() > 1);
+  assert.equal(delivered.mock.callCount(), 1);
+  assert.equal(compute.mock.callCount(), 1);
+  assert.equal(watcher.mock.callCount(), 0);
+  const resize = (width: number, time: number): void => {
+    Object.assign(container, { clientWidth: width });
+    Observer.instances[0]!.notify();
+    renderer.loop!(time);
+  };
+  visible = true;
+  resize(900, 1250);
+  assert.equal(count.value, 1);
+  assert.equal(delivered.mock.callCount(), 2);
+  visible = false;
+  resize(1000, 1300);
+  assert.equal(count.value, 0);
+  assert.equal(delivered.mock.callCount(), 3);
+  resize(1100, 1350);
+  assert.equal(count.value, 0);
+  assert.equal(delivered.mock.callCount(), 3);
+  assert.equal(watcher.mock.callCount(), 2);
 });
 
 test('init and dispose are idempotent; idle frames do not submit scene renders', async (t) => {
