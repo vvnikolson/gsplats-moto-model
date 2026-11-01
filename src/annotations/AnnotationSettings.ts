@@ -1,17 +1,8 @@
+import type { PinSolverParameters } from '../math/pin-solver.ts';
 import { createChangeSignal } from '../shared/changeSignal.ts';
 
 /** Live presentation settings. Sampling budgets and geometry compilation stay independent. */
-export interface AnnotationParameters {
-  /** Preferred visible leader length, in CSS pixels. */
-  readonly stemLength: number;
-  /** Hard limit to the scaled button edge, in CSS pixels. */
-  readonly maxStemLength: number;
-  /** Soft coverage expansion, in CSS pixels. */
-  readonly coveragePadding: number;
-  /** Relative score improvement needed to displace a valid slot, in [0, 0.9]. */
-  readonly stickiness: number;
-  /** Weight of the outward direction preference, in [0, 1]. */
-  readonly radialBias: number;
+export interface AnnotationParameters extends PinSolverParameters {
   /** Full outgoing/incoming fade duration, in milliseconds; zero resolves immediately. */
   readonly transitionDuration: number;
   /** Maximum depth/distance blur radius, in CSS pixels. */

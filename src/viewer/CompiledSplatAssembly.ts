@@ -13,9 +13,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyTransform } from './contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
 import { SplatPickIndex } from './SplatPickIndex.ts';
-import { compileAnnotationProbes, type AnnotationRegion } from './annotationProbes.ts';
-import { partitionSplatIndices } from './spatialPartition.ts';
-import { includeSplatBounds } from './splatBounds.ts';
+import type { SpatialRegion } from '../math/spatial-sampling.ts';
+import { compileAnnotationProbes } from './annotationProbes.ts';
+import { partitionSplatIndices } from '../math/spatial-partition.ts';
+import { includeSplatBounds } from '../math/splat-bounds.ts';
+import { numericAttribute } from './numericAttribute.ts';
 
 /** Ready resources transferred to the assembly. Callers must not mutate or release them afterward. */
 interface CompiledSplatAssemblyResources<K extends string> {
@@ -26,7 +28,7 @@ interface CompiledSplatAssemblyResources<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly localBounds: Sphere;
   readonly partBounds: ReadonlyMap<K, Sphere>;
-  readonly annotationProbes: ReadonlyMap<K, readonly AnnotationRegion[]>;
+  readonly annotationProbes: ReadonlyMap<K, readonly SpatialRegion[]>;
   readonly annotationCoverage: readonly Box3[];
 }
 
@@ -43,7 +45,7 @@ export class CompiledSplatAssembly<K extends string> {
   readonly pickIndex: SplatPickIndex;
   readonly #localBounds: Sphere;
   readonly #partBounds: ReadonlyMap<K, Sphere>;
-  readonly #annotationProbes: ReadonlyMap<K, readonly AnnotationRegion[]>;
+  readonly #annotationProbes: ReadonlyMap<K, readonly SpatialRegion[]>;
   readonly #annotationCoverage: readonly Box3[];
   #disposed = false;
 
@@ -148,7 +150,7 @@ export function compileSplatAssembly<K extends string>(
 ): CompiledSplatAssembly<K> {
   const orderedGeometries: BufferGeometry[] = [];
   const partBounds = new Map<K, Sphere>();
-  const annotationProbes = new Map<K, readonly AnnotationRegion[]>();
+  const annotationProbes = new Map<K, readonly SpatialRegion[]>();
   const wholeBox = new Box3();
   const partBox = new Box3();
   let splatCount = 0;
@@ -195,8 +197,10 @@ export function compileSplatAssembly<K extends string>(
   let partIdLookup: DataTexture | undefined;
   try {
     // Coverage uses every splat, unlike the pick index. Compile it once, never per frame.
-    const positions = mergedGeometry.getAttribute('position') as BufferAttribute;
-    const covariances = mergedGeometry.getAttribute('covariance') as BufferAttribute;
+    const positions = numericAttribute(mergedGeometry.getAttribute('position') as BufferAttribute);
+    const covariances = numericAttribute(
+      mergedGeometry.getAttribute('covariance') as BufferAttribute,
+    );
     const annotationCoverage = partitionSplatIndices(
       positions,
       Array.from({ length: splatCount }, (_, index) => index),
@@ -239,22 +243,22 @@ export function compileSplatAssembly<K extends string>(
 
 /** Computes one source part's AABB, including Gaussian extents, without per-splat objects or ID lookups. */
 function computePartBox(geometry: BufferGeometry, target: Box3): void {
-  const positions = geometry.getAttribute('position') as BufferAttribute;
-  const covariances = geometry.getAttribute('covariance') as BufferAttribute;
+  const positions = numericAttribute(geometry.getAttribute('position') as BufferAttribute);
+  const covariances = numericAttribute(geometry.getAttribute('covariance') as BufferAttribute);
   target.makeEmpty();
-  for (let index = 0; index < positions.count; index++) {
-    const x = positions.getX(index);
-    const y = positions.getY(index);
-    const z = positions.getZ(index);
+  for (let index = 0; index < positions.length / 3; index++) {
+    const x = positions[index * 3]!;
+    const y = positions[index * 3 + 1]!;
+    const z = positions[index * 3 + 2]!;
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
       throw new Error(`Nonfinite splat position at index ${index}.`);
     }
-    const varianceX = covariances.getComponent(index, 0);
-    const covarianceXY = covariances.getComponent(index, 1);
-    const covarianceXZ = covariances.getComponent(index, 2);
-    const varianceY = covariances.getComponent(index, 3);
-    const covarianceYZ = covariances.getComponent(index, 4);
-    const varianceZ = covariances.getComponent(index, 5);
+    const varianceX = covariances[index * 6]!;
+    const covarianceXY = covariances[index * 6 + 1]!;
+    const covarianceXZ = covariances[index * 6 + 2]!;
+    const varianceY = covariances[index * 6 + 3]!;
+    const covarianceYZ = covariances[index * 6 + 4]!;
+    const varianceZ = covariances[index * 6 + 5]!;
     if (
       !Number.isFinite(varianceX) ||
       !Number.isFinite(covarianceXY) ||

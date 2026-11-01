@@ -1,12 +1,18 @@
 import type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from '../viewer/contracts.ts';
-import type { Point2 } from '../shared/polygon.ts';
+import type { Point2 } from '../math/polygon.ts';
 import { AnnotationSettings, type AnnotationParameters } from './AnnotationSettings.ts';
 import {
   SpatialPinLayout,
   type SpatialPinGeometry,
-  type SpatialPinSize,
   type SpatialPinViewport,
-} from './spatialPinLayout.ts';
+} from '../math/pin-solver.ts';
+
+/** Natural label dimensions, supplied in manifest order by the UI. */
+export interface SpatialPinSize<K extends string> {
+  readonly partKey: K;
+  readonly width: number;
+  readonly height: number;
+}
 
 /** Fixed input capabilities. The presenter has no Vue, DOM, camera or renderer dependency. */
 export interface AnnotationPresentationOptions<K extends string> {
@@ -56,14 +62,12 @@ function smoothstep(min: number, max: number, value: number): number {
 /** Chooses regions, retains local positions and owns every visible transition. */
 export class AnnotationPresentation<K extends string> {
   readonly #options: AnnotationPresentationOptions<K>;
-  readonly #layout: SpatialPinLayout;
   #states = new Map<K, PinState>();
   #sourceId: symbol | null = null;
   #parameters: Readonly<AnnotationParameters> | null = null;
 
   constructor(options: AnnotationPresentationOptions<K>) {
     this.#options = options;
-    this.#layout = new SpatialPinLayout(options.settings);
   }
 
   /** Clears motion when the source or viewport lifetime ends, without resetting settings. */
@@ -95,7 +99,7 @@ export class AnnotationPresentation<K extends string> {
       previous.radialBias !== p.radialBias;
     this.#parameters = p;
     const duration = this.#options.reducedMotion() ? 0 : p.transitionDuration;
-    this.#layout.begin(viewport, snapshot.coverage);
+    const layout = new SpatialPinLayout(viewport, snapshot.coverage, p);
     const selected = this.#options.selected();
     const sizes = this.#options.sizes();
     const parts = new Map(snapshot.parts.map((part) => [part.partKey, part]));
@@ -152,14 +156,14 @@ export class AnnotationPresentation<K extends string> {
       };
       const eligible = region.visibility >= p.quorumThreshold;
       let target = eligible
-        ? this.#layout.find(geometry, snapshot.modelCenter, geometryChanged ? null : state.offset)
+        ? layout.find(geometry, snapshot.modelCenter, geometryChanged ? null : state.offset)
         : state.offset;
-      if (state.offset && !this.#layout.isValid(geometry, state.offset)) {
+      if (state.offset && !layout.isValid(geometry, state.offset)) {
         // A shorter cap is applied immediately, not by repeatedly fading a live slider drag.
-        const shortened = this.#layout.shorten(geometry, state.offset);
+        const shortened = layout.shorten(geometry, state.offset);
         if (shortened) {
           state.offset = shortened;
-        } else if (target && this.#layout.canMove(geometry, state.offset, target)) {
+        } else if (target && layout.canMove(geometry, state.offset, target)) {
           state.offset = target;
         } else {
           state.presence = 0;
@@ -185,7 +189,7 @@ export class AnnotationPresentation<K extends string> {
       }
       const distance = Math.hypot(target.x - state.offset.x, target.y - state.offset.y);
       if (eligible && state.phase !== 'region-out') {
-        if (this.#layout.canMove(geometry, state.offset, target)) {
+        if (layout.canMove(geometry, state.offset, target)) {
           if (state.phase === 'relocate-out' || state.phase === 'hidden') {
             state.phase = 'entering';
           }
@@ -218,14 +222,14 @@ export class AnnotationPresentation<K extends string> {
           state.phase = 'visible';
         }
       }
-      if (!this.#layout.isValid(geometry, state.offset)) {
+      if (!layout.isValid(geometry, state.offset)) {
         state.presence = 0;
         state.offset = null;
         state.phase = 'hidden';
         continue;
       }
-      const leader = this.#layout.leader(geometry, state.offset);
-      this.#layout.reserve(geometry, state.offset);
+      const leader = layout.leader(geometry, state.offset);
+      layout.reserve(geometry, state.offset);
       const active = size.partKey === selected;
       pins.push({
         ...geometry,

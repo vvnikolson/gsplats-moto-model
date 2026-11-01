@@ -1,26 +1,30 @@
-import type { Point2, Rectangle } from '../shared/polygon.ts';
-import type { AnnotationParameters, AnnotationSettings } from './AnnotationSettings.ts';
+import type { Point2, Rectangle } from './polygon.ts';
 
-export const PIN_HEIGHT = 32;
-export const PIN_MAX_WIDTH = 160;
 export const PIN_CORNER_RADIUS = 6;
 const MARGIN = 12;
 const GAP = 8;
 const MIN_STEM_LENGTH = 8;
 const EPSILON = 1e-6;
 
-/** Viewport and panels measured by the composition, in canvas CSS pixels. */
+/** Layout bounds and obstacles in the same units as pin geometry. */
 export interface SpatialPinViewport {
   readonly width: number;
   readonly height: number;
   readonly obstacles: readonly Rectangle[];
 }
 
-/** Natural label dimensions, supplied in manifest order. */
-export interface SpatialPinSize<K extends string> {
-  readonly partKey: K;
-  readonly width: number;
-  readonly height: number;
+/** Fixed placement policy for one pass; lengths use the viewport units. */
+export interface PinSolverParameters {
+  /** Preferred visible leader length. */
+  readonly stemLength: number;
+  /** Hard limit to the scaled label edge. */
+  readonly maxStemLength: number;
+  /** Soft coverage expansion. */
+  readonly coveragePadding: number;
+  /** Relative improvement required to displace a valid slot, in [0, 0.9]. */
+  readonly stickiness: number;
+  /** Weight of the outward direction preference, in [0, 1]. */
+  readonly radialBias: number;
 }
 
 /** Current pin geometry. Slot bounds stay unscaled; the line meets the actual scaled button. */
@@ -34,12 +38,12 @@ export interface SpatialPinGeometry {
 
 /** Prepared coverage edges. Buffers are scratch space, never retained presentation truth. */
 interface CoverageEdges {
-  edges: Float64Array;
-  count: number;
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
+  readonly edges: Float64Array;
+  readonly count: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
 }
 
 /** Tests a segment against an open rectangle. Contact at the requested gap is allowed. */
@@ -77,54 +81,41 @@ function crossesBox(
   return start < end;
 }
 
-/** Bounded local search. Candidate scoring uses only scalar math and reusable buffers. */
+/** Borrows fixed inputs for one pass. Reservations and search buffers belong to this instance. */
 export class SpatialPinLayout {
-  readonly #settings: AnnotationSettings;
-  #viewport: SpatialPinViewport = { width: 0, height: 0, obstacles: [] };
-  #coverage: CoverageEdges[] = [];
-  #coverageCount = 0;
-  #polygons: readonly (readonly Point2[])[] = [];
+  readonly #parameters: Readonly<PinSolverParameters>;
+  readonly #viewport: SpatialPinViewport;
+  readonly #polygons: readonly (readonly Point2[])[];
+  readonly #coverage: readonly CoverageEdges[];
   #occupied: number[] = [];
   #leaders: number[] = [];
+  // 14 directions × 3 radii, plus 22 nearest boundary points; two coordinates each.
   #candidates = new Float64Array(128);
   #boundaryDistances = new Float64Array(22);
   #boundaryCount = 0;
   #radialCount = 0;
-  #outX = 0;
-  #outY = -1;
-  #pin!: SpatialPinGeometry;
 
-  constructor(settings: AnnotationSettings) {
-    this.#settings = settings;
-  }
-
-  /** Prepares the current view once; clipping never runs inside candidate evaluation. */
-  begin(viewport: SpatialPinViewport, polygons: readonly (readonly Point2[])[]): void {
+  /**
+   * Prepares coverage once; all methods are ready on return.
+   * Polygons are counterclockwise and normalized to the viewport; callers must keep inputs unchanged.
+   */
+  constructor(
+    viewport: SpatialPinViewport,
+    polygons: readonly (readonly Point2[])[],
+    parameters: Readonly<PinSolverParameters>,
+  ) {
     this.#viewport = viewport;
     this.#polygons = polygons;
-    this.#occupied.length = 0;
-    this.#leaders.length = 0;
-    this.#coverageCount = polygons.length;
-    for (let index = 0; index < polygons.length; index++) {
-      const polygon = polygons[index]!;
-      let shape = this.#coverage[index];
-      if (!shape) {
-        shape = {
-          edges: new Float64Array(polygon.length * 3),
-          count: 0,
-          left: 0,
-          right: 0,
-          top: 0,
-          bottom: 0,
-        };
-        this.#coverage[index] = shape;
-      }
-      if (shape.edges.length < polygon.length * 3) {
-        shape.edges = new Float64Array(polygon.length * 3);
-      }
-      shape.count = 0;
-      shape.left = shape.top = Infinity;
-      shape.right = shape.bottom = -Infinity;
+    this.#parameters = parameters;
+    this.#coverage = polygons.map((polygon) => {
+      const shape = {
+        edges: new Float64Array(polygon.length * 3),
+        count: 0,
+        left: Infinity,
+        right: -Infinity,
+        top: Infinity,
+        bottom: -Infinity,
+      };
       for (let edge = 0; edge < polygon.length; edge++) {
         const a = polygon[edge]!,
           b = polygon[(edge + 1) % polygon.length]!;
@@ -145,32 +136,34 @@ export class SpatialPinLayout {
         shape.edges[offset + 1] = dx / length;
         shape.edges[offset + 2] = (dy * x - dx * y) / length;
       }
-    }
+      return shape;
+    });
   }
 
   /** Finds a local offset. A retained offset only changes after a material improvement. */
   find(pin: SpatialPinGeometry, center: Point2 | null, retained: Point2 | null): Point2 | null {
-    this.#pin = pin;
-    const p = this.#settings.parameters;
-    this.#outX = pin.anchorX - (center?.x ?? 0.5) * this.#viewport.width;
-    this.#outY = pin.anchorY - (center?.y ?? 0.5) * this.#viewport.height;
-    let outLength = Math.hypot(this.#outX, this.#outY);
+    const p = this.#parameters;
+    let outX = pin.anchorX - (center?.x ?? 0.5) * this.#viewport.width;
+    let outY = pin.anchorY - (center?.y ?? 0.5) * this.#viewport.height;
+    let outLength = Math.hypot(outX, outY);
+    // Near the center, tiny projection changes must not flip the preferred direction.
     if (outLength < 1) {
-      this.#outX = retained?.x ?? 0;
-      this.#outY = retained?.y ?? -1;
-      outLength = Math.hypot(this.#outX, this.#outY);
+      outX = retained?.x ?? 0;
+      outY = retained?.y ?? -1;
+      outLength = Math.hypot(outX, outY);
     }
     if (outLength < EPSILON) {
-      this.#outX = 0;
-      this.#outY = -1;
+      outX = 0;
+      outY = -1;
       outLength = 1;
     }
-    this.#outX /= outLength;
-    this.#outY /= outLength;
+    outX /= outLength;
+    outY /= outLength;
+    // Search buffers are reused for each pin; only reserve() changes occupied space.
     this.#radialCount = 0;
     this.#boundaryCount = 0;
     this.#boundaryDistances.fill(Infinity);
-    const outward = Math.atan2(this.#outY, this.#outX);
+    const outward = Math.atan2(outY, outX);
     for (let direction = 0; direction < 14; direction++) {
       const angle =
         direction === 0 && retained && Math.hypot(retained.x, retained.y) > EPSILON
@@ -180,7 +173,7 @@ export class SpatialPinLayout {
             : outward + ((direction - 2) * Math.PI) / 6;
       const dx = Math.cos(angle),
         dy = Math.sin(angle);
-      const radius = this.#buttonRadius(dx, dy);
+      const radius = this.#buttonRadius(pin, dx, dy);
       for (let ring = 0; ring < 3; ring++) {
         const length =
           ring === 0
@@ -194,6 +187,7 @@ export class SpatialPinLayout {
       }
     }
     this.#boundaryBox(
+      pin,
       MARGIN + pin.width / 2,
       this.#viewport.width - MARGIN - pin.width / 2,
       MARGIN + pin.height / 2,
@@ -201,6 +195,7 @@ export class SpatialPinLayout {
     );
     for (const obstacle of this.#viewport.obstacles) {
       this.#boundaryBox(
+        pin,
         obstacle.left - pin.width / 2 - GAP,
         obstacle.right + pin.width / 2 + GAP,
         obstacle.top - pin.height / 2 - GAP,
@@ -209,6 +204,7 @@ export class SpatialPinLayout {
     }
     for (let index = 0; index < this.#occupied.length; index += 4) {
       this.#boundaryBox(
+        pin,
         this.#occupied[index]! - pin.width / 2 - GAP,
         this.#occupied[index + 1]! + pin.width / 2 + GAP,
         this.#occupied[index + 2]! - pin.height / 2 - GAP,
@@ -220,6 +216,7 @@ export class SpatialPinLayout {
         const a = polygon[edge]!,
           b = polygon[(edge + 1) % polygon.length]!;
         this.#boundarySegment(
+          pin,
           a.x * this.#viewport.width,
           a.y * this.#viewport.height,
           b.x * this.#viewport.width,
@@ -231,16 +228,16 @@ export class SpatialPinLayout {
       bestY = 0,
       bestCost = Infinity;
     const heldCost =
-      retained && this.#valid(pin.anchorX + retained.x, pin.anchorY + retained.y)
-        ? this.#cost(pin.anchorX + retained.x, pin.anchorY + retained.y, p)
+      retained && this.#valid(pin, pin.anchorX + retained.x, pin.anchorY + retained.y)
+        ? this.#cost(pin, pin.anchorX + retained.x, pin.anchorY + retained.y, outX, outY)
         : Infinity;
     for (let index = 0; index < this.#radialCount + this.#boundaryCount; index++) {
       const x = this.#candidates[index * 2]!,
         y = this.#candidates[index * 2 + 1]!;
-      if (!this.#valid(x, y)) {
+      if (!this.#valid(pin, x, y)) {
         continue;
       }
-      const cost = this.#cost(x, y, p);
+      const cost = this.#cost(pin, x, y, outX, outY);
       if (cost < bestCost - EPSILON) {
         bestX = x;
         bestY = y;
@@ -259,28 +256,26 @@ export class SpatialPinLayout {
 
   /** Shortens an overlong line immediately, only when the swept slot is safe. */
   shorten(pin: SpatialPinGeometry, offset: Point2): Point2 | null {
-    this.#pin = pin;
     const distance = Math.hypot(offset.x, offset.y);
     if (distance < EPSILON) {
       return this.isValid(pin, offset) ? offset : null;
     }
-    const radius = this.#buttonRadius(offset.x / distance, offset.y / distance);
-    const reach = Math.min(distance, radius + this.#settings.parameters.maxStemLength);
+    const radius = this.#buttonRadius(pin, offset.x / distance, offset.y / distance);
+    const reach = Math.min(distance, radius + this.#parameters.maxStemLength);
     const next = { x: (offset.x * reach) / distance, y: (offset.y * reach) / distance };
     return this.canMove(pin, offset, next) ? next : null;
   }
 
+  /** Checks slot bounds, reserved space and visible leader length. */
   isValid(pin: SpatialPinGeometry, offset: Point2): boolean {
-    this.#pin = pin;
-    return this.#valid(pin.anchorX + offset.x, pin.anchorY + offset.y);
+    return this.#valid(pin, pin.anchorX + offset.x, pin.anchorY + offset.y);
   }
 
   /** Endpoints alone are insufficient: a straight transition may cut through a panel. */
   canMove(pin: SpatialPinGeometry, from: Point2, to: Point2): boolean {
-    this.#pin = pin;
     if (
-      !this.#hardFree(pin.anchorX + from.x, pin.anchorY + from.y) ||
-      !this.#valid(pin.anchorX + to.x, pin.anchorY + to.y)
+      !this.#hardFree(pin, pin.anchorX + from.x, pin.anchorY + from.y) ||
+      !this.#valid(pin, pin.anchorX + to.x, pin.anchorY + to.y)
     ) {
       return false;
     }
@@ -343,24 +338,23 @@ export class SpatialPinLayout {
     if (distance <= EPSILON) {
       return { x: 0, y: 0 };
     }
-    this.#pin = pin;
     const t = Math.max(
       0,
-      1 - this.#buttonRadius(offset.x / distance, offset.y / distance) / distance,
+      1 - this.#buttonRadius(pin, offset.x / distance, offset.y / distance) / distance,
     );
     return { x: offset.x * t, y: offset.y * t };
   }
 
-  #buttonRadius(dx: number, dy: number): number {
-    const halfWidth = (this.#pin.width * this.#pin.scale) / 2;
-    const halfHeight = (this.#pin.height * this.#pin.scale) / 2;
+  #buttonRadius(pin: SpatialPinGeometry, dx: number, dy: number): number {
+    const halfWidth = (pin.width * pin.scale) / 2;
+    const halfHeight = (pin.height * pin.scale) / 2;
     const x = Math.abs(dx),
       y = Math.abs(dy);
     const boxRadius = Math.min(
       x < EPSILON ? Infinity : halfWidth / x,
       y < EPSILON ? Infinity : halfHeight / y,
     );
-    const corner = Math.min(PIN_CORNER_RADIUS * this.#pin.scale, halfWidth, halfHeight);
+    const corner = Math.min(PIN_CORNER_RADIUS * pin.scale, halfWidth, halfHeight);
     const cx = halfWidth - corner,
       cy = halfHeight - corner;
     if (x * boxRadius <= cx || y * boxRadius <= cy) {
@@ -371,8 +365,8 @@ export class SpatialPinLayout {
     return dot + Math.sqrt(Math.max(0, dot * dot - cx * cx - cy * cy + corner * corner));
   }
 
-  #hardFree(x: number, y: number): boolean {
-    const { width, height } = this.#pin;
+  #hardFree(pin: SpatialPinGeometry, x: number, y: number): boolean {
+    const { width, height } = pin;
     if (
       x < MARGIN + width / 2 - EPSILON ||
       x > this.#viewport.width - MARGIN - width / 2 + EPSILON ||
@@ -404,47 +398,50 @@ export class SpatialPinLayout {
     return true;
   }
 
-  #valid(x: number, y: number): boolean {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !this.#hardFree(x, y)) {
+  #valid(pin: SpatialPinGeometry, x: number, y: number): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !this.#hardFree(pin, x, y)) {
       return false;
     }
-    const dx = x - this.#pin.anchorX,
-      dy = y - this.#pin.anchorY,
+    const dx = x - pin.anchorX,
+      dy = y - pin.anchorY,
       distance = Math.hypot(dx, dy);
     if (distance < EPSILON) {
       return false;
     }
-    const length = distance - this.#buttonRadius(dx / distance, dy / distance);
+    const length = distance - this.#buttonRadius(pin, dx / distance, dy / distance);
     return (
-      length >= MIN_STEM_LENGTH - EPSILON &&
-      length <= this.#settings.parameters.maxStemLength + EPSILON
+      length >= MIN_STEM_LENGTH - EPSILON && length <= this.#parameters.maxStemLength + EPSILON
     );
   }
 
-  #boundaryBox(left: number, right: number, top: number, bottom: number): void {
-    this.#boundarySegment(left, top, right, top);
-    this.#boundarySegment(right, top, right, bottom);
-    this.#boundarySegment(right, bottom, left, bottom);
-    this.#boundarySegment(left, bottom, left, top);
+  #boundaryBox(
+    pin: SpatialPinGeometry,
+    left: number,
+    right: number,
+    top: number,
+    bottom: number,
+  ): void {
+    this.#boundarySegment(pin, left, top, right, top);
+    this.#boundarySegment(pin, right, top, right, bottom);
+    this.#boundarySegment(pin, right, bottom, left, bottom);
+    this.#boundarySegment(pin, left, bottom, left, top);
   }
 
-  #boundarySegment(ax: number, ay: number, bx: number, by: number): void {
+  #boundarySegment(pin: SpatialPinGeometry, ax: number, ay: number, bx: number, by: number): void {
     const dx = bx - ax,
       dy = by - ay,
       length = dx * dx + dy * dy;
     const t =
       length > 0
-        ? Math.max(
-            0,
-            Math.min(1, ((this.#pin.anchorX - ax) * dx + (this.#pin.anchorY - ay) * dy) / length),
-          )
+        ? Math.max(0, Math.min(1, ((pin.anchorX - ax) * dx + (pin.anchorY - ay) * dy) / length))
         : 0;
     const x = ax + t * dx,
       y = ay + t * dy;
-    if (!this.#valid(x, y)) {
+    if (!this.#valid(pin, x, y)) {
       return;
     }
-    const distance = (x - this.#pin.anchorX) ** 2 + (y - this.#pin.anchorY) ** 2;
+    const distance = (x - pin.anchorX) ** 2 + (y - pin.anchorY) ** 2;
+    // Keep only the nearest boundary points within the fixed search budget.
     let slot = 0;
     while (slot < this.#boundaryCount && this.#boundaryDistances[slot]! <= distance) {
       slot++;
@@ -465,21 +462,23 @@ export class SpatialPinLayout {
     this.#boundaryCount = Math.min(22, this.#boundaryCount + 1);
   }
 
-  #cost(x: number, y: number, p: Readonly<AnnotationParameters>): number {
-    const dx = x - this.#pin.anchorX,
-      dy = y - this.#pin.anchorY,
+  #cost(pin: SpatialPinGeometry, x: number, y: number, outX: number, outY: number): number {
+    const p = this.#parameters;
+    const dx = x - pin.anchorX,
+      dy = y - pin.anchorY,
       distance = Math.hypot(dx, dy);
     const length =
       distance > EPSILON
-        ? Math.max(0, distance - this.#buttonRadius(dx / distance, dy / distance))
+        ? Math.max(0, distance - this.#buttonRadius(pin, dx / distance, dy / distance))
         : 0;
     let coverage = 0;
+    // Sample a 3×3 grid. Model coverage is a soft cost, unlike reserved slots and obstacles.
     for (let row = -1; row <= 1; row++) {
       for (let column = -1; column <= 1; column++) {
-        const px = x + (column * this.#pin.width) / 2,
-          py = y + (row * this.#pin.height) / 2;
+        const px = x + (column * pin.width) / 2,
+          py = y + (row * pin.height) / 2;
         let covered = 0;
-        for (let i = 0; i < this.#coverageCount; i++) {
+        for (let i = 0; i < this.#coverage.length; i++) {
           const shape = this.#coverage[i]!;
           if (
             shape.count === 0 ||
@@ -510,29 +509,24 @@ export class SpatialPinLayout {
     let crossings = 0;
     const reach =
       distance > EPSILON
-        ? Math.max(0, 1 - this.#buttonRadius(dx / distance, dy / distance) / distance)
+        ? Math.max(0, 1 - this.#buttonRadius(pin, dx / distance, dy / distance) / distance)
         : 0;
-    const ex = this.#pin.anchorX + dx * reach,
-      ey = this.#pin.anchorY + dy * reach;
+    const ex = pin.anchorX + dx * reach,
+      ey = pin.anchorY + dy * reach;
     for (let i = 0; i < this.#leaders.length; i += 4) {
       const ax = this.#leaders[i]!,
         ay = this.#leaders[i + 1]!,
         bx = this.#leaders[i + 2]!,
         by = this.#leaders[i + 3]!;
-      const a =
-        (ex - this.#pin.anchorX) * (ay - this.#pin.anchorY) -
-        (ey - this.#pin.anchorY) * (ax - this.#pin.anchorX);
-      const b =
-        (ex - this.#pin.anchorX) * (by - this.#pin.anchorY) -
-        (ey - this.#pin.anchorY) * (bx - this.#pin.anchorX);
-      const c = (bx - ax) * (this.#pin.anchorY - ay) - (by - ay) * (this.#pin.anchorX - ax);
+      const a = (ex - pin.anchorX) * (ay - pin.anchorY) - (ey - pin.anchorY) * (ax - pin.anchorX);
+      const b = (ex - pin.anchorX) * (by - pin.anchorY) - (ey - pin.anchorY) * (bx - pin.anchorX);
+      const c = (bx - ax) * (pin.anchorY - ay) - (by - ay) * (pin.anchorX - ax);
       const d = (bx - ax) * (ey - ay) - (by - ay) * (ex - ax);
       if (a * b < -EPSILON && c * d < -EPSILON) {
         crossings++;
       }
     }
-    const angular =
-      distance > EPSILON ? (1 - (dx * this.#outX + dy * this.#outY) / distance) / 2 : 0.5;
+    const angular = distance > EPSILON ? (1 - (dx * outX + dy * outY) / distance) / 2 : 0.5;
     return (
       ((length - p.stemLength) / p.maxStemLength) ** 2 +
       p.radialBias * angular +

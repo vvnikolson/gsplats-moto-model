@@ -1,28 +1,53 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Spherical, Vector3 } from 'three/webgpu';
+import type { Point3 } from '../src/math/geometry.ts';
 import {
   CameraFlight,
   createFlightSample,
   type FlightPose,
   type FlightSample,
-} from '../src/viewer/CameraFlight.ts';
+} from '../src/math/camera-flight.ts';
 
 const limits = { minPolarAngle: Math.PI / 3, maxPolarAngle: (2 * Math.PI) / 3 };
 
 function still(theta = 0): FlightSample {
   return {
-    target: new Vector3(),
-    orbit: new Spherical(3, Math.PI / 2, theta),
-    targetVelocity: new Vector3(),
+    target: point(),
+    orbit: orbitCoordinates(3, Math.PI / 2, theta),
+    targetVelocity: point(),
     radialVelocity: 0,
     polarVelocity: 0,
     azimuthVelocity: 0,
   };
 }
 
-function position(pose: FlightPose): Vector3 {
-  return new Vector3().setFromSpherical(pose.orbit).add(pose.target);
+function point(x = 0, y = 0, z = 0): Point3 {
+  return { x, y, z };
+}
+
+function orbitCoordinates(radius: number, phi: number, theta: number) {
+  return { radius, phi, theta };
+}
+
+function position(pose: FlightPose): Point3 {
+  const { radius, phi, theta } = pose.orbit;
+  return point(
+    pose.target.x + radius * Math.sin(phi) * Math.sin(theta),
+    pose.target.y + radius * Math.cos(phi),
+    pose.target.z + radius * Math.sin(phi) * Math.cos(theta),
+  );
+}
+
+function subtract(a: Point3, b: Point3): Point3 {
+  return point(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function length(a: Point3): number {
+  return Math.hypot(a.x, a.y, a.z);
+}
+
+function distance(a: Point3, b: Point3): number {
+  return length(subtract(a, b));
 }
 
 function close(actual: number, expected: number, tolerance = 1e-9): void {
@@ -30,7 +55,7 @@ function close(actual: number, expected: number, tolerance = 1e-9): void {
 }
 
 test('one flight reaches the same exact resting pose at every playback rate', () => {
-  const to = { target: new Vector3(1, 0.2, -1), orbit: new Spherical(0.5, 1.2, 2) };
+  const to = { target: point(1, 0.2, -1), orbit: orbitCoordinates(0.5, 1.2, 2) };
   const flight = new CameraFlight({ from: still(), to, durationMs: 1200, arcHeight: 1, limits });
   for (const fps of [30, 60, 144]) {
     for (let elapsed = 0; elapsed < 1200; elapsed += 1000 / fps) {
@@ -41,16 +66,16 @@ test('one flight reaches the same exact resting pose at every playback rate', ()
       );
     }
     const end = flight.sample(1200, createFlightSample());
-    assert.ok(position(end).distanceTo(position(to)) < 1e-12);
+    assert.ok(distance(position(end), position(to)) < 1e-12);
     assert.deepEqual([end.radialVelocity, end.polarVelocity, end.azimuthVelocity], [0, 0, 0]);
-    assert.equal(end.targetVelocity.length(), 0);
+    assert.equal(length(end.targetVelocity), 0);
   }
 });
 
 test('retargeting preserves look-at speed and camera speed, including the radial arc', () => {
   const first = new CameraFlight({
     from: still(),
-    to: { target: new Vector3(1, 0, 2), orbit: new Spherical(0.3, 1.1, 2.8) },
+    to: { target: point(1, 0, 2), orbit: orbitCoordinates(0.3, 1.1, 2.8) },
     durationMs: 1200,
     arcHeight: 1.5,
     limits,
@@ -59,23 +84,24 @@ test('retargeting preserves look-at speed and camera speed, including the radial
     const from = first.sample(elapsed, createFlightSample());
     const second = new CameraFlight({
       from,
-      to: { target: new Vector3(-1, 0.3, 0), orbit: new Spherical(0.2, 2, -2) },
+      to: { target: point(-1, 0.3, 0), orbit: orbitCoordinates(0.2, 2, -2) },
       durationMs: 1200,
       arcHeight: 0.8,
       limits,
     });
     const start = second.sample(0, createFlightSample());
-    assert.ok(position(from).distanceTo(position(start)) < 1e-12);
-    assert.ok(start.targetVelocity.distanceTo(from.targetVelocity) < 1e-12);
+    assert.ok(distance(position(from), position(start)) < 1e-12);
+    assert.ok(distance(start.targetVelocity, from.targetVelocity) < 1e-12);
     close(start.radialVelocity, from.radialVelocity);
     close(start.polarVelocity, from.polarVelocity);
     close(start.azimuthVelocity, from.azimuthVelocity);
     const dtMs = 0.001;
-    const incoming = position(first.sample(elapsed, createFlightSample())).sub(
+    const incoming = subtract(
+      position(first.sample(elapsed, createFlightSample())),
       position(first.sample(elapsed - dtMs, createFlightSample())),
     );
-    const outgoing = position(second.sample(dtMs, createFlightSample())).sub(position(start));
-    assert.ok(incoming.sub(outgoing).length() / (dtMs / 1000) < 0.001);
+    const outgoing = subtract(position(second.sample(dtMs, createFlightSample())), position(start));
+    assert.ok(distance(incoming, outgoing) / (dtMs / 1000) < 0.001);
   }
 });
 
@@ -84,7 +110,7 @@ test('large incoming speeds remain inside the polar band with a positive radius'
     const from = { ...still(), polarVelocity: sign * 100, radialVelocity: -100 };
     const flight = new CameraFlight({
       from,
-      to: { target: new Vector3(), orbit: new Spherical(0.01, sign > 0 ? 1.1 : 2, 0) },
+      to: { target: point(), orbit: orbitCoordinates(0.01, sign > 0 ? 1.1 : 2, 0) },
       durationMs: 1200,
       arcHeight: 0,
       limits,
@@ -104,7 +130,7 @@ test('azimuth crosses the wrap by the short route and chooses positive at a half
   const from = still((179 * Math.PI) / 180);
   const flight = new CameraFlight({
     from,
-    to: { target: new Vector3(), orbit: new Spherical(3, Math.PI / 2, (-179 * Math.PI) / 180) },
+    to: { target: point(), orbit: orbitCoordinates(3, Math.PI / 2, (-179 * Math.PI) / 180) },
     durationMs: 1200,
     arcHeight: 0,
     limits,
@@ -112,7 +138,7 @@ test('azimuth crosses the wrap by the short route and chooses positive at a half
   close(flight.sample(600, createFlightSample()).orbit.theta, Math.PI);
   const opposite = new CameraFlight({
     from: still(),
-    to: { target: new Vector3(), orbit: new Spherical(3, Math.PI / 2, -Math.PI) },
+    to: { target: point(), orbit: orbitCoordinates(3, Math.PI / 2, -Math.PI) },
     durationMs: 1200,
     arcHeight: 1,
     limits,
@@ -124,7 +150,7 @@ test('sampling reuses caller-owned vectors and leaves other output buffers untou
   const from = still();
   const flight = new CameraFlight({
     from,
-    to: { target: new Vector3(1, 0.2, -1), orbit: new Spherical(0.5, 1.2, 2) },
+    to: { target: point(1, 0.2, -1), orbit: orbitCoordinates(0.5, 1.2, 2) },
     durationMs: 1200,
     arcHeight: 1,
     limits,
@@ -144,7 +170,7 @@ test('sampling reuses caller-owned vectors and leaves other output buffers untou
   // Construction snapshots the input, so the same buffer can later be used for output.
   flight.sample(600, from);
   const start = flight.sample(0, output);
-  assert.equal(start.target.lengthSq(), 0);
+  assert.equal(length(start.target) ** 2, 0);
   close(start.orbit.radius, 3);
   close(start.orbit.theta, 0);
 });

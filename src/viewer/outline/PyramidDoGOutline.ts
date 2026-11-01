@@ -12,7 +12,7 @@ import { Fn, max, mix, rtt, smoothstep, textureSize, uniform, vec2, vec4 } from 
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from '../../shared/changeSignal.ts';
 import { supportVisibility, validateThreshold } from './coverage.ts';
-import { outlineLevelSize } from './levelSize.ts';
+import { pyramidLevelSize } from '../../math/geometry.ts';
 
 /** Uniform-only settings shared by the independent hover and selection channels. */
 export interface PyramidDoGParameters {
@@ -283,7 +283,7 @@ export class PyramidDoGOutline implements ConfigurableOutlineFilter<
         visibility: fields.ba,
         resize(width, height) {
           for (const [node, level] of targets) {
-            node.setSize(...outlineLevelSize(width, height, level));
+            node.setSize(...pyramidLevelSize(width, height, level));
           }
         },
         dispose: release,

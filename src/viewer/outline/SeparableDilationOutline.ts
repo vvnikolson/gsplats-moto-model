@@ -9,7 +9,7 @@ import {
   validateThreshold,
 } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
-import { outlineLevelSize } from './levelSize.ts';
+import { pyramidLevelSize } from '../../math/geometry.ts';
 
 /** Square dilation of a continuous mask; radius is 1–8 physical pixels. */
 export interface DilationParameters {
@@ -112,7 +112,7 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
         coverage: fields.rg,
         visibility: fields.ba,
         resize(width, height) {
-          owned?.setSize(...outlineLevelSize(width, height, 0));
+          owned?.setSize(...pyramidLevelSize(width, height, 0));
         },
         dispose() {
           owned?.dispose();

@@ -173,18 +173,43 @@ test('a localized query tests a bounded set of candidates instead of scanning ev
   }
   const source = geometry(positions);
   const index = new SplatPickIndex(source);
-  const covariance = source.getAttribute('covariance');
-  let reads = 0;
-  const original = covariance.getComponent.bind(covariance);
-  t.mock.method(covariance, 'getComponent', (splat: number, component: number) => {
-    reads++;
-    return original(splat, component);
-  });
-  assert.equal(
-    index.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
-    0,
-  );
-  assert.ok(reads < 512, `read ${reads} covariance components`);
+  const volume = query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)));
+  const containsCenter = t.mock.method(volume, 'containsCenter');
+  assert.equal(index.firstHit(volume), 0);
+  const candidates = containsCenter.mock.calls.length;
+  assert.ok(candidates > 0 && candidates <= 64, `tested ${candidates} candidate centers`);
   index.dispose();
   source.dispose();
+});
+
+test('normalized source attributes retain native ellipsoid hits at the numeric boundary', (t) => {
+  const source = new BufferGeometry()
+    .setAttribute(
+      'position',
+      new BufferAttribute(new Int16Array([0, 0, 16384, 0, 0, -16384]), 3, true),
+    )
+    .setAttribute(
+      'covariance',
+      new BufferAttribute(
+        new Uint16Array([655, 0, 0, 655, 0, 655, 655, 0, 0, 655, 0, 655]),
+        6,
+        true,
+      ),
+    )
+    .setAttribute('color', new BufferAttribute(new Uint8Array(8).fill(255), 4, true));
+  const index = new SplatPickIndex(source);
+  const native = new GaussianSplat(source);
+  t.after(() => {
+    index.dispose();
+    native.geometry.dispose();
+    native.material.dispose();
+    source.dispose();
+  });
+  for (const ray of [
+    new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)),
+    new Raycaster(new Vector3(0, 0, -5), new Vector3(0, 0, 1)),
+    new Raycaster(new Vector3(2, 0, 5), new Vector3(0, 0, -1)),
+  ]) {
+    assert.equal(index.firstHit(query(ray)), nativeHit(native, ray));
+  }
 });

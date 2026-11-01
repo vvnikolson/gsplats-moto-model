@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --experimental-test-module-mocks --test tests/*.test.ts",
+    "test:math": "tsc -p tsconfig.math.json && node --test tests/math.test.ts tests/flight.test.ts tests/spatial-pin-layout.test.ts",
     "dev": "vp dev",
     "build": "vue-tsc -b && vp build",
     "preview": "vp preview",

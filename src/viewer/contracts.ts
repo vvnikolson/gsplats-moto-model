@@ -1,5 +1,6 @@
 import type { InspectorBase, Sphere, Vector3 } from 'three/webgpu';
-import type { Point2 } from '../shared/polygon.ts';
+import type { PolarLimits } from '../math/camera-flight.ts';
+import type { Point2 } from '../math/polygon.ts';
 
 /** Draw only after a request, or on every available animation tick. */
 export type RenderMode = 'on-demand' | 'continuous';
@@ -24,10 +25,7 @@ export interface PartViewPreset {
 }
 
 /** Allowed orbit height, in radians measured down from the world's up axis. */
-export interface CameraNavigationLimits {
-  readonly minPolarAngle: number;
-  readonly maxPolarAngle: number;
-}
+export type CameraNavigationLimits = PolarLimits;
 
 /** A resolved view in world coordinates. The camera copies it when accepting a command. */
 export interface PartFocusTarget {

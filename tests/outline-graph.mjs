@@ -13,7 +13,7 @@ import {
 import { rtt, vec2, vec4 } from 'three/tsl';
 import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
-import { outlineLevelSize } from '../src/viewer/outline/levelSize.ts';
+import { pyramidLevelSize } from '../src/math/geometry.ts';
 
 function check(condition, message) {
   if (!condition) {
@@ -61,7 +61,7 @@ export async function runOutlineGraphChecks(renderer) {
         visibility: vec2(1),
         resize(width, height) {
           for (const [index, node] of nodes.entries()) {
-            node.setSize(...outlineLevelSize(width, height, index + 1));
+            node.setSize(...pyramidLevelSize(width, height, index + 1));
           }
         },
         dispose() {

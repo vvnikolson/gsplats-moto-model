@@ -7,7 +7,6 @@ import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilatio
 import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
 import { createChangeSignal } from '../src/shared/changeSignal.ts';
-import { outlineLevelSize } from '../src/viewer/outline/levelSize.ts';
 import { effectScope, shallowRef, watch } from 'vue';
 import { useOutlineParameters } from '../src/outline/useOutlineParameters.ts';
 
@@ -266,17 +265,6 @@ test('change signals isolate listener failures and keep unsubscribe idempotent',
   changes.emit();
   assert.equal(notifications, 1);
   assert.deepEqual(errors, [failure, failure]);
-});
-
-test('level sizes use integer division and stay positive for small and odd viewports', () => {
-  assert.deepEqual(outlineLevelSize(65, 33, 0), [65, 33]);
-  assert.deepEqual(outlineLevelSize(65, 33, 1), [32, 16]);
-  assert.deepEqual(outlineLevelSize(65, 33, 2), [16, 8]);
-  assert.deepEqual(outlineLevelSize(65, 33, 5), [2, 1]);
-  assert.deepEqual(outlineLevelSize(65, 33, 6), [1, 1]);
-  assert.deepEqual(outlineLevelSize(1, 17, 3), [1, 2]);
-  assert.deepEqual(outlineLevelSize(17, 1, 3), [2, 1]);
-  assert.deepEqual(outlineLevelSize(1, 1, 20), [1, 1]);
 });
 
 test('editor settings read canonical parameters and detach from replaced filters and scopes', () => {

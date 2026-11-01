@@ -1,8 +1,6 @@
-import type { BufferAttribute } from 'three/webgpu';
-
 /** Consumes owned indices; equal coordinates keep source-index order. */
 export function partitionSplatIndices(
-  positions: BufferAttribute,
+  positions: ArrayLike<number>,
   indices: number[],
   levels: number,
 ): number[][] {
@@ -10,7 +8,7 @@ export function partitionSplatIndices(
   const max = [-Infinity, -Infinity, -Infinity];
   for (const index of indices) {
     for (let axis = 0; axis < 3; axis++) {
-      const value = positions.getComponent(index, axis);
+      const value = positions[index * 3 + axis]!;
       min[axis] = Math.min(min[axis]!, value);
       max[axis] = Math.max(max[axis]!, value);
     }
@@ -24,9 +22,7 @@ export function partitionSplatIndices(
   if (levels === 0 || indices.length < 2 || max[axis] === min[axis]) {
     return [indices];
   }
-  indices.sort(
-    (a, b) => positions.getComponent(a, axis) - positions.getComponent(b, axis) || a - b,
-  );
+  indices.sort((a, b) => positions[a * 3 + axis]! - positions[b * 3 + axis]! || a - b);
   const middle = Math.floor(indices.length / 2);
   return [
     ...partitionSplatIndices(positions, indices.slice(0, middle), levels - 1),

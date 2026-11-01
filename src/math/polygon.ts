@@ -1,4 +1,4 @@
-/** A point in one shared coordinate system; callers choose normalized units or CSS pixels. */
+/** A point in one shared coordinate system; callers choose normalized or absolute units. */
 export interface Point2 {
   readonly x: number;
   readonly y: number;

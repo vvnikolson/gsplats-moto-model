@@ -8,7 +8,7 @@ import {
   triggerRef,
   useTemplateRef,
 } from 'vue';
-import type { SpatialPinViewport } from './annotations/spatialPinLayout';
+import type { SpatialPinViewport } from './math/pin-solver';
 import { motoAssembly, motoNavigationLimits, type MotoPartKey } from './assemblies/moto';
 import WorkspaceCanvas from './components/WorkspaceCanvas.vue';
 import OutlineControls from './components/OutlineControls.vue';

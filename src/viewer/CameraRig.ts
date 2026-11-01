@@ -1,12 +1,25 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Sphere } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import {
-  CameraFlight,
-  createFlightSample,
-  type FlightPose,
-  type FlightSample,
-} from './CameraFlight.ts';
+import { CameraFlight, type FlightPose, type FlightSample } from '../math/camera-flight.ts';
 import type { CameraNavigationLimits, PartFocusTarget } from './contracts.ts';
+
+/** Three.js coordinates are allocated at the camera boundary; trajectory math only writes numbers. */
+interface CameraSample extends FlightSample {
+  readonly target: Vector3;
+  readonly orbit: Spherical;
+  readonly targetVelocity: Vector3;
+}
+
+function createCameraSample(): CameraSample {
+  return {
+    target: new Vector3(),
+    orbit: new Spherical(),
+    targetVelocity: new Vector3(),
+    radialVelocity: 0,
+    polarVelocity: 0,
+    azimuthVelocity: 0,
+  };
+}
 
 /** Armed means pressed without motion; settling means inertia after release. */
 type NavigationState = 'idle' | 'armed' | 'moving' | 'settling';
@@ -62,7 +75,7 @@ export class CameraRig {
   #limits: CameraNavigationLimits;
   #bounds: Sphere | null = null;
   #inputListeners = new AbortController();
-  #sample = createFlightSample();
+  #sample = createCameraSample();
   #offset = new Vector3();
   #resetPosition = new Vector3();
   #resetTarget = new Vector3();
@@ -133,7 +146,7 @@ export class CameraRig {
     const current = typeof this.#navigation === 'object' ? this.#navigation : null;
     const from = current ? current.path.sample(current.elapsedMs, this.#sample) : this.#readPose();
     const flight = this.#createFlight(goal, from, 1200, current?.lastTime ?? null);
-    const end = flight.path.sample(flight.path.durationMs, createFlightSample());
+    const end = flight.path.sample(flight.path.durationMs, createCameraSample());
     const viewScale = Math.max(from.orbit.radius, end.orbit.radius);
     // Size sets the visual tolerance. World coordinates only cover rounding far from the origin.
     const positionTolerance = Math.max(
@@ -281,7 +294,7 @@ export class CameraRig {
     return (Math.max(radius, 0.01) / Math.sin(Math.min(vertical, horizontal))) * 1.15;
   }
 
-  #readPose(): FlightSample {
+  #readPose(): CameraSample {
     this.#sample.target.copy(this.#controls.target);
     this.#sample.orbit.setFromVector3(
       this.#offset.subVectors(this.camera.position, this.#controls.target),
