@@ -12,6 +12,8 @@ import type { SpatialPinViewport } from './annotations/spatialPinLayout';
 import { motoAssembly, motoNavigationLimits, type MotoPartKey } from './assemblies/moto';
 import WorkspaceCanvas from './components/WorkspaceCanvas.vue';
 import OutlineControls from './components/OutlineControls.vue';
+import AnnotationControls from './components/AnnotationControls.vue';
+import { AnnotationSettings } from './annotations/AnnotationSettings';
 import PartAnnotations from './components/PartAnnotations.vue';
 import { createOutlineSelections } from './outline/catalog';
 import { OutlineStyle } from './viewer/outline/OutlineStyle';
@@ -90,6 +92,7 @@ const annotationParts = computed(() =>
 const outlineSelections = createOutlineSelections();
 const outline = shallowRef(outlineSelections[0]!);
 const outlineStyle = shallowRef(new OutlineStyle());
+const annotationSettings = new AnnotationSettings();
 const diagnostics = resolveViewerDiagnostics(window.location.search);
 
 onScopeDispose(outlineStyle.value.onChange(() => triggerRef(outlineStyle)));
@@ -154,6 +157,7 @@ function activatePart(key: MotoPartKey | null): void {
       <template #overlay="{ snapshot }">
         <PartAnnotations
           :snapshot="snapshot"
+          :settings="annotationSettings"
           :viewport="annotationViewport"
           :parts="annotationParts"
           :hovered="highlights.hovered"
@@ -164,6 +168,7 @@ function activatePart(key: MotoPartKey | null): void {
       </template>
     </WorkspaceCanvas>
     <div ref="outlinePanel" class="outline-panel">
+      <AnnotationControls :settings="annotationSettings" />
       <OutlineControls
         :selection="outline"
         :selections="outlineSelections"
@@ -210,6 +215,8 @@ function activatePart(key: MotoPartKey | null): void {
 }
 
 .outline-panel {
+  display: grid;
+  gap: 8px;
   position: absolute;
   bottom: 12px;
   right: 12px;

@@ -4,7 +4,8 @@ import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
 import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
 import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
-import { layoutSpatialPins } from '../src/annotations/spatialPinLayout.ts';
+import { AnnotationPresentation } from '../src/annotations/AnnotationPresentation.ts';
+import { AnnotationSettings } from '../src/annotations/AnnotationSettings.ts';
 
 // Optional local-model check: the SPZ files are deliberately not part of the unit suite.
 const recorded = JSON.parse(
@@ -55,6 +56,15 @@ try {
   ]) {
     camera.aspect = viewport.width / viewport.height;
     camera.updateProjectionMatrix();
+    let current;
+    const presentation = new AnnotationPresentation({
+      settings: new AnnotationSettings(),
+      snapshot: () => current,
+      viewport: () => viewport,
+      sizes: () => sizes,
+      selected: () => 'crash_bars',
+      reducedMotion: () => false,
+    });
     for (let angle = 0; angle < 360; angle += 30) {
       const a = (angle * Math.PI) / 180;
       camera.position
@@ -79,15 +89,19 @@ try {
       } while (observation.nextUpdateAt !== null);
       const snapshot = observation.snapshot;
       assert.ok(
-        snapshot.annotations.some((part) => part.partKey === 'crash_bars'),
+        snapshot.parts.some(
+          (part) =>
+            part.partKey === 'crash_bars' &&
+            part.regions.some((region) => region.visibility >= 0.5),
+        ),
         `Crash bars hidden at ${angle}, width ${viewport.width}`,
       );
       assert.ok(
         Object.isFrozen(snapshot) &&
-          Object.isFrozen(snapshot.annotations) &&
-          Object.isFrozen(snapshot.envelope),
+          Object.isFrozen(snapshot.parts) &&
+          Object.isFrozen(snapshot.coverage),
       );
-      for (const point of snapshot.envelope) {
+      for (const point of snapshot.coverage.flat()) {
         assert.ok(
           Number.isFinite(point.x) &&
             point.x >= 0 &&
@@ -97,7 +111,20 @@ try {
             point.y <= 1,
         );
       }
-      const placements = layoutSpatialPins(snapshot, sizes, viewport, 'crash_bars');
+      current = snapshot;
+      let result,
+        frames = 0;
+      const uiStart = performance.now();
+      do {
+        result = presentation.advance((time += 8));
+        for (const pin of result.pins) {
+          const length = Math.hypot(pin.leaderX, pin.leaderY);
+          assert.ok(length >= 8 - 1e-6 && length <= 120 + 1e-6);
+        }
+        assert.ok(++frames < 200, 'UI did not settle');
+      } while (result.animating);
+      const placements = result.pins;
+      const uiMs = performance.now() - uiStart;
       // Selected is placed before every other label, whenever its own rectangle fits.
       if (placements.length) {
         assert.ok(placements.some((pin) => pin.partKey === 'crash_bars'));
@@ -105,8 +132,9 @@ try {
       cases.push({
         width: viewport.width,
         angle,
-        annotations: snapshot.annotations.length,
+        annotations: snapshot.parts.length,
         placements: placements.length,
+        presentationCpuPerFrameMs: uiMs / frames,
       });
     }
   }

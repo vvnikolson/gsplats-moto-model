@@ -1,5 +1,5 @@
 import type { InspectorBase, Sphere, Vector3 } from 'three/webgpu';
-import type { Point2 } from '../annotations/polygon.ts';
+import type { Point2 } from '../shared/polygon.ts';
 
 /** Draw only after a request, or on every available animation tick. */
 export type RenderMode = 'on-demand' | 'continuous';
@@ -72,27 +72,44 @@ export interface PartPointerEvent<K extends string> {
   readonly partKey: K | null;
 }
 
-/** Fixed region anchor whose latest local measurement passed the visibility quorum. */
-export interface PartAnnotation<K extends string> {
-  readonly partKey: K;
-  /** Canvas-relative X in [0, 1]; off-screen anchors are omitted, never clamped. */
+/** One fixed regional anchor projected in the current camera, with its last measured score. */
+export interface RegionAnnotation {
+  readonly regionId: number;
+  /** Canvas-relative X in [0, 1]; clipped anchors are omitted, never clamped. */
   readonly u: number;
-  /** Canvas-relative Y in [0, 1], with zero at the top; independent of CSS size and DPR. */
+  /** Canvas-relative Y in [0, 1], with zero at the top; independent of DPR. */
   readonly v: number;
-  /** Camera-axis depth within the assembly sphere: zero near, one far. */
+  /** Camera-axis depth inside the assembly sphere, from near (0) to far (1). */
   readonly depth: number;
+  /** Camera-to-anchor distance in world assembly radii, independent of clipping planes. */
+  readonly cameraDistance: number;
+  /** Last open / total probe measurement, independent of presentation quorum. */
+  readonly visibility: number;
 }
 
-/** One UI observation. The envelope covers the anchors in normalized canvas coordinates. */
+/** Raw regions of one part. Eligibility and region selection belong to presentation. */
+export interface AnnotationPart<K extends string> {
+  readonly partKey: K;
+  readonly regions: readonly RegionAnnotation[];
+}
+
+/** Immutable sensor output. Coverage polygons remain separate to preserve gaps. */
 export interface AnnotationSnapshot<K extends string> {
-  readonly annotations: readonly PartAnnotation<K>[];
-  readonly envelope: readonly Point2[];
+  /** Opaque assembly identity; a new source must not inherit old presentation state. */
+  readonly sourceId: symbol | null;
+  readonly parts: readonly AnnotationPart<K>[];
+  /** Separate convex polygons in normalized canvas coordinates. */
+  readonly coverage: readonly (readonly Point2[])[];
+  /** Unclamped projected sphere center, or null when it cannot be projected. */
+  readonly modelCenter: Point2 | null;
 }
 
-/** Shared empty observation: no labels need no envelope or new UI identity. */
+/** No active assembly or a hidden viewport. */
 export const EMPTY_ANNOTATION_SNAPSHOT: AnnotationSnapshot<never> = Object.freeze({
-  annotations: Object.freeze([]),
-  envelope: Object.freeze([]),
+  sourceId: null,
+  parts: Object.freeze([]),
+  coverage: Object.freeze([]),
+  modelCenter: null,
 });
 
 /** One observation and its earliest useful next tick on the animation clock. */

@@ -6,11 +6,11 @@ import {
   type Object3D,
   type PerspectiveCamera,
 } from 'three/webgpu';
-import { clipPolygon, convexHull, type Point2 } from '../annotations/polygon.ts';
+import { clipPolygon, convexHull, type Point2 } from '../shared/polygon.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
 /** Projects immutable coverage blocks for one assembly and its camera. No picking or GPU work. */
-export class AnnotationEnvelope<K extends string> {
+export class AnnotationCoverage<K extends string> {
   readonly #compiled: CompiledSplatAssembly<K>;
   readonly #object: Object3D;
   readonly #camera: PerspectiveCamera;
@@ -26,11 +26,11 @@ export class AnnotationEnvelope<K extends string> {
     this.#camera = camera;
   }
 
-  /** Uses committed world matrices and returns a canvas-normalized convex envelope. */
-  project(): readonly Point2[] {
+  /** Uses committed world matrices and returns separate canvas-normalized coverage polygons. */
+  project(): readonly (readonly Point2[])[] {
     const camera = this.#camera;
     const near = Math.max(0.01, camera.near);
-    const points: Point2[] = [];
+    const polygons: (readonly Point2[])[] = [];
     this.#modelView.multiplyMatrices(camera.matrixWorldInverse, this.#object.matrixWorld);
     for (let index = 0; index < this.#compiled.annotationCoverageCount; index++) {
       this.#compiled.copyAnnotationCoverageBox(index, this.#box);
@@ -64,9 +64,12 @@ export class AnnotationEnvelope<K extends string> {
           }
         }
       }
-      points.push(...clipPolygon(convexHull(projected), { left: 0, top: 0, right: 1, bottom: 1 }));
+      const polygon = clipPolygon(convexHull(projected), { left: 0, top: 0, right: 1, bottom: 1 });
+      if (polygon.length >= 3) {
+        polygons.push(Object.freeze(polygon.map((point) => Object.freeze(point))));
+      }
     }
-    return Object.freeze(convexHull(points).map((point) => Object.freeze(point)));
+    return Object.freeze(polygons);
   }
 
   #project(point: Vector3, target: Point2[]): void {

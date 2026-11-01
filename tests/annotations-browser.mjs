@@ -4,6 +4,8 @@ import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'thre
 import { motoAssembly } from '../src/assemblies/moto.ts';
 import { AssemblyLoader, SPZGeometrySource } from '../src/viewer/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { AnnotationPresentation } from '../src/annotations/AnnotationPresentation.ts';
+import { AnnotationSettings } from '../src/annotations/AnnotationSettings.ts';
 import PartAnnotations from '../src/components/PartAnnotations.vue';
 
 function check(condition, message) {
@@ -19,36 +21,50 @@ async function waitFor(condition, message) {
     await frame();
   }
 }
-const pin = (partKey, depth) => ({ partKey, u: 0.5, v: 0.5, depth });
-const envelope = [
-  { x: 0.45, y: 0.45 },
-  { x: 0.55, y: 0.45 },
-  { x: 0.55, y: 0.55 },
-  { x: 0.45, y: 0.55 },
-];
-
+const region = (regionId = 0, visibility = 1, depth = 0.1, u = 0.5) => ({
+  regionId,
+  visibility,
+  depth,
+  u,
+  v: 0.5,
+  cameraDistance: 2,
+});
 function verifyLeaders(host, snapshot) {
   const origin = host.getBoundingClientRect();
   let checked = 0;
-  for (const observation of snapshot.annotations) {
-    const root = host.querySelector(`.spatial-pin[data-part="${observation.partKey}"]`);
-    const button = root?.querySelector('button:not(:disabled)');
+  for (const root of host.querySelectorAll('.spatial-pin')) {
+    const button = root.querySelector('button:not(:disabled)');
     if (!button) {
       continue;
     }
+    const observed = snapshot.parts
+      .find((part) => part.partKey === root.dataset.part)
+      ?.regions.find((region) => region.regionId === Number(root.dataset.region));
+    check(observed, 'Rendered region is absent from the current raw snapshot.');
     const transform = new DOMMatrix(root.style.transform);
     check(
-      Math.abs(transform.m41 - observation.u * host.clientWidth) < 0.01 &&
-        Math.abs(transform.m42 - observation.v * host.clientHeight) < 0.01,
-      'Anchor projection differs from the rendered pose.',
+      Math.abs(transform.m41 - observed.u * host.clientWidth) < 0.01 &&
+        Math.abs(transform.m42 - observed.v * host.clientHeight) < 0.01,
+      'Anchor differs from the rendered camera.',
     );
     const line = root.querySelector('line');
-    const x = origin.left + transform.m41 + line.x2.baseVal.value;
-    const y = origin.top + transform.m42 + line.y2.baseVal.value;
+    const lx = line.x2.baseVal.value,
+      ly = line.y2.baseVal.value;
+    const length = Math.hypot(lx, ly);
+    check(length >= 7.99999 && length <= 120.00001, 'Line is outside its visible length limits.');
+    const x = origin.left + transform.m41 + lx,
+      y = origin.top + transform.m42 + ly;
     const rect = button.getBoundingClientRect();
     check(
       x >= rect.left - 1 && x <= rect.right + 1 && y >= rect.top - 1 && y <= rect.bottom + 1,
-      'Leader misses the capsule.',
+      'Leader misses its scaled capsule: ' +
+        JSON.stringify({
+          key: root.dataset.part,
+          x,
+          y,
+          rect: rect.toJSON(),
+          offset: root.querySelector('.pin-offset').style.transform,
+        }),
     );
     check(
       Math.min(
@@ -56,44 +72,49 @@ function verifyLeaders(host, snapshot) {
         Math.abs(x - rect.right),
         Math.abs(y - rect.top),
         Math.abs(y - rect.bottom),
-      ) < 1,
-      'Leader ends inside the text.',
-    );
-    check(
-      Math.hypot(line.x2.baseVal.value, line.y2.baseVal.value) > 12,
-      'Leader is hidden under its capsule.',
-    );
-    check(
-      getComputedStyle(root).filter === 'none' && rect.height === 32,
-      'Text is blurred or scaled.',
+      ) <= 7,
+      'Leader ends inside the label: ' +
+        JSON.stringify({ key: root.dataset.part, lx, ly, x, y, rect: rect.toJSON() }),
     );
     checked++;
   }
   return checked;
 }
-
 async function checkComponent() {
   const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;z-index:10';
+  const width = Math.min(800, innerWidth),
+    height = Math.min(600, innerHeight);
+  host.style.cssText =
+    'position:fixed;left:0;top:0;pointer-events:none;z-index:10;width:' +
+    width +
+    'px;height:' +
+    height +
+    'px';
   document.body.append(host);
-  const viewport = shallowRef({
-    width: Math.min(800, innerWidth),
-    height: Math.min(600, innerHeight),
-    obstacles: [],
-  });
-  host.style.width = `${viewport.value.width}px`;
-  host.style.height = `${viewport.value.height}px`;
+  const viewport = shallowRef({ width, height, obstacles: [] });
   const parts = shallowRef([
     { key: 'front', label: 'Front label' },
     { key: 'back', label: 'Back label' },
   ]);
-  const snapshot = shallowRef({ annotations: [pin('front', 0.1), pin('back', 0.9)], envelope });
-  const hovered = shallowRef(null);
+  const sourceId = Symbol();
+  const raw = (front = region(), back = region(0, 1, 0.9)) => ({
+    sourceId,
+    parts: [
+      { partKey: 'front', regions: [front] },
+      { partKey: 'back', regions: [back] },
+    ],
+    coverage: [],
+    modelCenter: { x: 0.5, y: 0.5 },
+  });
+  const snapshot = shallowRef(raw()),
+    hovered = shallowRef(null);
+  const settings = new AnnotationSettings();
   const hovers = [],
     activations = [];
   const app = createApp({
     setup: () => () =>
       h(PartAnnotations, {
+        settings,
         parts: parts.value,
         snapshot: snapshot.value,
         viewport: viewport.value,
@@ -106,67 +127,65 @@ async function checkComponent() {
         onActivate: (key) => activations.push(key),
       }),
   }).use(vaporInteropPlugin);
+  let cameraLayoutReads = 0;
   try {
     app.mount(host);
-    const button = (key) => host.querySelector(`button[data-part="${key}"]`);
-    const group = (key) => host.querySelector(`.spatial-pin[data-part="${key}"]`);
-    await waitFor(() => button('front') && button('back'), 'Synthetic callouts did not mount.');
-    await frame();
-    await frame();
+    const button = (key) => host.querySelector('button[data-part="' + key + '"]');
+    const group = (key) => host.querySelector('.spatial-pin[data-part="' + key + '"]');
+    await waitFor(
+      () =>
+        button('front') && !button('front').disabled && button('back') && !button('back').disabled,
+      'Synthetic pins did not enter.',
+    );
+    for (let i = 0; i < 12; i++) {
+      await frame();
+    }
     check(verifyLeaders(host, snapshot.value) === 2, 'Synthetic leaders were not checked.');
-    const front = button('front');
     check(
       Number(group('front').style.zIndex) > Number(group('back').style.zIndex),
       'Depth order is reversed.',
     );
-    const firstBox = front.getBoundingClientRect(),
-      secondBox = button('back').getBoundingClientRect();
     check(
-      firstBox.right <= secondBox.left ||
-        secondBox.right <= firstBox.left ||
-        firstBox.bottom <= secondBox.top ||
-        secondBox.bottom <= firstBox.top,
-      'Callout capsules overlap.',
+      parseFloat(group('back').style.filter.slice(5)) >
+        parseFloat(group('front').style.filter.slice(5)),
+      'Depth blur is missing.',
     );
+    const front = button('front');
     parts.value = [{ key: 'front', label: 'Renamed front label' }, parts.value[1]];
     await nextTick();
     check(
       button('front') === front && front.textContent.trim() === 'Renamed front label',
       'Metadata replacement lost the keyed button.',
     );
-    await frame();
-    const transform = group('front').style.transform;
+    for (let i = 0; i < 10; i++) {
+      await frame();
+    }
     front.focus();
     front.dispatchEvent(new PointerEvent('pointerenter'));
     await nextTick();
-    check(
-      hovers.at(-1) === 'front' && group('front').style.transform === transform,
-      'Hover changes geometry or misses its adapter.',
-    );
-    snapshot.value = { annotations: [pin('back', 0.9)], envelope };
+    check(hovers.at(-1) === 'front', 'Hover adapter missed the part.');
+    snapshot.value = raw(region(0, 0.25));
     await nextTick();
     check(
-      front.disabled && document.activeElement !== front && hovers.at(-1) === null,
-      'Leaving callout retained interaction.',
+      (!front.isConnected || front.disabled) &&
+        document.activeElement !== front &&
+        hovers.at(-1) === null,
+      'Ineligible region retained interaction.',
     );
     front.click();
-    check(activations.length === 0, 'Leaving callout activated.');
-    // Re-enter during leave: the transition must restore the existing node's disabled state.
-    snapshot.value = { annotations: [pin('front', 0.1), pin('back', 0.9)], envelope };
+    check(activations.length === 0, 'Fading callout activated.');
+    snapshot.value = raw();
     await nextTick();
-    check(
-      button('front') === front && !front.disabled,
-      'Cancelled leave did not restore the keyed button.',
+    await waitFor(
+      () => button('front') && !button('front').disabled,
+      'Region recovery did not restore interaction.',
     );
-    front.click();
-    check(activations.at(-1) === 'front', 'Restored callout did not activate.');
-    await frame();
-    await frame();
+    button('front').click();
+    check(activations.at(-1) === 'front', 'Recovered pin did not activate.');
     const originalRect = Object.getOwnPropertyDescriptor(
       Element.prototype,
       'getBoundingClientRect',
     ).value;
-    let cameraLayoutReads = 0;
     Element.prototype.getBoundingClientRect = function (...args) {
       if (host.contains(this)) {
         cameraLayoutReads++;
@@ -174,30 +193,34 @@ async function checkComponent() {
       return Reflect.apply(originalRect, this, args);
     };
     try {
-      for (let index = 0; index < 20; index++) {
-        snapshot.value = {
-          annotations: [{ ...pin('front', 0.1), u: 0.5 + index / 10000 }, pin('back', 0.9)],
-          envelope,
-        };
+      for (let i = 0; i < 20; i++) {
+        snapshot.value = raw(region(0, 1, 0.1, 0.5 + i / 10000));
         await nextTick();
       }
-      check(
-        cameraLayoutReads === 0,
-        `Camera updates read overlay layout ${cameraLayoutReads} times.`,
-      );
+      check(cameraLayoutReads === 0, 'Camera updates force DOM geometry reads.');
     } finally {
       Element.prototype.getBoundingClientRect = originalRect;
+    }
+    settings.configure({ ...settings.parameters, maxStemLength: 60, stemLength: 60 });
+    for (let i = 0; i < 20; i++) {
+      await frame();
+      for (const line of host.querySelectorAll('line')) {
+        check(
+          Math.hypot(line.x2.baseVal.value, line.y2.baseVal.value) <= 60.00001,
+          'Live cap was exceeded.',
+        );
+      }
     }
     viewport.value = { ...viewport.value, width: 360 };
     host.style.width = '360px';
     await nextTick();
     check(
       Math.abs(new DOMMatrix(group('back').style.transform).m41 - 180) < 0.01,
-      'Viewport resize did not update anchors.',
+      'Viewport resize did not update projection.',
     );
     parts.value = [];
     await nextTick();
-    await waitFor(() => !host.querySelector('button'), 'Removed metadata retained buttons.');
+    check(!host.querySelector('button'), 'Removed metadata retained buttons.');
     return { cameraLayoutReads };
   } finally {
     app.unmount();
@@ -237,18 +260,23 @@ async function checkRealAngles() {
         observed = assembly.observeAnnotations((time += 50));
         check(++ticks <= 20, 'Real assembly did not finish sampling.');
       } while (observed.nextUpdateAt !== null);
-      const crash = observed.snapshot.annotations.find((part) => part.partKey === 'crash_bars');
-      check(crash, `Crash bars disappeared at angle ${angle}.`);
+      const crash = observed.snapshot.parts.find((part) => part.partKey === 'crash_bars');
       check(
-        observed.snapshot.envelope.every(
-          (p) =>
-            Number.isFinite(p.x) &&
-            Number.isFinite(p.y) &&
-            p.x >= 0 &&
-            p.x <= 1 &&
-            p.y >= 0 &&
-            p.y <= 1,
-        ),
+        crash?.regions.some((region) => region.visibility >= 0.5),
+        `Crash bars disappeared at angle ${angle}.`,
+      );
+      check(
+        observed.snapshot.coverage
+          .flat()
+          .every(
+            (p) =>
+              Number.isFinite(p.x) &&
+              Number.isFinite(p.y) &&
+              p.x >= 0 &&
+              p.x <= 1 &&
+              p.y >= 0 &&
+              p.y <= 1,
+          ),
         'Envelope left normalized viewport bounds.',
       );
       angles.push(angle);
@@ -268,8 +296,21 @@ async function run() {
   let active = false,
     rays = 0,
     observations = 0;
-  let latest = { annotations: [], envelope: [] };
-  const samples = [];
+  let latest = { parts: [], coverage: [] };
+  const samples = [],
+    uiSamples = [];
+  const originalAdvance = Object.getOwnPropertyDescriptor(
+    AnnotationPresentation.prototype,
+    'advance',
+  ).value;
+  AnnotationPresentation.prototype.advance = function (...args) {
+    const start = performance.now();
+    try {
+      return Reflect.apply(originalAdvance, this, args);
+    } finally {
+      uiSamples.push(performance.now() - start);
+    }
+  };
   SplatAssembly.prototype.pick = function (...args) {
     if (active) {
       rays++;
@@ -341,10 +382,35 @@ async function run() {
       await frame();
     }
     check(observations === settled, 'Idle scene keeps observing.');
+    let lastUi = uiSamples.length,
+      quietUiSince = performance.now();
+    while (performance.now() - quietUiSince < 100) {
+      await frame();
+      check(performance.now() < deadline, 'UI did not settle.');
+      if (uiSamples.length !== lastUi) {
+        lastUi = uiSamples.length;
+        quietUiSince = performance.now();
+      }
+    }
+    const slider = document.querySelector('#annotation-stemLength');
+    const beforeSettings = observations;
+    slider.value = '80';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    for (let i = 0; i < 20; i++) {
+      await frame();
+    }
+    check(observations === beforeSettings, 'Annotation slider woke the observation loop.');
+    const quorum = document.querySelector('#annotation-quorum');
+    quorum.value = '0.75';
+    quorum.dispatchEvent(new Event('change', { bubbles: true }));
+    for (let i = 0; i < 20; i++) {
+      await frame();
+    }
+    check(observations === beforeSettings, 'Quorum change issued fresh rays.');
     const workspace = document.querySelector('.workspace');
     workspace.style.display = 'none';
     await waitFor(
-      () => !viewer.querySelector('button.part-annotation'),
+      () => !viewer.querySelector('.spatial-pin button.part-annotation'),
       'Hidden viewport retained callouts.',
     );
     check(!viewer.dataset.hoveredPart, 'Hidden viewport retained annotation hover.');
@@ -363,8 +429,10 @@ async function run() {
       .slice(1)
       .map((time, i) => time - frameTimes[i])
       .sort((a, b) => a - b);
+    uiSamples.sort((a, b) => a - b);
     return {
       passed: true,
+      presentationCpuP95Ms: uiSamples[Math.floor(uiSamples.length * 0.95)],
       ...component,
       ...real,
       projectionChecks,
@@ -376,6 +444,7 @@ async function run() {
       dpr: devicePixelRatio,
     };
   } finally {
+    AnnotationPresentation.prototype.advance = originalAdvance;
     SplatAssembly.prototype.observeAnnotations = originalObserve;
     SplatAssembly.prototype.pick = originalPick;
   }

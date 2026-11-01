@@ -376,13 +376,9 @@ export class SplatViewer<K extends string> {
   }
 
   #publishAnnotations(snapshot: AnnotationSnapshot<K>): void {
-    if (
-      snapshot === this.#annotationSnapshot ||
-      (snapshot.annotations.length === 0 && this.#annotationSnapshot.annotations.length === 0)
-    ) {
+    if (snapshot === this.#annotationSnapshot) {
       return;
     }
-    // The envelope has no UI consumer without labels, even if the camera keeps moving.
     this.#annotationSnapshot = snapshot;
     for (const callback of this.#annotationListeners) {
       try {

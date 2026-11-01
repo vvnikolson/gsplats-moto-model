@@ -17,8 +17,14 @@ import { compileSplatAssembly } from '../src/viewer/CompiledSplatAssembly.ts';
 import { PartRegistry } from '../src/viewer/PartRegistry.ts';
 import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
 import { PartAnnotations, type PartAnnotationsOptions } from '../src/viewer/PartAnnotations.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/viewer/contracts.ts';
-import { AnnotationEnvelope } from '../src/viewer/AnnotationEnvelope.ts';
+import { type AnnotationSnapshot, EMPTY_ANNOTATION_SNAPSHOT } from '../src/viewer/contracts.ts';
+import { AnnotationCoverage } from '../src/viewer/AnnotationCoverage.ts';
+
+function regions(snapshot: AnnotationSnapshot<string>) {
+  return snapshot.parts.flatMap((part) =>
+    part.regions.map((region) => ({ ...region, partKey: part.partKey })),
+  );
+}
 
 function geometry(points: readonly number[], opacity = 255): BufferGeometry {
   const count = points.length / 3;
@@ -152,7 +158,7 @@ for (const [name, points] of [
   });
 }
 
-test('an open region survives closed regions, then disappears when its quorum fails', (t) => {
+test('sensor publishes all regional scores and projects anchors between sampling ticks', (t) => {
   const source = geometry(Array.from({ length: 64 }, (_, i) => [i / 32 - 1, 0, 0]).flat());
   let calls = 0;
   let mode = 0;
@@ -162,9 +168,9 @@ test('an open region survives closed regions, then disappears when its quorum fa
       return mode === 0 ? (calls <= 8 ? 'part' : null) : null;
     },
   });
-  const first = annotations.observe(0).snapshot.annotations[0]!;
+  const first = regions(annotations.observe(0).snapshot)[0]!;
   assert.equal(calls, 16);
-  assert.equal(annotations.observe(0).snapshot.annotations.length, 1);
+  assert.equal(regions(annotations.observe(0).snapshot).length, 4);
   const anchor = compiled.copyPartAnnotationAnchor('part', 0, new Vector3())!.project(view);
   compiled.forEachPartAnnotationProbe('part', 0, (...args) => {
     assert.equal(args.length, 1, 'owned arrays must not escape through callback arguments');
@@ -177,15 +183,15 @@ test('an open region survives closed regions, then disappears when its quorum fa
   view.updateMatrixWorld();
   const between = annotations.observe(10);
   assert.equal(calls, 0);
-  assert.equal(between.snapshot.annotations.length, 1);
-  assert.notEqual(between.snapshot.annotations[0]!.u, first.u);
+  assert.equal(regions(between.snapshot).length, 4);
+  assert.notEqual(regions(between.snapshot)[0]!.u, first.u);
   assert.equal(between.nextUpdateAt, 50);
   const final = annotations.observe(50);
   assert.equal(calls, 16);
-  assert.equal(final.snapshot, EMPTY_ANNOTATION_SNAPSHOT);
+  assert.ok(regions(final.snapshot).every((region) => region.visibility === 0));
   assert.equal(final.nextUpdateAt, null);
 
-  assert.ok(Object.isFrozen(final.snapshot.annotations) && Object.isFrozen(final.snapshot));
+  assert.ok(Object.isFrozen(final.snapshot.parts) && Object.isFrozen(final.snapshot));
 });
 
 test('round-robin caps two complete parts, catches up after stopping and then sleeps', (t) => {
@@ -244,9 +250,11 @@ test('a slow part completes atomically and stops the tick before the next part',
   const result = annotations.observe(0);
   assert.equal(rays, 16);
   assert.deepEqual(
-    result.snapshot.annotations.map((part) => part.partKey),
-    ['a'],
+    result.snapshot.parts.map((part) => part.partKey),
+    ['a', 'b', 'c'],
   );
+  assert.ok(result.snapshot.parts[0].regions.every((region) => region.visibility === 1));
+  assert.ok(result.snapshot.parts[1].regions.every((region) => region.visibility === 0));
   assert.equal(result.nextUpdateAt, 0);
 });
 
@@ -266,16 +274,16 @@ test('a failed query preserves the whole previous measurement and respects retry
       },
     },
   );
-  const first = annotations.observe(0).snapshot.annotations[0]!;
+  const first = regions(annotations.observe(0).snapshot)[0]!;
   fail = true;
   calls = 0;
   view.position.x += 0.1;
   view.updateMatrixWorld();
   const failed = annotations.observe(50);
-  assert.equal(failed.snapshot.annotations.length, 1);
+  assert.equal(regions(failed.snapshot).length, 4);
   const expected = compiled.copyPartAnnotationAnchor('part', 0, new Vector3())!.project(view);
-  assert.equal(failed.snapshot.annotations[0]!.u, (expected.x + 1) / 2);
-  assert.equal(failed.snapshot.annotations[0]!.partKey, first.partKey);
+  assert.equal(regions(failed.snapshot)[0]!.u, (expected.x + 1) / 2);
+  assert.equal(regions(failed.snapshot)[0]!.partKey, first.partKey);
   assert.equal(failed.nextUpdateAt, 100);
   assert.equal(errors.length, 1);
   annotations.observe(75);
@@ -308,14 +316,16 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       body.dispose();
       part.dispose();
     });
-    assert.deepEqual(assembly.observeAnnotations(0).snapshot.annotations, []);
+    assert.ok(
+      regions(assembly.observeAnnotations(0).snapshot).every((region) => region.visibility === 0),
+    );
     view.position.z = -5;
     view.lookAt(0, 0, 0);
     view.updateMatrixWorld();
-    assert.equal(assembly.observeAnnotations(50).snapshot.annotations[0]!.partKey, 'part');
+    assert.equal(regions(assembly.observeAnnotations(50).snapshot)[0]!.partKey, 'part');
     view.far = 1;
     view.updateProjectionMatrix();
-    assert.deepEqual(assembly.observeAnnotations(100).snapshot.annotations, []);
+    assert.deepEqual(regions(assembly.observeAnnotations(100).snapshot), []);
     assembly.dispose();
     assert.deepEqual(assembly.observeAnnotations(150), {
       snapshot: EMPTY_ANNOTATION_SNAPSHOT,
@@ -359,12 +369,12 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       });
       const projected = new Vector3(...point(partDepth)).project(view);
       assert.equal(assembly.pick(new Vector2(projected.x, projected.y)), expected);
-      const observed = assembly.observeAnnotations(0).snapshot.annotations;
+      const observed = regions(assembly.observeAnnotations(0).snapshot);
       if (partDepth < 1 || partDepth > 3) {
         assert.deepEqual(observed, []);
       } else {
         assert.deepEqual(
-          observed.map((part) => part.partKey),
+          observed.filter((region) => region.visibility >= 0.5).map((part) => part.partKey),
           expected === null ? [] : ['part'],
         );
       }
@@ -392,7 +402,7 @@ test('world transforms, depth and off-screen coordinates follow the rendered geo
   view.position.copy(point).add(new Vector3(0, 0, 5));
   view.lookAt(point);
   view.updateMatrixWorld();
-  const pin = annotations.observe(0).snapshot.annotations[0]!;
+  const pin = regions(annotations.observe(0).snapshot)[0]!;
   assert.ok(Math.abs(pin.u - 0.5) < 1e-8 && Math.abs(pin.v - 0.5) < 1e-8);
   const bounds = compiled.getLocalBounds(new Sphere()).applyMatrix4(object.matrixWorld);
   const anchorDepth = -point.clone().applyMatrix4(view.matrixWorldInverse).z;
@@ -403,7 +413,7 @@ test('world transforms, depth and off-screen coordinates follow the rendered geo
   parent.position.x += 5;
   parent.updateMatrixWorld(true);
   assert.deepEqual(
-    annotations.observe(10).snapshot.annotations,
+    regions(annotations.observe(10).snapshot),
     [],
     'off-screen anchors disappear rather than clamp to an edge',
   );
@@ -416,10 +426,10 @@ test('the renderer minimum center depth applies even when near is smaller', (t) 
     camera: view,
     pick: () => 'part',
   });
-  assert.deepEqual(annotations.observe(0).snapshot.annotations, []);
+  assert.deepEqual(regions(annotations.observe(0).snapshot), []);
   view.position.z = 0.02;
   view.updateMatrixWorld();
-  assert.equal(annotations.observe(50).snapshot.annotations[0]!.partKey, 'part');
+  assert.equal(regions(annotations.observe(50).snapshot)[0]!.partKey, 'part');
 });
 
 test('center clipping stays in camera space under a nonuniform parent transform', (t) => {
@@ -457,11 +467,13 @@ test('center clipping stays in camera space under a nonuniform parent transform'
   view.updateProjectionMatrix();
   view.updateMatrixWorld();
   assert.equal(assembly.pick(new Vector2()), null);
-  assert.deepEqual(assembly.observeAnnotations(0).snapshot.annotations, []);
+  assert.ok(
+    regions(assembly.observeAnnotations(0).snapshot).every((region) => region.visibility === 0),
+  );
   view.near *= 1.2;
   view.updateProjectionMatrix();
   assert.equal(assembly.pick(new Vector2()), 'part');
-  assert.equal(assembly.observeAnnotations(50).snapshot.annotations[0]!.partKey, 'part');
+  assert.equal(regions(assembly.observeAnnotations(50).snapshot)[0]!.partKey, 'part');
 });
 
 test('lateral distance and camera dolly do not distort normalized depth', (t) => {
@@ -473,14 +485,15 @@ test('lateral distance and camera dolly do not distort normalized depth', (t) =>
     ]),
     { pick: (ndc) => (ndc.x < 0 ? 'a' : 'b') },
   );
-  const first = annotations.observe(0).snapshot.annotations;
+  const first = regions(annotations.observe(0).snapshot);
   assert.equal(first[0]!.depth, 0.5);
   assert.equal(first[1]!.depth, 0.5);
   view.position.z = 10;
   view.updateMatrixWorld();
-  const second = annotations.observe(10).snapshot.annotations;
+  const second = regions(annotations.observe(10).snapshot);
   assert.equal(second[0]!.depth, 0.5);
   assert.equal(second[1]!.depth, 0.5);
+  assert.ok(second.every((region, index) => region.cameraDistance > first[index]!.cameraDistance));
 });
 
 test('three open neighbours keep a region visible while its fixed anchor is blocked', (t) => {
@@ -498,15 +511,16 @@ test('three open neighbours keep a region visible while its fixed anchor is bloc
     }
   });
   assert.equal(open.size, 3);
-  const observed = annotations.observe(0).snapshot.annotations;
-  assert.equal(observed.length, 1);
+  const observed = regions(annotations.observe(0).snapshot);
+  assert.equal(observed.length, 4);
+  assert.equal(observed[0]!.visibility, 0.75);
   assert.equal(observed[0]!.u, (anchor.x + 1) / 2);
 });
 
-test('region hysteresis keeps ties and switches only after a full probe advantage', (t) => {
-  let scores = [0.75, 0.5, 0, 0];
-  let calls = 0;
-  const { annotations, compiled, view } = observer(
+test('raw scores change without UI selection, and every projected region stays available', (t) => {
+  let scores = [0.75, 0.5, 0, 0],
+    calls = 0;
+  const { annotations, view } = observer(
     t,
     new Map([['part', geometry(Array.from({ length: 64 }, (_, i) => [i / 32 - 1, 0, 0]).flat())]]),
     {
@@ -516,54 +530,36 @@ test('region hysteresis keeps ties and switches only after a full probe advantag
       },
     },
   );
-  for (const [step, expected] of [0, 0, 1, 1].entries()) {
-    scores = [
-      [0.75, 0.5, 0, 0],
-      [0.75, 0.75, 0, 0],
-      [0.5, 0.75, 0, 0],
-      [0.75, 0.75, 0, 0],
-    ][step]!;
-    calls = 0;
-    view.position.z += 0.01;
-    view.updateMatrixWorld();
-    const observed = annotations.observe(step * 50).snapshot.annotations[0]!;
-    const anchor = compiled
-      .copyPartAnnotationAnchor('part', expected, new Vector3())!
-      .project(view);
-    assert.equal(observed.u, (anchor.x + 1) / 2);
-    assert.equal(calls, 16);
-  }
+  const first = annotations.observe(0).snapshot;
+  assert.deepEqual(
+    first.parts[0]!.regions.map((region) => region.visibility),
+    scores,
+  );
+  assert.equal(annotations.observe(10).snapshot, first);
+  scores = [0.5, 0.75, 0.25, 1];
+  calls = 0;
+  view.position.z += 0.01;
+  view.updateMatrixWorld();
+  const next = annotations.observe(50).snapshot;
+  assert.equal(next.sourceId, first.sourceId);
+  assert.deepEqual(
+    next.parts[0]!.regions.map((region) => region.visibility),
+    scores,
+  );
+  assert.equal(calls, 16);
+  assert.ok(Object.isFrozen(next.parts[0]!.regions));
 });
 
-test('empty observations skip envelope projection and recover with the current pose', (t) => {
-  let visible = false;
-  const { annotations, compiled, view } = observer(t, new Map([['part', geometry([0, 0, 0])]]), {
-    pick: () => (visible ? 'part' : null),
-  });
-  const coverage = t.mock.method(compiled, 'copyAnnotationCoverageBox');
-  for (const time of [0, 10, 20, 30, 40]) {
-    view.position.x += 0.01;
-    view.updateMatrixWorld();
-    const result = annotations.observe(time);
-    assert.equal(result.snapshot, EMPTY_ANNOTATION_SNAPSHOT);
-    assert.equal(result.nextUpdateAt, time === 0 ? null : 50);
-  }
-  assert.equal(coverage.mock.callCount(), 0);
-  visible = true;
-  view.position.x += 0.2;
+test('closed parts keep fresh projections and coverage for presentation fading', (t) => {
+  const { annotations, view } = observer(t, new Map([['part', geometry([0, 0, 0])]]));
+  const first = annotations.observe(0).snapshot;
+  view.position.x += 0.1;
   view.updateMatrixWorld();
-  const recovered = annotations.observe(50);
-  const expected = new Vector3().project(view);
-  assert.equal(recovered.snapshot.annotations[0]!.u, (expected.x + 1) / 2);
-  assert.ok(recovered.snapshot.envelope.length >= 3);
-  const calls = coverage.mock.callCount();
-  assert.ok(calls > 0);
-  assert.equal(annotations.observe(60).snapshot, recovered.snapshot);
-  visible = false;
-  view.position.x += 0.01;
-  view.updateMatrixWorld();
-  assert.equal(annotations.observe(100).snapshot, EMPTY_ANNOTATION_SNAPSHOT);
-  assert.equal(coverage.mock.callCount(), calls);
+  const next = annotations.observe(10).snapshot;
+  assert.equal(next.parts[0]!.regions[0]!.visibility, 0);
+  assert.notEqual(next.parts[0]!.regions[0]!.u, first.parts[0]!.regions[0]!.u);
+  assert.ok(next.coverage.length > 0);
+  assert.equal(annotations.observe(20).snapshot, next);
 });
 
 test('coverage includes faint splats and body, copies its boxes, and is capped at sixteen', (t) => {
@@ -608,13 +604,18 @@ for (const convention of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
     view.updateMatrixWorld();
     const { compiled, object } = observer(t, new Map([['part', source]]), { camera: view });
     object.updateMatrixWorld();
-    const envelope = new AnnotationEnvelope(compiled, object, view);
-    assert.deepEqual(envelope.project(), [
-      { x: 0, y: 0 },
-      { x: 1, y: 0 },
-      { x: 1, y: 1 },
-      { x: 0, y: 1 },
-    ]);
+    const envelope = new AnnotationCoverage(compiled, object, view);
+    assert.deepEqual(
+      envelope.project().map((polygon) => [...polygon].sort((a, b) => a.x - b.x || a.y - b.y)),
+      [
+        [
+          { x: 0, y: 0 },
+          { x: 0, y: 1 },
+          { x: 1, y: 0 },
+          { x: 1, y: 1 },
+        ],
+      ],
+    );
     object.position.z = 10;
     object.updateMatrixWorld();
     assert.deepEqual(envelope.project(), []);

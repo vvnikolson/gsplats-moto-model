@@ -1,7 +1,7 @@
 import { HalfFloatType, NearestFilter, NoColorSpace, RGBAFormat } from 'three/webgpu';
 import { Fn, Loop, rtt, uniform, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
-import { createChangeSignal } from './changeSignal.ts';
+import { createChangeSignal } from '../../shared/changeSignal.ts';
 import {
   exteriorCoverage,
   strongestSupport,

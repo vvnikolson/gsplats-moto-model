@@ -10,7 +10,7 @@ import {
 } from 'three/webgpu';
 import { Fn, max, mix, rtt, smoothstep, textureSize, uniform, vec2, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
-import { createChangeSignal } from './changeSignal.ts';
+import { createChangeSignal } from '../../shared/changeSignal.ts';
 import { supportVisibility, validateThreshold } from './coverage.ts';
 import { outlineLevelSize } from './levelSize.ts';
 

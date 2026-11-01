@@ -1,10 +1,8 @@
-import type { UnsubscribeFn } from '../contracts.ts';
-
 /** One change signal; a failed listener must not prevent the remaining redraw requests. */
 export function createChangeSignal() {
   const listeners = new Set<() => void>();
   return {
-    subscribe: (listener: () => void): UnsubscribeFn => {
+    subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);

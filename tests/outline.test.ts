@@ -6,7 +6,7 @@ import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
 import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
 import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
-import { createChangeSignal } from '../src/viewer/outline/changeSignal.ts';
+import { createChangeSignal } from '../src/shared/changeSignal.ts';
 import { outlineLevelSize } from '../src/viewer/outline/levelSize.ts';
 import { effectScope, shallowRef, watch } from 'vue';
 import { useOutlineParameters } from '../src/outline/useOutlineParameters.ts';

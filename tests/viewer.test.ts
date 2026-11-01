@@ -103,6 +103,7 @@ class Model {
   nextAnnotationUpdateAt: number | null = null;
   observationTimes: number[] = [];
   annotationView: { world: THREE.Matrix4; projection: THREE.Matrix4 } | null = null;
+  readonly annotationSourceId = Symbol('model');
   annotationSnapshot: AnnotationSnapshot<MotoPartKey> = EMPTY_ANNOTATION_SNAPSHOT;
   resetAnnotations() {
     this.annotationView = null;
@@ -120,13 +121,22 @@ class Model {
         projection: this.camera.projectionMatrix.clone(),
       };
       this.annotationSnapshot = Object.freeze({
-        annotations: Object.freeze([
-          Object.freeze({ partKey: 'case' as const, u: 0.5, v: 0.5, depth: 0.5 }),
+        sourceId: this.annotationSourceId,
+        modelCenter: { x: 0.5, y: 0.5 },
+        parts: Object.freeze([
+          Object.freeze({
+            partKey: 'case' as const,
+            regions: [
+              { regionId: 0, u: 0.5, v: 0.5, depth: 0.5, cameraDistance: 3, visibility: 1 },
+            ],
+          }),
         ]),
-        envelope: Object.freeze([
-          { x: 0.4, y: 0.4 },
-          { x: 0.6, y: 0.4 },
-          { x: 0.5, y: 0.6 },
+        coverage: Object.freeze([
+          [
+            { x: 0.4, y: 0.4 },
+            { x: 0.6, y: 0.4 },
+            { x: 0.5, y: 0.6 },
+          ],
         ]),
       });
     }
@@ -518,57 +528,32 @@ test('continuous diagnostics do not repeat annotation queries or snapshots witho
   assert.equal(delivered.mock.callCount(), 1);
 });
 
-test('empty-to-empty observations never notify Vue, even when envelope identity changes', async (t) => {
-  const { viewer, renderer, container } = setup(t);
+test('raw score-only observations are published without a GPU draw', async (t) => {
+  const { viewer, renderer } = setup(t);
   const loading = viewer.loadAssembly(manifest);
-  Loader.requests[0]!.result.resolve(new Compiled('empty'));
+  Loader.requests[0]!.result.resolve(new Compiled('model'));
   await loading;
-  let visible = false;
   const model = Model.instances[0]!;
-  const observe = t.mock.method(model, 'observeAnnotations', (time: number) => ({
-    snapshot: {
-      annotations: visible ? [{ partKey: 'case' as const, u: 0.5, v: 0.5, depth: 0.5 }] : [],
-      envelope: [{ x: time / 10000, y: 0 }],
-    },
-    nextUpdateAt: null,
-  }));
-  const state = shallowRef<AnnotationSnapshot<MotoPartKey>>(EMPTY_ANNOTATION_SNAPSHOT);
-  const compute = mock.fn(() => state.value.annotations.length);
-  const count = computed(compute);
-  const watcher = mock.fn();
-  const stop = watch(state, watcher, { flush: 'sync' });
-  t.after(stop);
-  const delivered = mock.fn((snapshot: AnnotationSnapshot<MotoPartKey>) => {
-    state.value = snapshot;
-  });
-  viewer.onAnnotations(delivered);
-  assert.equal(count.value, 0);
-  viewer.focusPart('case');
-  for (const time of [0, 100, 600, 1200]) {
-    renderer.loop!(time);
-    assert.equal(count.value, 0);
-  }
-  assert.ok(observe.mock.callCount() > 1);
-  assert.equal(delivered.mock.callCount(), 1);
-  assert.equal(compute.mock.callCount(), 1);
-  assert.equal(watcher.mock.callCount(), 0);
-  const resize = (width: number, time: number): void => {
-    Object.assign(container, { clientWidth: width });
-    Observer.instances[0]!.notify();
-    renderer.loop!(time);
+  model.nextAnnotationUpdateAt = 50;
+  renderer.loop!(0);
+  const first = model.annotationSnapshot;
+  const changed = {
+    ...first,
+    parts: first.parts.map((part) => ({
+      ...part,
+      regions: part.regions.map((region) => ({ ...region, visibility: 0.25 })),
+    })),
   };
-  visible = true;
-  resize(900, 1250);
-  assert.equal(count.value, 1);
+  t.mock.method(model, 'observeAnnotations', () => ({ snapshot: changed, nextUpdateAt: null }));
+  const frames = renderer.frames.length;
+  const delivered = mock.fn();
+  viewer.onAnnotations(delivered);
+  renderer.loop!(49);
+  assert.equal(delivered.mock.callCount(), 1);
+  renderer.loop!(50);
+  assert.equal(delivered.mock.calls.at(-1)!.arguments[0], changed);
   assert.equal(delivered.mock.callCount(), 2);
-  visible = false;
-  resize(1000, 1300);
-  assert.equal(count.value, 0);
-  assert.equal(delivered.mock.callCount(), 3);
-  resize(1100, 1350);
-  assert.equal(count.value, 0);
-  assert.equal(delivered.mock.callCount(), 3);
-  assert.equal(watcher.mock.callCount(), 2);
+  assert.equal(renderer.frames.length, frames);
 });
 
 test('init and dispose are idempotent; idle frames do not submit scene renders', async (t) => {

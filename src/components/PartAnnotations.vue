@@ -1,19 +1,13 @@
 <script setup vapor lang="ts" generic="K extends string">
+import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
 import {
-  computed,
-  onBeforeUnmount,
-  onMounted,
-  shallowRef,
-  Transition,
-  useTemplateRef,
-  watch,
-} from 'vue';
-import {
-  layoutSpatialPins,
   PIN_HEIGHT,
+  PIN_CORNER_RADIUS,
   PIN_MAX_WIDTH,
   type SpatialPinViewport,
 } from '@/annotations/spatialPinLayout';
+import { AnnotationSettings } from '@/annotations/AnnotationSettings';
+import { useAnnotationPresentation } from '@/annotations/useAnnotationPresentation';
 import type { AnnotationSnapshot } from '@/viewer/contracts';
 
 /** Application-owned text and identity, in manifest order. */
@@ -24,6 +18,8 @@ interface AnnotationLabel {
 
 const props = defineProps<{
   snapshot: AnnotationSnapshot<K>;
+  /** Fixed settings owner for this overlay lifetime. */
+  settings: AnnotationSettings;
   viewport: SpatialPinViewport;
   parts: readonly AnnotationLabel[];
   hovered: K | null;
@@ -39,20 +35,54 @@ const measured = new Set<HTMLElement>();
 let observer: ResizeObserver | null = null;
 let pointerPart: K | null = null;
 
-const items = computed(() => {
-  // A callout needs its measured box before its leader can meet the actual button edge.
-  const sizes = props.parts.flatMap((part) => {
+const sizes = computed(() =>
+  props.parts.flatMap((part) => {
     const width = widths.value.get(part.key);
     return width === undefined ? [] : [{ partKey: part.key, width, height: PIN_HEIGHT }];
-  });
-  const placements = new Map(
-    layoutSpatialPins(props.snapshot, sizes, props.viewport, props.selected).map((placement) => [
-      placement.partKey,
-      placement,
-    ]),
+  }),
+);
+const pins = useAnnotationPresentation(
+  {
+    settings: props.settings,
+    snapshot: () => props.snapshot,
+    viewport: () => props.viewport,
+    sizes: () => sizes.value,
+    selected: () => props.selected,
+  },
+  [() => props.snapshot, () => props.viewport, sizes, () => props.selected],
+);
+const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
+const items = computed(() =>
+  pins.value.map((pin) => ({ ...pin, label: labels.value.get(pin.partKey) ?? pin.partKey })),
+);
+
+watch(
+  pins,
+  (current) => {
+    if (
+      pointerPart !== null &&
+      !current.some((pin) => pin.partKey === pointerPart && pin.interactive)
+    ) {
+      setHovered(null);
+    }
+    const focused = document.activeElement;
+    if (
+      focused instanceof HTMLButtonElement &&
+      overlay.value?.contains(focused) &&
+      !current.some((pin) => pin.partKey === focused.dataset.part && pin.interactive)
+    ) {
+      focused.blur();
+    }
+  },
+  { flush: 'post' },
+);
+
+/** A queued event from a retired keyed node must consult the current presentation. */
+function isInteractive(key: K, regionId: number): boolean {
+  return pins.value.some(
+    (pin) => pin.partKey === key && pin.regionId === regionId && pin.interactive,
   );
-  return props.parts.map((part) => ({ ...part, placement: placements.get(part.key) }));
-});
+}
 
 function setHovered(key: K | null): void {
   if (key !== pointerPart) {
@@ -67,27 +97,7 @@ function leave(key: K): void {
   }
 }
 
-/** Leaving DOM survives the opacity transition, but must stop interacting immediately. */
-function retirePin(element: Element): void {
-  const button = element.querySelector('button');
-  if (!button) {
-    return;
-  }
-  button.disabled = true;
-  if (document.activeElement === button) {
-    button.blur();
-  }
-  leave(button.dataset.part as K);
-}
-
-function restorePin(element: Element): void {
-  const button = element.querySelector('button');
-  if (button) {
-    button.disabled = false;
-  }
-}
-
-/** Measure all labels, even those not admitted. Otherwise a wide fallback can hide a label forever. */
+/** Measure all labels, even those not admitted. Use real buttons: native text defaults can differ from spans. */
 function observeLabels(): void {
   const current = new Set(
     overlay.value?.querySelectorAll<HTMLElement>('[data-measure-part]') ?? [],
@@ -148,62 +158,64 @@ onBeforeUnmount(() => {
     class="part-annotations"
     role="group"
     aria-label="Motorcycle parts"
-    :style="{ '--pin-max-width': `${PIN_MAX_WIDTH}px`, '--pin-height': `${PIN_HEIGHT}px` }"
+    :style="{
+      '--pin-max-width': `${PIN_MAX_WIDTH}px`,
+      '--pin-height': `${PIN_HEIGHT}px`,
+      '--pin-corner-radius': `${PIN_CORNER_RADIUS}px`,
+    }"
   >
     <div class="pin-measurements" aria-hidden="true" inert>
-      <span
+      <button
+        type="button"
+        disabled
         v-for="part in parts"
         :key="part.key"
         class="part-annotation"
         :data-measure-part="part.key"
       >
         {{ part.label }}
-      </span>
+      </button>
     </div>
-    <!-- Separate transitions avoid TransitionGroup's position reads on camera updates. -->
-    <template v-for="item in items" :key="item.key">
-      <Transition
-        name="pin"
-        @before-leave="retirePin"
-        @before-enter="restorePin"
-        @leave-cancelled="restorePin"
+    <div
+      v-for="item in items"
+      :key="`${item.partKey}:${item.regionId}`"
+      class="spatial-pin"
+      :data-part="item.partKey"
+      :data-region="item.regionId"
+      :style="{
+        transform: `translate(${item.anchorX}px, ${item.anchorY}px)`,
+        zIndex: item.zIndex,
+        opacity: item.opacity,
+        filter: `blur(${item.blur}px)`,
+      }"
+    >
+      <svg aria-hidden="true" class="pin-leader" width="1" height="1">
+        <line x1="0" y1="0" :x2="item.leaderX" :y2="item.leaderY" />
+        <circle cx="0" cy="0" r="2.5" />
+      </svg>
+      <div
+        class="pin-offset"
+        :style="{
+          transform: `translate(${item.offsetX}px, ${item.offsetY}px) scale(${item.scale})`,
+        }"
       >
-        <div
-          v-if="item.placement"
-          class="spatial-pin"
-          :data-part="item.key"
-          :style="{
-            transform: `translate(${item.placement.anchorX}px, ${item.placement.anchorY}px)`,
-            zIndex: item.placement.zIndex,
-          }"
+        <button
+          type="button"
+          class="part-annotation"
+          :data-part="item.partKey"
+          :style="{ width: `${item.width}px` }"
+          :class="{ 'is-hovered': hovered === item.partKey }"
+          :aria-pressed="selected === item.partKey"
+          :disabled="!item.interactive"
+          :title="item.label"
+          @pointerenter="isInteractive(item.partKey, item.regionId) && setHovered(item.partKey)"
+          @pointerleave="leave(item.partKey)"
+          @click="isInteractive(item.partKey, item.regionId) && emit('activate', item.partKey)"
         >
-          <svg aria-hidden="true" class="pin-leader" width="1" height="1">
-            <line x1="0" y1="0" :x2="item.placement.leaderX" :y2="item.placement.leaderY" />
-            <circle cx="0" cy="0" r="2.5" />
-          </svg>
-          <div
-            class="pin-offset"
-            :style="{
-              transform: `translate(${item.placement.offsetX}px, ${item.placement.offsetY}px)`,
-            }"
-          >
-            <button
-              type="button"
-              class="part-annotation"
-              :data-part="item.key"
-              :class="{ 'is-hovered': hovered === item.key }"
-              :aria-pressed="selected === item.key"
-              :title="item.label"
-              @pointerenter="setHovered(item.key)"
-              @pointerleave="leave(item.key)"
-              @click="emit('activate', item.key)"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
-      </Transition>
-    </template>
+          {{ item.label }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -235,6 +247,7 @@ onBeforeUnmount(() => {
 }
 .pin-offset {
   width: max-content;
+  transform-origin: 0 0;
 }
 .part-annotation {
   display: block;
@@ -244,7 +257,7 @@ onBeforeUnmount(() => {
   height: var(--pin-height);
   padding: 5px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--pin-corner-radius);
   background: var(--bg);
   color: var(--accent);
   font: 12px/20px var(--sans);
@@ -268,19 +281,5 @@ button.part-annotation {
 .part-annotation:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-.pin-enter-active,
-.pin-leave-active {
-  transition: opacity 100ms linear;
-}
-.pin-enter-from,
-.pin-leave-to {
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .pin-enter-active,
-  .pin-leave-active {
-    transition: none;
-  }
 }
 </style>

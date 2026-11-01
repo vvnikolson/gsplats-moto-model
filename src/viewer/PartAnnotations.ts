@@ -8,12 +8,13 @@ import {
   type PerspectiveCamera,
 } from 'three/webgpu';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
-import { AnnotationEnvelope } from './AnnotationEnvelope.ts';
+import { AnnotationCoverage } from './AnnotationCoverage.ts';
 import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationObservation,
   type AnnotationSnapshot,
-  type PartAnnotation,
+  type AnnotationPart,
+  type RegionAnnotation,
 } from './contracts.ts';
 
 const SAMPLE_INTERVAL_MS = 50;
@@ -34,7 +35,7 @@ export interface PartAnnotationsOptions<K extends string> {
 /** One part is the atomic unit of visibility sampling. */
 interface VisibilityMeasurement<K extends string> {
   readonly partKey: K;
-  readonly region: number | null;
+  readonly scores: readonly number[];
   readonly measuredRevision: number;
   readonly lastAttemptAt: number;
 }
@@ -53,7 +54,8 @@ interface AnnotationView {
 /** Projects fixed anchors and spreads complete part measurements across ticks. */
 export class PartAnnotations<K extends string> {
   readonly #options: PartAnnotationsOptions<K>;
-  readonly #envelope: AnnotationEnvelope<K>;
+  readonly #coverage: AnnotationCoverage<K>;
+  readonly #sourceId = Symbol('annotation-source');
   #parts: VisibilityMeasurement<K>[];
   #view: AnnotationView | null = null;
   #revision = 0;
@@ -67,13 +69,15 @@ export class PartAnnotations<K extends string> {
 
   constructor(options: PartAnnotationsOptions<K>) {
     this.#options = options;
-    this.#envelope = new AnnotationEnvelope(options.compiled, options.object, options.camera);
+    this.#coverage = new AnnotationCoverage(options.compiled, options.object, options.camera);
     this.#parts = [];
     for (const [partKey] of options.compiled.parts) {
       if (options.compiled.getPartAnnotationRegionCount(partKey) > 0) {
         this.#parts.push({
           partKey,
-          region: null,
+          scores: Object.freeze(
+            Array(options.compiled.getPartAnnotationRegionCount(partKey)).fill(0),
+          ),
           measuredRevision: -1,
           lastAttemptAt: -Infinity,
         });
@@ -87,9 +91,9 @@ export class PartAnnotations<K extends string> {
     this.#revision = 0;
     this.#cursor = 0;
     this.#snapshot = EMPTY_ANNOTATION_SNAPSHOT;
-    this.#parts = this.#parts.map(({ partKey }) => ({
+    this.#parts = this.#parts.map(({ partKey, scores }) => ({
       partKey,
-      region: null,
+      scores: Object.freeze(scores.map(() => 0)),
       measuredRevision: -1,
       lastAttemptAt: -Infinity,
     }));
@@ -119,14 +123,16 @@ export class PartAnnotations<K extends string> {
       }
       attempts++;
       try {
-        const region = this.#sampleRegion(previous);
+        const scores = this.#sampleScores(previous.partKey);
         this.#parts[index] = {
           partKey: previous.partKey,
-          region,
+          scores,
           measuredRevision: this.#revision,
           lastAttemptAt: timeMs,
         };
-        changed ||= region !== previous.region;
+        for (let region = 0; region < scores.length; region++) {
+          changed ||= scores[region] !== previous.scores[region];
+        }
       } catch (error: unknown) {
         this.#parts[index] = { ...previous, lastAttemptAt: timeMs };
         onError(error);
@@ -199,12 +205,9 @@ export class PartAnnotations<K extends string> {
     );
   }
 
-  #sampleRegion(previous: VisibilityMeasurement<K>): number | null {
+  #sampleScores(partKey: K): readonly number[] {
     const { compiled, pick } = this.#options;
-    const { partKey } = previous;
     const scores: number[] = [];
-    let best: number | null = null;
-    let bestDepth = Infinity;
     for (let region = 0; region < compiled.getPartAnnotationRegionCount(partKey); region++) {
       let total = 0;
       let open = 0;
@@ -215,64 +218,60 @@ export class PartAnnotations<K extends string> {
           open++;
         }
       });
-      compiled.copyPartAnnotationAnchor(partKey, region, this.#point);
-      const score = this.#projectPoint() && total > 0 ? open / total : 0;
-      scores.push(score);
-      const depth = -this.#point.z;
-      if (
-        score >= 0.5 &&
-        (best === null || score > scores[best]! || (score === scores[best] && depth < bestDepth))
-      ) {
-        best = region;
-        bestDepth = depth;
-      }
+      scores.push(total > 0 ? open / total : 0);
     }
-    // A thin blocker at the anchor cannot veto an otherwise open region.
-    // Keep its fixed point; sampling may select a region, never a replacement probe.
-    const current = previous.region;
-    if (
-      current !== null &&
-      scores[current]! >= 0.5 &&
-      (best === null || scores[best]! < scores[current]! + 0.25)
-    ) {
-      return current;
-    }
-    return best;
+    return Object.freeze(scores);
   }
 
   #projectAnnotations(): AnnotationSnapshot<K> {
     const { compiled, object, camera } = this.#options;
     compiled.getLocalBounds(this.#bounds).applyMatrix4(object.matrixWorld);
     const radius = this.#bounds.radius;
-    const centerDepth = -this.#bounds.center.applyMatrix4(camera.matrixWorldInverse).z;
-    const annotations: PartAnnotation<K>[] = [];
-    for (const { partKey, region } of this.#parts) {
-      if (region === null) {
-        continue;
+    this.#bounds.center.applyMatrix4(camera.matrixWorldInverse);
+    const centerDepth = -this.#bounds.center.z;
+    this.#clip
+      .set(this.#bounds.center.x, this.#bounds.center.y, this.#bounds.center.z, 1)
+      .applyMatrix4(camera.projectionMatrix);
+    const modelCenter =
+      this.#clip.w > 0 &&
+      Number.isFinite(this.#clip.x / this.#clip.w) &&
+      Number.isFinite(this.#clip.y / this.#clip.w)
+        ? Object.freeze({
+            x: (this.#clip.x / this.#clip.w + 1) / 2,
+            y: (1 - this.#clip.y / this.#clip.w) / 2,
+          })
+        : null;
+    const parts: AnnotationPart<K>[] = [];
+    for (const { partKey, scores } of this.#parts) {
+      const regions: RegionAnnotation[] = [];
+      for (let regionId = 0; regionId < scores.length; regionId++) {
+        compiled.copyPartAnnotationAnchor(partKey, regionId, this.#point);
+        if (!this.#projectPoint()) {
+          continue;
+        }
+        regions.push(
+          Object.freeze({
+            regionId,
+            u: (this.#ndc.x + 1) / 2,
+            v: (1 - this.#ndc.y) / 2,
+            depth:
+              radius > 0
+                ? Math.max(0, Math.min(1, (-this.#point.z - centerDepth + radius) / (2 * radius)))
+                : 0.5,
+            cameraDistance: radius > 0 ? this.#point.length() / radius : 0,
+            visibility: scores[regionId]!,
+          }),
+        );
       }
-      compiled.copyPartAnnotationAnchor(partKey, region, this.#point);
-      if (!this.#projectPoint()) {
-        continue;
+      if (regions.length > 0) {
+        parts.push(Object.freeze({ partKey, regions: Object.freeze(regions) }));
       }
-      const depth =
-        radius > 0
-          ? Math.max(0, Math.min(1, (-this.#point.z - centerDepth + radius) / (2 * radius)))
-          : 0.5;
-      annotations.push(
-        Object.freeze({
-          partKey,
-          u: (this.#ndc.x + 1) / 2,
-          v: (1 - this.#ndc.y) / 2,
-          depth,
-        }),
-      );
     }
-    // No labels means no consumer for the envelope. Do not project it or churn UI identity.
-    return annotations.length === 0
-      ? EMPTY_ANNOTATION_SNAPSHOT
-      : Object.freeze({
-          annotations: Object.freeze(annotations),
-          envelope: this.#envelope.project(),
-        });
+    return Object.freeze({
+      sourceId: this.#sourceId,
+      parts: Object.freeze(parts),
+      coverage: parts.length > 0 ? this.#coverage.project() : Object.freeze([]),
+      modelCenter,
+    });
   }
 }
