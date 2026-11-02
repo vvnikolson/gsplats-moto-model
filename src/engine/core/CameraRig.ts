@@ -1,7 +1,15 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Sphere } from 'three/webgpu';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CameraFlight, type FlightPose, type FlightSample } from '../math/camera-flight.ts';
-import type { CameraNavigationLimits, PartFocusTarget } from './contracts.ts';
+import { OrbitNavigation } from './OrbitNavigation.ts';
+import { CameraFlight, type FlightPose, type FlightSample } from '../../math/camera-flight.ts';
+import type { CameraNavigationLimits, NavigationCommand } from '../contracts.ts';
+
+/** A resolved view in world coordinates. The camera copies it when accepting a command. */
+export interface PartFocusTarget {
+  readonly bounds: Sphere;
+  /** Null lets the camera choose an outward view from the assembly center. */
+  readonly direction: Vector3 | null;
+  readonly distanceFactor: number;
+}
 
 /** Three.js coordinates are allocated at the camera boundary; trajectory math only writes numbers. */
 interface CameraSample extends FlightSample {
@@ -33,15 +41,6 @@ const FOCUS_ROUNDOFF_MARGIN = 16 * Number.EPSILON;
 const MIN_ORBIT_RADIUS_FACTOR = 1.5;
 const MAX_OVERVIEW_DISTANCE_FACTOR = 2;
 
-/** A flight owns its goal, elapsed time, and last rendered timestamp together. */
-interface FlightState {
-  readonly type: 'flight';
-  readonly goal: PartFocusTarget;
-  readonly path: CameraFlight;
-  elapsedMs: number;
-  lastTime: number | null;
-}
-
 // Armed input preserves hover; resuming an unsettled camera preserves motion.
 const NAVIGATION_TRANSITIONS: Record<NavigationState, Record<NavigationEvent, NavigationState>> = {
   idle: { start: 'armed', change: 'settling', end: 'idle', settled: 'idle', reset: 'idle' },
@@ -56,9 +55,8 @@ const NAVIGATION_TRANSITIONS: Record<NavigationState, Record<NavigationEvent, Na
   },
 };
 
-/** Fixed DOM and notification dependencies for camera navigation. */
+/** Fixed camera policy and frame notifications. Input arrives as numeric commands. */
 export interface CameraRigOptions {
-  readonly element: HTMLElement;
   readonly limits?: CameraNavigationLimits;
   /** Requests camera/input work on the next frame. */
   readonly invalidate: () => void;
@@ -69,16 +67,17 @@ export interface CameraRigOptions {
 /** Owns the camera, navigation input, framing, and damping lifetime. */
 export class CameraRig {
   readonly camera = new PerspectiveCamera(50, 1, 0.01, 100);
-  #controls: OrbitControls;
-  #navigation: NavigationState | FlightState | 'disposed' = 'idle';
+  #controls: OrbitNavigation;
+  #navigation: NavigationState | 'disposed' = 'idle';
+  #flight: CameraFlight | null = null;
+  #focusGoal: PartFocusTarget | null = null;
+  #flightElapsedMs = 0;
+  #lastFlightTime: number | null = null;
   #options: CameraRigOptions;
   #limits: CameraNavigationLimits;
   #bounds: Sphere | null = null;
-  #inputListeners = new AbortController();
   #sample = createCameraSample();
   #offset = new Vector3();
-  #resetPosition = new Vector3();
-  #resetTarget = new Vector3();
 
   constructor(options: CameraRigOptions) {
     this.#options = options;
@@ -89,11 +88,7 @@ export class CameraRig {
     }
     this.#limits = Object.freeze({ minPolarAngle: min, maxPolarAngle: max });
     this.camera.position.set(0, 0.35, 3.2);
-    // Capture runs before OrbitControls handles the same input and changes the pose.
-    const inputOptions = { capture: true, signal: this.#inputListeners.signal };
-    options.element.addEventListener('pointerdown', this.#onManualInput, inputOptions);
-    options.element.addEventListener('wheel', this.#onManualInput, inputOptions);
-    this.#controls = new OrbitControls(this.camera, options.element);
+    this.#controls = new OrbitNavigation(this.camera);
     this.#controls.minPolarAngle = min;
     this.#controls.maxPolarAngle = max;
     this.#controls.enableDamping = true;
@@ -102,7 +97,7 @@ export class CameraRig {
 
   /** A stationary press permits hover; camera motion and its inertia suspend it. */
   get isInteractive(): boolean {
-    return this.#navigation === 'idle' || this.#navigation === 'armed';
+    return this.#flight === null && (this.#navigation === 'idle' || this.#navigation === 'armed');
   }
 
   /** Updates projection for a nonzero viewport. */
@@ -113,24 +108,17 @@ export class CameraRig {
     const previousAspect = this.camera.aspect;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    const flight = this.#navigation;
-    if (typeof flight === 'object' && previousAspect !== this.camera.aspect) {
-      // Keep the displayed pose, speed, and remaining time. Only the goal distance changes.
-      this.#navigation = this.#createFlight(
-        flight.goal,
-        flight.path.sample(flight.elapsedMs, this.#sample),
-        Math.max(1, flight.path.durationMs - flight.elapsedMs),
-        flight.lastTime,
-      );
+    if (this.#flight && this.#focusGoal && previousAspect !== this.camera.aspect) {
+      const from = this.#flight.sample(this.#flightElapsedMs, this.#sample);
+      const remaining = Math.max(1, this.#flight.durationMs - this.#flightElapsedMs);
+      this.#setNavigation('idle', this.#createFlight(this.#focusGoal, from, remaining));
       this.#options.invalidate();
     }
   }
 
   /** Stops the flight clock while its canvas has no drawable area. */
   pause(): void {
-    if (typeof this.#navigation === 'object') {
-      this.#navigation.lastTime = null;
-    }
+    this.#lastFlightTime = null;
   }
 
   /** Queues a view command without changing selection or the rendered camera pose. */
@@ -143,10 +131,11 @@ export class CameraRig {
       direction: target.direction?.clone() ?? null,
       distanceFactor: target.distanceFactor,
     };
-    const current = typeof this.#navigation === 'object' ? this.#navigation : null;
-    const from = current ? current.path.sample(current.elapsedMs, this.#sample) : this.#readPose();
-    const flight = this.#createFlight(goal, from, 1200, current?.lastTime ?? null);
-    const end = flight.path.sample(flight.path.durationMs, createCameraSample());
+    const from = this.#flight
+      ? this.#flight.sample(this.#flightElapsedMs, this.#sample)
+      : this.#readPose();
+    const flight = this.#createFlight(goal, from, 1200);
+    const end = flight.sample(flight.durationMs, createCameraSample());
     const viewScale = Math.max(from.orbit.radius, end.orbit.radius);
     // Size sets the visual tolerance. World coordinates only cover rounding far from the origin.
     const positionTolerance = Math.max(
@@ -167,7 +156,9 @@ export class CameraRig {
     ) {
       return;
     }
-    this.#setNavigation(flight);
+    this.#focusGoal = goal;
+    this.#controls.cancel();
+    this.#setNavigation('idle', flight);
     this.#options.invalidate();
   }
 
@@ -178,7 +169,8 @@ export class CameraRig {
     }
 
     this.#bounds = sphere.clone();
-    this.#resetControls();
+    this.#focusGoal = null;
+    this.#controls.cancel();
     const controls = this.#controls;
     this.#unobserveControls();
     try {
@@ -187,7 +179,6 @@ export class CameraRig {
       this.camera.position.set(1, 0.35, 1).normalize().multiplyScalar(distance).add(sphere.center);
       controls.target.copy(sphere.center);
       this.#updateDistanceLimits(sphere.radius);
-      controls.saveState();
       controls.update();
       this.#updateCamera();
     } finally {
@@ -198,33 +189,23 @@ export class CameraRig {
   }
 
   /** Advances camera motion before picking and returns whether another frame is needed. */
-  update(timeMs = performance.now()): boolean {
-    const flight = this.#navigation;
-    if (typeof flight === 'object') {
-      if (flight.lastTime === null) {
-        this.#resetControls();
-      } else {
-        flight.elapsedMs = Math.min(
-          flight.path.durationMs,
-          flight.elapsedMs + Math.max(0, timeMs - flight.lastTime),
+  update(timeMs: number): boolean {
+    const flight = this.#flight;
+    if (flight) {
+      if (this.#lastFlightTime !== null) {
+        this.#flightElapsedMs = Math.min(
+          flight.durationMs,
+          this.#flightElapsedMs + Math.max(0, timeMs - this.#lastFlightTime),
         );
       }
-      flight.lastTime = timeMs;
-      const pose = flight.path.sample(flight.elapsedMs, this.#sample);
-      this.#unobserveControls();
-      try {
-        this.#controls.enableDamping = false;
-        this.#controls.minDistance = 1e-6;
-        this.#controls.maxDistance = Infinity;
-        this.#controls.target.copy(pose.target);
-        this.camera.position.copy(pose.target).add(this.#offset.setFromSpherical(pose.orbit));
-        this.#controls.update();
-        this.#updateCamera();
-      } finally {
-        this.#observeControls();
-      }
-      if (flight.elapsedMs >= flight.path.durationMs) {
-        this.#restoreNavigation(flight.goal.bounds.radius);
+      this.#lastFlightTime = timeMs;
+      const pose = flight.sample(this.#flightElapsedMs, this.#sample);
+      this.#controls.target.copy(pose.target);
+      this.camera.position.copy(pose.target).add(this.#offset.setFromSpherical(pose.orbit));
+      this.camera.lookAt(pose.target);
+      this.#updateCamera();
+      if (this.#flightElapsedMs >= flight.durationMs) {
+        this.#restoreNavigation(this.#focusGoal!.bounds.radius);
         this.#setNavigation('idle');
         return false;
       }
@@ -247,8 +228,7 @@ export class CameraRig {
     if (this.#navigation === 'disposed') {
       return;
     }
-    this.#navigation = 'disposed';
-    this.#inputListeners.abort();
+    this.#setNavigation('disposed');
     this.#unobserveControls();
     this.#controls.dispose();
   }
@@ -269,7 +249,7 @@ export class CameraRig {
     if (this.#navigation === 'disposed') {
       return;
     }
-    const state = typeof this.#navigation === 'object' ? 'idle' : this.#navigation;
+    const state = this.#navigation;
     this.#setNavigation(NAVIGATION_TRANSITIONS[state][event]);
     if (
       event === 'change' ||
@@ -280,10 +260,15 @@ export class CameraRig {
     }
   }
 
-  #setNavigation(state: NavigationState | FlightState): void {
+  #setNavigation(state: NavigationState | 'disposed', flight: CameraFlight | null = null): void {
     const wasInteractive = this.isInteractive;
     this.#navigation = state;
-    if (wasInteractive !== this.isInteractive) {
+    this.#flight = flight;
+    this.#flightElapsedMs = 0;
+    if (!flight) {
+      this.#lastFlightTime = null;
+    }
+    if (state !== 'disposed' && wasInteractive !== this.isInteractive) {
       this.#options.onInteractivityChange();
     }
   }
@@ -306,12 +291,7 @@ export class CameraRig {
     return this.#sample;
   }
 
-  #createFlight(
-    goal: PartFocusTarget,
-    from: FlightSample,
-    durationMs: number,
-    lastTime: number | null,
-  ): FlightState {
+  #createFlight(goal: PartFocusTarget, from: FlightSample, durationMs: number): CameraFlight {
     const direction =
       goal.direction?.clone() ?? goal.bounds.center.clone().sub(this.#bounds!.center);
     if (direction.lengthSq() < 1e-16) {
@@ -322,37 +302,13 @@ export class CameraRig {
     orbit.radius = this.#fitDistance(goal.bounds.radius) * goal.distanceFactor;
     const to: FlightPose = { target: goal.bounds.center, orbit };
     const angle = orbit.theta - from.orbit.theta;
-    return {
-      type: 'flight',
-      goal,
-      elapsedMs: 0,
-      lastTime,
-      path: new CameraFlight({
-        from,
-        to,
-        durationMs,
-        limits: this.#limits,
-        arcHeight: 1.25 * this.#bounds!.radius * Math.sin(angle / 2) ** 2,
-      }),
-    };
-  }
-
-  #resetControls(): void {
-    this.#resetPosition.copy(this.camera.position);
-    this.#resetTarget.copy(this.#controls.target);
-    this.#unobserveControls();
-    this.#controls.disconnect();
-    try {
-      // Drain old damping, then restore the displayed pose before any render or callback.
-      this.#controls.enableDamping = false;
-      this.#controls.update();
-      this.camera.position.copy(this.#resetPosition);
-      this.#controls.target.copy(this.#resetTarget);
-      this.#controls.update();
-    } finally {
-      this.#controls.connect(this.#options.element);
-      this.#observeControls();
-    }
+    return new CameraFlight({
+      from,
+      to,
+      durationMs,
+      limits: this.#limits,
+      arcHeight: 1.25 * this.#bounds!.radius * Math.sin(angle / 2) ** 2,
+    });
   }
 
   /** Commits world and projection matrices together for every navigation mode. */
@@ -387,14 +343,23 @@ export class CameraRig {
     );
   }
 
-  #onManualInput = (): void => {
-    if (typeof this.#navigation !== 'object') {
+  /** Browser adapters supply commands; only update() advances camera motion. */
+  navigate(command: NavigationCommand): void {
+    if (this.#navigation === 'disposed') {
       return;
     }
-    this.#restoreNavigation(this.#navigation.goal.bounds.radius);
-    this.#setNavigation('idle');
-    this.#options.invalidate();
-  };
+    if (
+      ('x' in command && (!Number.isFinite(command.x) || !Number.isFinite(command.y))) ||
+      ('scale' in command && (!Number.isFinite(command.scale) || command.scale <= 0))
+    ) {
+      throw new RangeError('Invalid navigation command.');
+    }
+    if (command.type !== 'end' && this.#flight && this.#focusGoal) {
+      this.#restoreNavigation(this.#focusGoal.bounds.radius);
+      this.#setNavigation('idle');
+    }
+    this.#controls.input(command);
+  }
 
   #onNavigationStart = (): void => this.#navigate('start');
   #onNavigationEnd = (): void => this.#navigate('end');

@@ -1,6 +1,6 @@
 import type { BufferGeometry } from 'three/webgpu';
 import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
-import type { AssemblyManifest, AssemblyTransform } from './contracts.ts';
+import type { AssemblyManifest, AssemblyTransform } from '../contracts.ts';
 import { compileSplatAssembly, type CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 import { PartRegistry } from './PartRegistry.ts';
 

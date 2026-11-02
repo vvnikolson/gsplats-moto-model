@@ -1,4 +1,4 @@
-import type { PartPointerEvent } from './contracts.ts';
+import type { PartPointerEvent } from '../engine/contracts.ts';
 
 /** Browser coordinates. Normalization happens at picking time, after any resize. */
 interface PointerPosition {

@@ -8,10 +8,10 @@ import {
   Sphere,
   Vector3,
 } from 'three/webgpu';
-import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
-import { compileSplatAssembly } from '../src/viewer/CompiledSplatAssembly.ts';
-import { PartRegistry } from '../src/viewer/PartRegistry.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
+import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
+import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 
 function splat(
   position: readonly [number, number, number],

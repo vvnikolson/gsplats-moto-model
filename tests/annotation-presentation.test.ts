@@ -10,7 +10,7 @@ import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationSnapshot,
   type RegionAnnotation,
-} from '../src/viewer/contracts.ts';
+} from '../src/engine/contracts.ts';
 
 function region(regionId = 0, visibility = 1, u = 0.5): RegionAnnotation {
   return { regionId, visibility, u, v: 0.5, depth: 0.2, cameraDistance: 2 };
@@ -18,7 +18,7 @@ function region(regionId = 0, visibility = 1, u = 0.5): RegionAnnotation {
 function setup() {
   const settings = new AnnotationSettings();
   let snapshot: AnnotationSnapshot<string> = {
-    sourceId: Symbol(),
+    sourceId: crypto.randomUUID(),
     parts: [{ partKey: 'a', regions: [region()] }],
     coverage: [],
     modelCenter: { x: 0.5, y: 0.5 },
@@ -69,7 +69,7 @@ for (const mode of ['reduced-motion', 'zero-duration'] as const) {
     let modelCenter = { x: 0.7, y: 0.5 };
     let reducedMotion = false;
     const snapshot: AnnotationSnapshot<string> = {
-      sourceId: Symbol(),
+      sourceId: crypto.randomUUID(),
       parts: [{ partKey: 'a', regions: [region()] }],
       coverage: [],
       modelCenter: null,
@@ -193,7 +193,7 @@ test('missing or replaced sources clear region and motion history', () => {
   source(EMPTY_ANNOTATION_SNAPSHOT);
   assert.deepEqual(presentation.advance(110), { pins: [], animating: false });
   source({
-    sourceId: Symbol(),
+    sourceId: crypto.randomUUID(),
     parts: [{ partKey: 'a', regions: [region(3)] }],
     coverage: [],
     modelCenter: null,
@@ -327,7 +327,7 @@ test('invalidated slot changes location only at zero presence', () => {
 test('initial region ties use depth then region identity, independent of input order', () => {
   const { presentation, source } = setup();
   source({
-    sourceId: Symbol(),
+    sourceId: crypto.randomUUID(),
     parts: [{ partKey: 'a', regions: [{ ...region(3), depth: 0.7 }, region(2), region(1)] }],
     coverage: [],
     modelCenter: null,

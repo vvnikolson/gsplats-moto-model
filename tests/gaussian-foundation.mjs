@@ -9,8 +9,8 @@ import {
   WebGPURenderer,
 } from 'three/webgpu';
 import { Fn, instanceIndex, storage, vec4 } from 'three/tsl';
-import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { runMrtMaskChecks } from './mrt-mask.mjs';
 import { runOutlineFilterChecks } from './outline-filters.mjs';
 import { runOutlineGraphChecks } from './outline-graph.mjs';

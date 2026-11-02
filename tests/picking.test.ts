@@ -2,14 +2,28 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BufferAttribute, BufferGeometry, Euler, Matrix4, Raycaster, Vector3 } from 'three/webgpu';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import { SplatPickIndex, type SplatPickQuery } from '../src/viewer/SplatPickIndex.ts';
+import type { SplatPickQuery } from '../src/engine/splats/SplatPickIndex.ts';
+
+import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
+import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
+
+function compileSource(geometry: BufferGeometry) {
+  return compileSplatAssembly(
+    new Map([['part', geometry]]),
+    new PartRegistry([{ key: 'part', url: 'part', interactive: true }]),
+    { rotation: [0, 0, 0] },
+  );
+}
 
 /** Independent center-depth slab, aligned with an arbitrary test ray. */
 function query(raycaster: Raycaster): SplatPickQuery {
   return {
     ray: raycaster.ray,
-    containsCenter(point) {
-      const depth = point.clone().sub(raycaster.ray.origin).dot(raycaster.ray.direction);
+    containsCenter(x, y, z) {
+      const origin = raycaster.ray.origin,
+        direction = raycaster.ray.direction;
+      const depth =
+        (x - origin.x) * direction.x + (y - origin.y) * direction.y + (z - origin.z) * direction.z;
       return depth >= raycaster.near && depth <= raycaster.far;
     },
   };
@@ -23,7 +37,11 @@ function nativeHit(native: GaussianSplat, raycaster: Raycaster): number | null {
     ray
       .intersectObject(native, false)
       .find((hit) =>
-        volume.containsCenter(new Vector3().fromBufferAttribute(positions, hit.index!)),
+        volume.containsCenter(
+          positions.getX(hit.index!),
+          positions.getY(hit.index!),
+          positions.getZ(hit.index!),
+        ),
       )?.index ?? null
   );
 }
@@ -85,7 +103,8 @@ test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clippi
   }
   const source = geometry(positions, covariances, alphas);
   const originalPositions = positions.slice();
-  const index = new SplatPickIndex(source);
+  const indexAssembly = compileSource(source);
+  const index = indexAssembly.pickIndex;
   const native = new GaussianSplat(source);
   let hits = 0;
   for (let sample = 0; sample < 1500; sample++) {
@@ -116,7 +135,7 @@ test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clippi
   }
   assert.ok(hits > 100, 'exercise hits as well as misses');
   assert.deepEqual(positions, originalPositions, 'building the index never reorders render data');
-  index.dispose();
+  indexAssembly.dispose();
   native.geometry.dispose();
   native.material.dispose();
   source.dispose();
@@ -124,7 +143,8 @@ test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clippi
 
 test('parallel rays, tangent hits, inside origins, and stable ties survive partitioning', () => {
   const source = geometry(new Float32Array(300 * 3));
-  const index = new SplatPickIndex(source);
+  const indexAssembly = compileSource(source);
+  const index = indexAssembly.pickIndex;
   const native = new GaussianSplat(source);
   const radius = 2 * Math.sqrt(source.getAttribute('covariance').getComponent(0, 0));
   const rays = [
@@ -139,8 +159,8 @@ test('parallel rays, tangent hits, inside origins, and stable ties survive parti
     assert.equal(index.firstHit(query(ray)), nativeHit(native, ray));
   }
   assert.equal(index.firstHit(query(rays[0]!)), 0);
-  index.dispose();
-  index.dispose();
+  indexAssembly.dispose();
+  indexAssembly.dispose();
   assert.equal(index.firstHit(query(rays[0]!)), null);
   native.geometry.dispose();
   native.material.dispose();
@@ -149,20 +169,22 @@ test('parallel rays, tangent hits, inside origins, and stable ties survive parti
 
 test('faint and zero-size splats never enter the acceleration structure', () => {
   const dense = geometry(new Float32Array([0, 0, 2, 0, 0, 1, 0, 0, 0]), undefined, [50, 51, 255]);
-  const denseIndex = new SplatPickIndex(dense);
+  const denseIndexAssembly = compileSource(dense);
+  const denseIndex = denseIndexAssembly.pickIndex;
   assert.equal(
     denseIndex.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
     1,
   );
-  denseIndex.dispose();
+  denseIndexAssembly.dispose();
   dense.dispose();
   const source = geometry(new Float32Array(9), new Float32Array(18), [0, 50, 255]);
-  const index = new SplatPickIndex(source);
+  const indexAssembly = compileSource(source);
+  const index = indexAssembly.pickIndex;
   assert.equal(
     index.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
     null,
   );
-  index.dispose();
+  indexAssembly.dispose();
   source.dispose();
 });
 
@@ -172,13 +194,14 @@ test('a localized query tests a bounded set of candidates instead of scanning ev
     positions.set([index % 64, Math.floor(index / 64), 0], index * 3);
   }
   const source = geometry(positions);
-  const index = new SplatPickIndex(source);
+  const indexAssembly = compileSource(source);
+  const index = indexAssembly.pickIndex;
   const volume = query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)));
   const containsCenter = t.mock.method(volume, 'containsCenter');
   assert.equal(index.firstHit(volume), 0);
   const candidates = containsCenter.mock.calls.length;
   assert.ok(candidates > 0 && candidates <= 64, `tested ${candidates} candidate centers`);
-  index.dispose();
+  indexAssembly.dispose();
   source.dispose();
 });
 
@@ -197,10 +220,11 @@ test('normalized source attributes retain native ellipsoid hits at the numeric b
       ),
     )
     .setAttribute('color', new BufferAttribute(new Uint8Array(8).fill(255), 4, true));
-  const index = new SplatPickIndex(source);
+  const indexAssembly = compileSource(source);
+  const index = indexAssembly.pickIndex;
   const native = new GaussianSplat(source);
   t.after(() => {
-    index.dispose();
+    indexAssembly.dispose();
     native.geometry.dispose();
     native.material.dispose();
     source.dispose();

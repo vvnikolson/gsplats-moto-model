@@ -11,13 +11,13 @@ import {
   RGFormat,
   Scene,
 } from 'three/webgpu';
-import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
-import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
-import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
-import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
-import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
-import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
+import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
+import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
+import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
+import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
+import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutline.ts';
 import { pyramidReference, readRgba16 } from './pyramid-reference.mjs';
 
 function check(condition, message) {

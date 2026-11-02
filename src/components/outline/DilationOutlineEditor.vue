@@ -1,5 +1,5 @@
 <script setup vapor lang="ts">
-import type { SeparableDilationOutline } from '@/viewer/outline/SeparableDilationOutline';
+import type { SeparableDilationOutline } from '@/engine/passes/outline/SeparableDilationOutline';
 import { useOutlineParameters } from '@/outline/useOutlineParameters';
 import OutlineRange from './OutlineRange.vue';
 

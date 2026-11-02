@@ -1,25 +1,43 @@
 import * as THREE from 'three/webgpu';
-import { AssemblyLoader, SPZGeometrySource } from './AssemblyLoader.ts';
+import { AssemblyLoader, SPZGeometrySource } from '../splats/AssemblyLoader.ts';
 import { CameraRig } from './CameraRig.ts';
-import { InteractionController } from './InteractionController.ts';
-import { SplatAssembly } from './SplatAssembly.ts';
-import { SplatFramePipeline } from './SplatFramePipeline.ts';
-import type { OutlineFilter } from './outline/contracts.ts';
-import type { OutlineStyle } from './outline/OutlineStyle.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT } from './contracts.ts';
+import { SplatAssembly } from '../splats/SplatAssembly.ts';
+import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
+import type { OutlineFilter } from '../passes/outline/contracts.ts';
+import type { OutlineStyle } from '../passes/outline/OutlineStyle.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT } from '../contracts.ts';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
   HighlightState,
   AnnotationSnapshot,
-  PartPointerEvent,
+  AnnotationObservation,
+  EngineFrame,
+  RenderViewport,
+  NavigationCommand,
+  ViewChange,
   UnsubscribeFn,
-  ViewerDiagnosticsOptions,
-} from './contracts.ts';
+} from '../contracts.ts';
 
-/** Fixed dependencies for one viewer. The container determines the canvas size. */
+/** Draw only after a request, or on every available animation tick. */
+export type RenderMode = 'on-demand' | 'continuous';
+
+/** Creates one inspector after the renderer is ready. The renderer owns its cleanup. */
+export type InspectorFactory = () => THREE.InspectorBase;
+
+/** Fixed diagnostic dependencies for one viewer. Omit them for normal on-demand rendering. */
+export interface ViewerDiagnosticsOptions {
+  /** Continuous draws do not request extra camera or picking updates. */
+  readonly renderMode: RenderMode;
+  /** Loads the factory without creating an inspector or attaching UI. */
+  readonly loadInspector: () => Promise<InspectorFactory>;
+}
+
+/** Graphics dependencies. The caller owns canvas placement, measurements and browser input. */
 export interface SplatViewerOptions {
-  readonly container: HTMLElement;
+  readonly canvas: HTMLCanvasElement;
+  readonly viewport: RenderViewport;
+  readonly onError?: (error: unknown) => void;
   readonly navigationLimits?: CameraNavigationLimits;
   readonly outline: OutlineFilter;
   readonly outlineStyle: OutlineStyle;
@@ -30,20 +48,22 @@ export interface SplatViewerOptions {
 /** Update includes camera/input work; render only draws the current scene state. */
 type FrameRequest = 'none' | 'render' | 'update';
 
-/** Owns the scene, load transactions, input adapters, and renderer lifetime. */
+/** update includes drawing and observation; sample only refreshes pending visibility scores. */
+type FrameWork = 'update' | 'render' | 'observe' | 'sample';
+
+/** Owns scene transactions, GPU resources and the ordered render loop. */
 export class SplatViewer<K extends string> {
-  #container: HTMLElement;
+  readonly #onError: (error: unknown) => void;
   #scene = new THREE.Scene();
   #renderer: THREE.WebGPURenderer;
   readonly #diagnostics: ViewerDiagnosticsOptions | undefined;
   #rig: CameraRig;
   #pipeline: SplatFramePipeline;
   #loader = new AssemblyLoader(new SPZGeometrySource());
-  #interaction: InteractionController<K>;
-  #resizeObserver: ResizeObserver;
   #assembly: SplatAssembly<K> | null = null;
   #highlights: HighlightState<K> = Object.freeze({ hovered: null, selected: null });
-  #partListeners = new Set<(event: PartPointerEvent<K>) => void>();
+  #frameListeners = new Set<(frame: EngineFrame) => void>();
+  #viewListeners = new Set<(change: ViewChange) => void>();
   #state: 'new' | 'initializing' | 'ready' | 'disposed' = 'new';
   #initPromise: Promise<void> | null = null;
   #disposePromise: Promise<void> | null = null;
@@ -57,19 +77,15 @@ export class SplatViewer<K extends string> {
   #annotationListeners = new Set<(snapshot: AnnotationSnapshot<K>) => void>();
 
   constructor(options: SplatViewerOptions) {
-    this.#container = options.container;
+    this.#onError = options.onError ?? console.error;
     this.#diagnostics = options.diagnostics;
-    this.#renderer = new THREE.WebGPURenderer({ antialias: false });
-    this.#renderer.setPixelRatio(window.devicePixelRatio);
-    this.#container.appendChild(this.#renderer.domElement);
+    this.#renderer = new THREE.WebGPURenderer({ canvas: options.canvas, antialias: false });
     this.#rig = new CameraRig({
-      element: this.#renderer.domElement,
       limits: options.navigationLimits,
       invalidate: this.#invalidate,
-      onInteractivityChange: () => this.#interaction.invalidateView(),
+      onInteractivityChange: () => this.#notifyView('navigation'),
     });
-    // Size renderer and camera before the pipeline creates and sizes its targets.
-    this.#applySize();
+    this.#setViewport(options.viewport);
     try {
       this.#pipeline = new SplatFramePipeline({
         renderer: this.#renderer,
@@ -82,26 +98,8 @@ export class SplatViewer<K extends string> {
     } catch (error: unknown) {
       this.#rig.dispose();
       // The renderer has not initialized; dispose() would start it in this Three version.
-      this.#renderer.domElement.remove();
       throw error;
     }
-    this.#interaction = new InteractionController<K>({
-      element: this.#renderer.domElement,
-      pick: this.#pick,
-      canHover: () => this.#rig.isInteractive,
-      invalidate: this.#invalidate,
-      emit: this.#emit,
-    });
-    this.#resizeObserver = new ResizeObserver(() => {
-      if (this.#disposed) {
-        return;
-      }
-      this.#applySize();
-      this.#pipeline.resize();
-      this.#interaction.invalidateView();
-      this.#invalidate();
-    });
-    this.#resizeObserver.observe(this.#container);
   }
 
   /** Replaces only the outline graph; scene, picking and camera stay attached. */
@@ -115,7 +113,9 @@ export class SplatViewer<K extends string> {
   /** Starts WebGPU once. Concurrent calls share the same promise, including failures. */
   init(): Promise<void> {
     if (this.#disposed) {
-      return Promise.reject(new DOMException('Viewer is disposed.', 'AbortError'));
+      return Promise.reject(
+        Object.assign(new Error('Viewer is disposed.'), { name: 'AbortError' }),
+      );
     }
     return (this.#initPromise ??= this.#initialize());
   }
@@ -126,7 +126,9 @@ export class SplatViewer<K extends string> {
    */
   loadAssembly(manifest: AssemblyManifest<K>): Promise<void> {
     if (this.#disposed) {
-      return Promise.reject(new DOMException('Viewer is disposed.', 'AbortError'));
+      return Promise.reject(
+        Object.assign(new Error('Viewer is disposed.'), { name: 'AbortError' }),
+      );
     }
     this.#abortController?.abort();
     const controller = new AbortController();
@@ -170,15 +172,66 @@ export class SplatViewer<K extends string> {
     }
   }
 
-  /** Subscribes to hit results. Selection remains owned by the application. */
-  onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn {
+  /** Runs after camera commit and before drawing; callbacks receive no scene objects. */
+  onFrame(callback: (frame: EngineFrame) => void): UnsubscribeFn {
     if (this.#disposed) {
       throw new Error('Viewer is disposed.');
     }
-    this.#partListeners.add(callback);
+    this.#frameListeners.add(callback);
     return () => {
-      this.#partListeners.delete(callback);
+      this.#frameListeners.delete(callback);
     };
+  }
+
+  /** Notifies the host when pointer projections need refreshing. */
+  onViewChange(callback: (change: ViewChange) => void): UnsubscribeFn {
+    if (this.#disposed) {
+      throw new Error('Viewer is disposed.');
+    }
+    this.#viewListeners.add(callback);
+    return () => {
+      this.#viewListeners.delete(callback);
+    };
+  }
+
+  get isInteractive(): boolean {
+    return this.#rig.isInteractive;
+  }
+
+  /** Accepts semantic input; motion is applied at the next requested frame. */
+  navigate(command: NavigationCommand): void {
+    this.#rig.navigate(command);
+  }
+
+  requestFrame(): void {
+    this.#invalidate();
+  }
+
+  /** Picking uses normalized device coordinates and the current committed camera. */
+  pick(ndc: { readonly x: number; readonly y: number }): K | null {
+    if (
+      this.#disposed ||
+      !this.#assembly ||
+      !Number.isFinite(ndc.x) ||
+      !Number.isFinite(ndc.y) ||
+      Math.abs(ndc.x) > 1 ||
+      Math.abs(ndc.y) > 1
+    ) {
+      return null;
+    }
+    this.#pointerNdc.set(ndc.x, ndc.y);
+    return this.#assembly.pick(this.#pointerNdc);
+  }
+
+  /** The host supplies physical scale and logical size; no CSS is touched here. */
+  resize(viewport: RenderViewport): void {
+    if (this.#disposed) {
+      return;
+    }
+    this.#setViewport(viewport);
+    this.#pipeline.resize();
+    this.#notifyView('resize');
+    this.#invalidate();
   }
 
   /** Subscribes to complete canvas-relative snapshots, starting with the current one. */
@@ -190,7 +243,7 @@ export class SplatViewer<K extends string> {
     try {
       callback(this.#annotationSnapshot);
     } catch (error: unknown) {
-      reportError(error);
+      this.#onError(error);
     }
     return () => {
       this.#annotationListeners.delete(callback);
@@ -204,10 +257,9 @@ export class SplatViewer<K extends string> {
     }
     this.#state = 'disposed';
     this.#abortController?.abort();
-    this.#resizeObserver.disconnect();
-    this.#interaction.dispose();
     this.#rig.dispose();
-    this.#partListeners.clear();
+    this.#frameListeners.clear();
+    this.#viewListeners.clear();
     this.#annotationListeners.clear();
     this.#nextAnnotationUpdateAt = null;
     this.#annotationSnapshot = EMPTY_ANNOTATION_SNAPSHOT;
@@ -268,7 +320,7 @@ export class SplatViewer<K extends string> {
       if (initialization.status === 'rejected') {
         throw initialization.reason;
       }
-      candidate = new SplatAssembly(compiled, this.#rig.camera);
+      candidate = new SplatAssembly(compiled, this.#rig.camera, this.#onError);
     } catch (error: unknown) {
       compiled.dispose();
       throw error;
@@ -286,21 +338,30 @@ export class SplatViewer<K extends string> {
       candidate.dispose();
       throw error;
     }
-    this.#interaction.reset();
+    this.#notifyView('assembly');
     this.#invalidate();
   }
 
-  #applySize(): void {
-    const width = this.#container.clientWidth;
-    const height = this.#container.clientHeight;
+  #setViewport({ width, height, pixelRatio }: RenderViewport): void {
+    if (
+      ![width, height, pixelRatio].every(Number.isFinite) ||
+      width < 0 ||
+      height < 0 ||
+      pixelRatio <= 0
+    ) {
+      throw new RangeError('Invalid render viewport.');
+    }
     this.#size.set(width, height);
-    // A hidden host still starts with valid, minimal target dimensions.
-    this.#renderer.setSize(Math.max(1, width), Math.max(1, height));
+    this.#renderer.setPixelRatio(pixelRatio);
+    this.#renderer.setSize(Math.max(1, width), Math.max(1, height), false);
     if (width === 0 || height === 0) {
       this.#rig.pause();
-      return;
+      this.#nextAnnotationUpdateAt = null;
+      this.#assembly?.annotationSensor.reset();
+      this.#publishAnnotations(EMPTY_ANNOTATION_SNAPSHOT);
+    } else {
+      this.#rig.resize(width, height);
     }
-    this.#rig.resize(width, height);
   }
 
   /** Requests camera/input work, including requests made by pointer subscribers. */
@@ -317,60 +378,58 @@ export class SplatViewer<K extends string> {
     }
   }
 
-  #render = (timeMs = performance.now()): void => {
-    const annotationDue =
-      this.#nextAnnotationUpdateAt !== null && timeMs >= this.#nextAnnotationUpdateAt;
+  /** Derives frame work without consuming requests while shader preparation owns the renderer. */
+  #frameWork(timeMs: number): FrameWork | null {
     if (
       this.#state !== 'ready' ||
-      (this.#frameRequest === 'none' &&
-        this.#diagnostics?.renderMode !== 'continuous' &&
-        !annotationDue)
+      !this.#pipeline.canRender ||
+      this.#size.x === 0 ||
+      this.#size.y === 0
     ) {
+      return null;
+    }
+    if (this.#frameRequest === 'update') {
+      return 'update';
+    }
+    const draw = this.#frameRequest === 'render' || this.#diagnostics?.renderMode === 'continuous';
+    if (this.#nextAnnotationUpdateAt !== null && timeMs >= this.#nextAnnotationUpdateAt) {
+      return draw ? 'observe' : 'sample';
+    }
+    return draw ? 'render' : null;
+  }
+
+  #render = (timeMs = 0): void => {
+    const work = this.#frameWork(timeMs);
+    if (work === null) {
       return;
     }
-    // Keep the request intact while compilation owns the MRT context.
-    if (!this.#pipeline.canRender) {
-      return;
-    }
-    if (this.#container.clientWidth === 0 || this.#container.clientHeight === 0) {
-      this.#nextAnnotationUpdateAt = null;
-      this.#assembly?.resetAnnotations();
-      this.#publishAnnotations(EMPTY_ANNOTATION_SNAPSHOT);
-      this.#frameRequest = 'none';
-      return;
-    }
-    const drawRequested =
-      this.#frameRequest !== 'none' || this.#diagnostics?.renderMode === 'continuous';
-    const updateRequested = this.#frameRequest === 'update';
-    if (updateRequested) {
-      const changed = this.#rig.update(timeMs);
-      // Camera/input work up to this point belongs to this frame. Later requests survive.
-      this.#frameRequest = changed ? 'update' : 'none';
-      this.#interaction.update();
+    if (work === 'update') {
+      this.#frameRequest = this.#rig.update(timeMs) ? 'update' : 'none';
+      this.#notifyFrame(timeMs);
     }
     if (this.#disposed) {
       return;
     }
-    // Synchronous uniform changes are visible now; queued camera/input work is not consumed.
-    if (this.#frameRequest !== 'update') {
-      this.#frameRequest = 'none';
-    }
-    // GaussianSplat alone owns sorting and SH updates in onBeforeRender.
-    if (drawRequested) {
+    this.#frameRequest = this.#frameRequest === 'update' ? 'update' : 'none';
+    if (work !== 'sample') {
       this.#pipeline.render();
     }
-    if ((updateRequested || annotationDue) && !this.#disposed) {
-      // The first draw can establish the renderer's camera clip convention.
-      // Observe that rendered pose, including a flight's final update returning false.
-      this.#observeAnnotations(timeMs);
+    if (work !== 'render') {
+      this.#publishObservation(this.#assembly?.annotationSensor.project(timeMs));
     }
   };
 
-  #observeAnnotations(timeMs: number): void {
-    if (!this.#assembly) {
+  #notifyFrame(timeMs: number): void {
+    this.#notify(
+      this.#frameListeners,
+      Object.freeze({ timeMs, interactive: this.#rig.isInteractive }),
+    );
+  }
+
+  #publishObservation(observation: AnnotationObservation<K> | undefined): void {
+    if (!observation) {
       return;
     }
-    const observation = this.#assembly.observeAnnotations(timeMs);
     this.#nextAnnotationUpdateAt = observation.nextUpdateAt;
     this.#publishAnnotations(observation.snapshot);
   }
@@ -384,56 +443,36 @@ export class SplatViewer<K extends string> {
       try {
         callback(snapshot);
       } catch (error: unknown) {
-        reportError(error);
+        this.#onError(error);
       }
     }
   }
 
-  #pick = (position: { clientX: number; clientY: number }): K | null => {
-    if (!this.#assembly) {
-      return null;
-    }
-    const rect = this.#renderer.domElement.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) {
-      return null;
-    }
-    const x = (position.clientX - rect.left) / rect.width;
-    const y = (position.clientY - rect.top) / rect.height;
-    if (x < 0 || x > 1 || y < 0 || y > 1) {
-      return null;
-    }
-    this.#pointerNdc.set(x * 2 - 1, 1 - y * 2);
-    return this.#assembly.pick(this.#pointerNdc);
-  };
+  #notifyView(reason: ViewChange['reason']): void {
+    this.#notify(this.#viewListeners, Object.freeze({ reason }));
+  }
 
-  #emit = (event: PartPointerEvent<K>): void => {
-    const snapshot = Object.freeze(event);
-    for (const callback of this.#partListeners) {
-      // Subscriber errors must not interrupt scene replacement or resource cleanup.
+  #notify<T>(listeners: ReadonlySet<(event: T) => void>, event: T): void {
+    for (const callback of listeners) {
       try {
-        callback(snapshot);
+        callback(event);
       } catch (error: unknown) {
-        reportError(error);
+        this.#onError(error);
       }
     }
-  };
+  }
 
   async #release(): Promise<void> {
     if (this.#initPromise) {
       await Promise.allSettled([this.#initPromise]);
     }
     await Promise.allSettled(this.#loads);
-    try {
-      this.#assembly?.dispose();
-      this.#assembly = null;
-      await this.#pipeline.dispose();
-      // Diagnostics can fail after GPU init. Only the renderer knows if it needs cleanup.
-      // Disposing an uninitialized renderer would start init again in this Three version.
-      if (this.#renderer.hasInitialized()) {
-        await this.#renderer.dispose();
-      }
-    } finally {
-      this.#renderer.domElement.remove();
+    this.#assembly?.dispose();
+    this.#assembly = null;
+    await this.#pipeline.dispose();
+    // Disposing a renderer that never initialized would start GPU initialization in Three.js.
+    if (this.#renderer.hasInitialized()) {
+      await this.#renderer.dispose();
     }
   }
 }

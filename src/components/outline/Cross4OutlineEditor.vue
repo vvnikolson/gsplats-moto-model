@@ -1,5 +1,5 @@
 <script setup vapor lang="ts">
-import type { Cross4Outline } from '@/viewer/outline/Cross4Outline';
+import type { Cross4Outline } from '@/engine/passes/outline/Cross4Outline';
 import { useOutlineParameters } from '@/outline/useOutlineParameters';
 import OutlineRange from './OutlineRange.vue';
 

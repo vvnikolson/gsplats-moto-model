@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch
 import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/pin-solver';
 import { AnnotationSettings } from '@/annotations/AnnotationSettings';
 import { useAnnotationPresentation } from '@/annotations/useAnnotationPresentation';
-import type { AnnotationSnapshot } from '@/viewer/contracts';
+import type { AnnotationSnapshot } from '@/engine/contracts';
 
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;

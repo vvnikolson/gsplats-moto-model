@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
 import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
-import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { AnnotationPresentation } from '../src/annotations/AnnotationPresentation.ts';
 import { AnnotationSettings } from '../src/annotations/AnnotationSettings.ts';
 
@@ -81,7 +81,7 @@ try {
       do {
         rays = 0;
         const before = performance.now();
-        observation = assembly.observeAnnotations((time += 50));
+        observation = assembly.annotationSensor.project((time += 50));
         samples.push(performance.now() - before);
         maxRays = Math.max(maxRays, rays);
         assert.ok(rays <= 32, 'Sampling budget exceeded');

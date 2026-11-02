@@ -1,7 +1,7 @@
 import { HalfFloatType, NearestFilter, NoColorSpace, RGBAFormat } from 'three/webgpu';
 import { Fn, Loop, rtt, uniform, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
-import { createChangeSignal } from '../../shared/changeSignal.ts';
+import { createChangeSignal } from '../../../shared/changeSignal.ts';
 import {
   exteriorCoverage,
   strongestSupport,
@@ -9,7 +9,7 @@ import {
   validateThreshold,
 } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
-import { pyramidLevelSize } from '../../math/geometry.ts';
+import { pyramidLevelSize } from '../../../math/geometry.ts';
 
 /** Square dilation of a continuous mask; radius is 1–8 physical pixels. */
 export interface DilationParameters {

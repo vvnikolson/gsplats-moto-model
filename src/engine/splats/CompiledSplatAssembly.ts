@@ -10,13 +10,14 @@ import {
   type BufferGeometry,
 } from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { AssemblyTransform } from './contracts.ts';
+import type { AssemblyTransform } from '../contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
 import { SplatPickIndex } from './SplatPickIndex.ts';
-import type { SpatialRegion } from '../math/spatial-sampling.ts';
+import type { SpatialRegion } from '../../math/spatial-sampling.ts';
 import { compileAnnotationProbes } from './annotationProbes.ts';
-import { partitionSplatIndices } from '../math/spatial-partition.ts';
-import { includeSplatBounds } from '../math/splat-bounds.ts';
+import { partitionSplatIndices } from '../../math/spatial-partition.ts';
+import { includeSplatBounds } from '../../math/splat-bounds.ts';
+import { isPickableSplat } from './splatEligibility.ts';
 import { numericAttribute } from './numericAttribute.ts';
 
 /** Ready resources transferred to the assembly. Callers must not mutate or release them afterward. */
@@ -212,7 +213,16 @@ export function compileSplatAssembly<K extends string>(
       }
       return box;
     });
-    pickIndex = new SplatPickIndex(mergedGeometry);
+    const covarianceAttribute = mergedGeometry.getAttribute('covariance') as BufferAttribute;
+    const colors = mergedGeometry.getAttribute('color');
+    const indices = new Uint32Array(splatCount);
+    let eligible = 0;
+    for (let index = 0; index < splatCount; index++) {
+      if (isPickableSplat(colors, covarianceAttribute, index)) {
+        indices[eligible++] = index;
+      }
+    }
+    pickIndex = new SplatPickIndex(positions, covariances, indices.subarray(0, eligible));
     // CPU picking and the texture share these exact bytes; no geometry attribute is needed.
     // Three's WebGPU backend supports byte RedFormat, not byte RedIntegerFormat.
     partIdLookup = new DataTexture(partIds, width, height, RedFormat, UnsignedByteType);

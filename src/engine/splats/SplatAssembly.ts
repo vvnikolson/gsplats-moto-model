@@ -1,10 +1,10 @@
 import { Sphere, Vector3, type Vector2, type Node } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { AnnotationObservation, HighlightState, PartFocusTarget } from './contracts.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT } from './contracts.ts';
+import type { HighlightState } from '../contracts.ts';
+import type { PartFocusTarget } from '../core/CameraRig.ts';
 import type { PerspectiveCamera } from 'three/webgpu';
-import { PartAnnotations } from './PartAnnotations.ts';
+import { AnnotationSensor } from '../passes/sensors/AnnotationSensor.ts';
 import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
@@ -17,12 +17,16 @@ export class SplatAssembly<K extends string> {
     selected: uniform(0, 'uint'),
   });
   #compiled: CompiledSplatAssembly<K>;
-  #annotations: PartAnnotations<K>;
+  readonly annotationSensor: AnnotationSensor<K>;
   #disposed = false;
   #pickQuery: CameraSplatPickQuery;
 
   /** Takes ownership of compiled data only if construction succeeds. */
-  constructor(compiled: CompiledSplatAssembly<K>, camera: PerspectiveCamera) {
+  constructor(
+    compiled: CompiledSplatAssembly<K>,
+    camera: PerspectiveCamera,
+    onError: (error: unknown) => void = console.error,
+  ) {
     this.#compiled = compiled;
     this.object = new GaussianSplat(compiled.mergedGeometry);
     const partId = this.partIdNode(this.object.sourceIndexNode);
@@ -47,13 +51,13 @@ export class SplatAssembly<K extends string> {
     this.object.scale.setScalar(transform.scale ?? 1);
     this.object.updateMatrixWorld(true);
     this.#pickQuery = new CameraSplatPickQuery(camera, this.object);
-    this.#annotations = new PartAnnotations({
+    this.annotationSensor = new AnnotationSensor({
       compiled,
       object: this.object,
       camera,
       pick: (ndc) => this.pick(ndc),
       now: () => performance.now(),
-      onError: (error) => reportError(error),
+      onError,
     });
   }
 
@@ -84,18 +88,6 @@ export class SplatAssembly<K extends string> {
     const hit = this.#compiled.pickIndex.firstHit(this.#pickQuery);
     // Noninteractive hits still occlude parts on the far side.
     return hit === null ? null : this.#compiled.partKeyAt(hit);
-  }
-
-  /** Observes the rendered pose through the canonical picker, with bounded sampling. */
-  observeAnnotations(timeMs: number): AnnotationObservation<K> {
-    return this.#disposed
-      ? Object.freeze({ snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: null })
-      : this.#annotations.observe(timeMs);
-  }
-
-  /** Ends an observation epoch when the viewport becomes hidden. */
-  resetAnnotations(): void {
-    this.#annotations.reset();
   }
 
   /** Copies the complete splat bounds into target in current world coordinates. */
@@ -136,6 +128,7 @@ export class SplatAssembly<K extends string> {
       return;
     }
     this.#disposed = true;
+    this.annotationSensor.dispose();
     this.object.removeFromParent();
     this.object.geometry.dispose();
     this.object.material.dispose();

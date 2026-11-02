@@ -1,4 +1,4 @@
-import type { ViewerDiagnosticsOptions } from '../viewer/contracts.ts';
+import type { ViewerDiagnosticsOptions } from '../engine/core/SplatViewer.ts';
 
 /** Resolves the URL opt-in without loading the addon. Available in dev and production. */
 export function resolveViewerDiagnostics(search: string): ViewerDiagnosticsOptions | undefined {

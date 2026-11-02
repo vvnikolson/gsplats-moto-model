@@ -1,31 +1,30 @@
+import type { ViewerDiagnosticsOptions, InspectorFactory } from '../src/engine/core/SplatViewer.ts';
 import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test, type TestContext } from 'node:test';
 import * as THREE from 'three/webgpu';
-import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
-import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
+import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
+import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
 import type {
   OutlineFilter,
   OutlineGraph,
   OutlineSource,
-} from '../src/viewer/outline/contracts.ts';
+} from '../src/engine/passes/outline/contracts.ts';
 import { computed, shallowRef, watch } from 'vue';
 import {
   SplatFramePipeline,
   type SplatFramePipelineOptions,
-} from '../src/viewer/SplatFramePipeline.ts';
+} from '../src/engine/pipeline/SplatFramePipeline.ts';
 import type {
   AssemblyManifest,
   HighlightState,
   PartPointerEvent,
-  PartFocusTarget,
-  InspectorFactory,
-  ViewerDiagnosticsOptions,
   AnnotationSnapshot,
   AnnotationObservation,
-} from '../src/viewer/contracts.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/viewer/contracts.ts';
+} from '../src/engine/contracts.ts';
+import type { PartFocusTarget } from '../src/engine/core/CameraRig.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/contracts.ts';
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -103,8 +102,12 @@ class Model {
   nextAnnotationUpdateAt: number | null = null;
   observationTimes: number[] = [];
   annotationView: { world: THREE.Matrix4; projection: THREE.Matrix4 } | null = null;
-  readonly annotationSourceId = Symbol('model');
+  readonly annotationSourceId = crypto.randomUUID();
   annotationSnapshot: AnnotationSnapshot<MotoPartKey> = EMPTY_ANNOTATION_SNAPSHOT;
+  readonly annotationSensor = {
+    project: (timeMs: number) => this.observeAnnotations(timeMs),
+    reset: () => this.resetAnnotations(),
+  };
   resetAnnotations() {
     this.annotationView = null;
   }
@@ -152,10 +155,7 @@ class Renderer {
   static instances: Renderer[] = [];
   static nextInit: Promise<void> = Promise.resolve();
   static deferCompile = false;
-  readonly domElement = Object.assign(new EventTarget(), {
-    remove: () => this.removals++,
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-  });
+  readonly domElement: HTMLCanvasElement;
   readonly initialization = Renderer.nextInit;
   readonly preparations: ReturnType<typeof deferred<void>>[] = [];
   loop: ((timeMs?: number) => void) | null = null;
@@ -171,7 +171,11 @@ class Renderer {
   pixelRatio = 1;
   inspector: THREE.InspectorBase | null = null;
   #initialized = false;
-  constructor() {
+  constructor({ canvas }: { canvas: HTMLCanvasElement }) {
+    this.domElement = canvas;
+    canvas.remove = () => {
+      this.removals++;
+    };
     Renderer.instances.push(this);
   }
   async init() {
@@ -251,6 +255,16 @@ class Controls extends THREE.EventDispatcher<{ change: {}; start: {}; end: {} }>
     }
     return changed;
   }
+  input(command: { type: string }) {
+    if (command.type === 'start' || command.type === 'end') {
+      this.dispatchEvent({ type: command.type });
+    } else {
+      this.dispatchEvent({ type: 'change' });
+    }
+  }
+  cancel() {
+    this.changes.length = 0;
+  }
   dispose() {}
   disconnect() {
     this.changes.length = 0;
@@ -275,18 +289,32 @@ class FramePipeline extends SplatFramePipeline {
     this.#dependencies.renderer.render(this.#dependencies.scene, this.#dependencies.camera);
   }
 }
-mock.module('../src/viewer/SplatFramePipeline.ts', {
+mock.module('../src/engine/pipeline/SplatFramePipeline.ts', {
   namedExports: { SplatFramePipeline: FramePipeline },
 });
 mock.module('three/webgpu', { namedExports: { ...THREE, WebGPURenderer: Renderer } });
-mock.module('three/addons/controls/OrbitControls.js', {
-  namedExports: { OrbitControls: Controls },
+mock.module('../src/engine/core/OrbitNavigation.ts', {
+  namedExports: { OrbitNavigation: Controls },
 });
-mock.module('../src/viewer/AssemblyLoader.ts', {
+mock.module('../src/engine/splats/AssemblyLoader.ts', {
   namedExports: { AssemblyLoader: Loader, SPZGeometrySource: class {} },
 });
-mock.module('../src/viewer/SplatAssembly.ts', { namedExports: { SplatAssembly: Model } });
-const { SplatViewer } = await import('../src/viewer/SplatViewer.ts');
+mock.module('../src/engine/splats/SplatAssembly.ts', { namedExports: { SplatAssembly: Model } });
+const { CanvasViewer: SplatViewer } = await import('../src/workspace/CanvasViewer.ts');
+const savedDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+Object.defineProperty(globalThis, 'document', {
+  configurable: true,
+  value: {
+    createElement: () =>
+      Object.assign(new EventTarget(), {
+        ownerDocument: new EventTarget(),
+        setPointerCapture() {},
+        releasePointerCapture() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+        remove() {},
+      }),
+  },
+});
 const savedWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const savedObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
 class Observer {
@@ -305,6 +333,11 @@ Object.defineProperty(globalThis, 'ResizeObserver', {
   value: Observer,
 });
 after(() => {
+  if (savedDocument) {
+    Object.defineProperty(globalThis, 'document', savedDocument);
+  } else {
+    Reflect.deleteProperty(globalThis, 'document');
+  }
   if (savedWindow) {
     Object.defineProperty(globalThis, 'window', savedWindow);
   } else {
@@ -957,6 +990,10 @@ function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
     ...overrides,
   });
   element.dispatchEvent(event);
+  // Real pointer releases bubble from the canvas to its document.
+  if (type === 'pointerup' && 'ownerDocument' in element) {
+    (element.ownerDocument as EventTarget).dispatchEvent(event);
+  }
 }
 
 test('a stationary press preserves hover and requests no frame; release queries the click once', async (t) => {

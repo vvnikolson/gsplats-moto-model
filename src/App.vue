@@ -16,9 +16,9 @@ import AnnotationControls from './components/AnnotationControls.vue';
 import { AnnotationSettings } from './annotations/AnnotationSettings';
 import PartAnnotations from './components/PartAnnotations.vue';
 import { createOutlineSelections } from './outline/catalog';
-import { OutlineStyle } from './viewer/outline/OutlineStyle';
+import { OutlineStyle } from './engine/passes/outline/OutlineStyle';
 import { resolveViewerDiagnostics } from './profiling/threeInspector';
-import type { HighlightState, PartPointerEvent } from './viewer/contracts';
+import type { HighlightState, PartPointerEvent } from './engine/contracts';
 
 /** Actual hover producers own separate inputs; the displayed highlight is derived. */
 interface WorkspaceInteraction {

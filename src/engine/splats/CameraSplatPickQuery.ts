@@ -5,7 +5,6 @@ import {
   type Object3D,
   type PerspectiveCamera,
   type Vector2,
-  type Vector3,
 } from 'three/webgpu';
 import type { SplatPickQuery } from './SplatPickIndex.ts';
 
@@ -35,11 +34,11 @@ export class CameraSplatPickQuery implements SplatPickQuery {
     this.ray.applyMatrix4(this.#inverseWorld);
   }
 
-  containsCenter(point: Vector3): boolean {
+  readonly containsCenter = (x: number, y: number, z: number): boolean => {
     const m = this.#modelView.elements;
-    const depth = -(m[2]! * point.x + m[6]! * point.y + m[10]! * point.z + m[14]!);
+    const depth = -(m[2]! * x + m[6]! * y + m[10]! * z + m[14]!);
     // GaussianSplat draws a screen-facing footprint at its center's depth and
     // rejects centers at depth <= 0.01, regardless of the ellipsoid's surface.
     return depth > 0.01 && depth >= this.#camera.near && depth <= this.#camera.far;
-  }
+  };
 }

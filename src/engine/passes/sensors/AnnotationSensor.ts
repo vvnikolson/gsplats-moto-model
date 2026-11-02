@@ -1,4 +1,5 @@
 import {
+  Box3,
   Matrix4,
   Sphere,
   Vector2,
@@ -7,22 +8,23 @@ import {
   type Object3D,
   type PerspectiveCamera,
 } from 'three/webgpu';
-import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
-import { AnnotationCoverage } from './AnnotationCoverage.ts';
+import type { CompiledSplatAssembly } from '../../splats/CompiledSplatAssembly.ts';
+import { BoxCoverageProjector } from '../../../math/box-projection.ts';
+import type { Point2 } from '../../../math/polygon.ts';
 import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationObservation,
   type AnnotationSnapshot,
   type AnnotationPart,
   type RegionAnnotation,
-} from './contracts.ts';
+} from '../../contracts.ts';
 
 const SAMPLE_INTERVAL_MS = 50;
 const SAMPLE_BUDGET_MS = 1;
 const PARTS_PER_TICK = 2;
 
 /** Fixed capabilities for one assembly; pointer and visibility queries share pick. */
-export interface PartAnnotationsOptions<K extends string> {
+export interface AnnotationSensorOptions<K extends string> {
   readonly compiled: CompiledSplatAssembly<K>;
   readonly object: Object3D;
   readonly camera: PerspectiveCamera;
@@ -52,10 +54,12 @@ interface AnnotationView {
 }
 
 /** Projects fixed anchors and spreads complete part measurements across ticks. */
-export class PartAnnotations<K extends string> {
-  readonly #options: PartAnnotationsOptions<K>;
-  readonly #coverage: AnnotationCoverage<K>;
-  readonly #sourceId = Symbol('annotation-source');
+export class AnnotationSensor<K extends string> {
+  #state: 'active' | 'disposed' = 'active';
+  readonly #options: AnnotationSensorOptions<K>;
+  readonly #coverageProjector = new BoxCoverageProjector();
+  readonly #coverageBox = new Box3();
+  readonly #sourceId = crypto.randomUUID();
   #parts: VisibilityMeasurement<K>[];
   #view: AnnotationView | null = null;
   #revision = 0;
@@ -67,9 +71,8 @@ export class PartAnnotations<K extends string> {
   #clip = new Vector4();
   #ndc = new Vector2();
 
-  constructor(options: PartAnnotationsOptions<K>) {
+  constructor(options: AnnotationSensorOptions<K>) {
     this.#options = options;
-    this.#coverage = new AnnotationCoverage(options.compiled, options.object, options.camera);
     this.#parts = [];
     for (const [partKey] of options.compiled.parts) {
       if (options.compiled.getPartAnnotationRegionCount(partKey) > 0) {
@@ -99,8 +102,17 @@ export class PartAnnotations<K extends string> {
     }));
   }
 
+  /** Ends access to assembly resources; late observations return the empty snapshot. */
+  dispose(): void {
+    this.reset();
+    this.#state = 'disposed';
+  }
+
   /** Uses the rendered pose. A sampling deadline never requests a GPU draw. */
-  observe(timeMs: number): AnnotationObservation<K> {
+  project(timeMs: number): AnnotationObservation<K> {
+    if (this.#state === 'disposed') {
+      return { snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: null };
+    }
     const { object, camera, now, onError } = this.#options;
     object.updateWorldMatrix(true, false);
     let changed = this.#captureView();
@@ -151,6 +163,26 @@ export class PartAnnotations<K extends string> {
       snapshot: this.#snapshot,
       nextUpdateAt: next === Infinity ? null : next,
     });
+  }
+
+  /** Coverage and anchors use the same committed model-view matrix. */
+  #projectCoverage(): readonly (readonly Point2[])[] {
+    const { compiled, camera } = this.#options;
+    const polygons: (readonly Point2[])[] = [];
+    for (let index = 0; index < compiled.annotationCoverageCount; index++) {
+      compiled.copyAnnotationCoverageBox(index, this.#coverageBox);
+      const polygon = this.#coverageProjector.project(
+        this.#coverageBox,
+        this.#modelView.elements,
+        camera.projectionMatrix.elements,
+        Math.max(0.01, camera.near),
+        camera.far,
+      );
+      if (polygon.length >= 3) {
+        polygons.push(Object.freeze(polygon.map((point) => Object.freeze(point))));
+      }
+    }
+    return Object.freeze(polygons);
   }
 
   #captureView(): boolean {
@@ -270,7 +302,7 @@ export class PartAnnotations<K extends string> {
     return Object.freeze({
       sourceId: this.#sourceId,
       parts: Object.freeze(parts),
-      coverage: parts.length > 0 ? this.#coverage.project() : Object.freeze([]),
+      coverage: parts.length > 0 ? this.#projectCoverage() : Object.freeze([]),
       modelCenter,
     });
   }

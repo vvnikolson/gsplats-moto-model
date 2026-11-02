@@ -1,6 +1,6 @@
 import { Color, type Node } from 'three/webgpu';
 import { uniform, vec4 } from 'three/tsl';
-import { createChangeSignal } from '../../shared/changeSignal.ts';
+import { createChangeSignal } from '../../../shared/changeSignal.ts';
 
 /** Shared appearance. Changing the filter never changes or duplicates this color. */
 export class OutlineStyle {

@@ -11,8 +11,8 @@ import {
   Scene,
 } from 'three/webgpu';
 import { rtt, vec2, vec4 } from 'three/tsl';
-import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
-import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
+import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
+import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
 import { pyramidLevelSize } from '../src/math/geometry.ts';
 
 function check(condition, message) {

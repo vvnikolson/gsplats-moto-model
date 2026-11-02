@@ -1,8 +1,8 @@
 import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { InteractionController } from '../src/viewer/InteractionController.ts';
-import type { PartPointerEvent } from '../src/viewer/contracts.ts';
+import { InteractionController } from '../src/workspace/InteractionController.ts';
+import type { PartPointerEvent } from '../src/engine/contracts.ts';
 
 function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
   const event = new Event(type);

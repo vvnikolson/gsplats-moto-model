@@ -1,5 +1,5 @@
 import type { Node, TextureNode } from 'three/webgpu';
-import type { UnsubscribeFn } from '../contracts.ts';
+import type { UnsubscribeFn } from '../../contracts.ts';
 
 /** Borrowed fields from one scene draw. RG always means [hover, selection]. */
 export interface OutlineSource {

@@ -13,10 +13,11 @@
 
 <script setup vapor lang="ts" generic="K extends string">
 import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue';
-import { SplatViewer } from '@/viewer/SplatViewer';
-import { EMPTY_ANNOTATION_SNAPSHOT } from '@/viewer/contracts';
-import type { OutlineFilter } from '@/viewer/outline/contracts';
-import type { OutlineStyle } from '@/viewer/outline/OutlineStyle';
+import type { ViewerDiagnosticsOptions } from '@/engine/core/SplatViewer';
+import { CanvasViewer } from '@/workspace/CanvasViewer';
+import { EMPTY_ANNOTATION_SNAPSHOT } from '@/engine/contracts';
+import type { OutlineFilter } from '@/engine/passes/outline/contracts';
+import type { OutlineStyle } from '@/engine/passes/outline/OutlineStyle';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
@@ -24,8 +25,7 @@ import type {
   AnnotationSnapshot,
   PartPointerEvent,
   UnsubscribeFn,
-  ViewerDiagnosticsOptions,
-} from '@/viewer/contracts';
+} from '@/engine/contracts';
 
 /** Connects an application-owned assembly and highlight state to the viewer. */
 const props = defineProps<{
@@ -52,7 +52,7 @@ const containerRef = useTemplateRef<HTMLDivElement>('containerRef');
 const highlights = computed(() => props.highlights());
 const loadError = shallowRef<Error | null>(null);
 const annotationSnapshot = shallowRef<AnnotationSnapshot<K>>(EMPTY_ANNOTATION_SNAPSHOT);
-let viewer: SplatViewer<K> | null = null;
+let viewer: CanvasViewer<K> | null = null;
 let unsubscribe: UnsubscribeFn | null = null;
 let unsubscribeAnnotations: UnsubscribeFn | null = null;
 
@@ -67,7 +67,7 @@ onMounted(() => {
   if (!containerRef.value) {
     return;
   }
-  const instance = new SplatViewer<K>({
+  const instance = new CanvasViewer<K>({
     container: containerRef.value,
     navigationLimits: props.navigationLimits,
     outline: props.outline(),
@@ -99,7 +99,7 @@ onMounted(() => {
       try {
         await instance.loadAssembly(manifest);
       } catch (error: unknown) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
+        if (error instanceof Error && error.name === 'AbortError') {
           return;
         }
         loadError.value = error instanceof Error ? error : new Error(String(error));
@@ -124,6 +124,13 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   width: 100%;
+}
+
+.viewer :deep(canvas) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
 }
 
 .viewer-error {

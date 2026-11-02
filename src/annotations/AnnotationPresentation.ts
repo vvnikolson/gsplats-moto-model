@@ -1,4 +1,4 @@
-import type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from '../viewer/contracts.ts';
+import type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from '../engine/contracts.ts';
 import type { Point2 } from '../math/polygon.ts';
 import { AnnotationSettings, type AnnotationParameters } from './AnnotationSettings.ts';
 import {
@@ -63,7 +63,7 @@ function smoothstep(min: number, max: number, value: number): number {
 export class AnnotationPresentation<K extends string> {
   readonly #options: AnnotationPresentationOptions<K>;
   #states = new Map<K, PinState>();
-  #sourceId: symbol | null = null;
+  #sourceId: string | null = null;
   #parameters: Readonly<AnnotationParameters> | null = null;
 
   constructor(options: AnnotationPresentationOptions<K>) {

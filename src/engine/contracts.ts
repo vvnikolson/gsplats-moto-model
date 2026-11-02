@@ -1,19 +1,22 @@
-import type { InspectorBase, Sphere, Vector3 } from 'three/webgpu';
 import type { PolarLimits } from '../math/camera-flight.ts';
 import type { Point2 } from '../math/polygon.ts';
 
-/** Draw only after a request, or on every available animation tick. */
-export type RenderMode = 'on-demand' | 'continuous';
+/** Logical canvas size and device scale, supplied by the host. Zero size suspends drawing. */
+export interface RenderViewport {
+  readonly width: number;
+  readonly height: number;
+  readonly pixelRatio: number;
+}
 
-/** Creates one inspector after the renderer is ready. The renderer owns its cleanup. */
-export type InspectorFactory = () => InspectorBase;
+/** A committed camera frame, published before the GPU draw. */
+export interface EngineFrame {
+  readonly timeMs: number;
+  readonly interactive: boolean;
+}
 
-/** Fixed diagnostic dependencies for one viewer. Omit them for normal on-demand rendering. */
-export interface ViewerDiagnosticsOptions {
-  /** Continuous draws do not request extra camera or picking updates. */
-  readonly renderMode: RenderMode;
-  /** Loads the factory without creating an inspector or attaching UI. */
-  readonly loadInspector: () => Promise<InspectorFactory>;
+/** Invalidates host-side pointer projections without exposing the camera or scene. */
+export interface ViewChange {
+  readonly reason: 'navigation' | 'resize' | 'assembly';
 }
 
 /** Optional view tuning in the same local coordinates as the SPZ files. */
@@ -27,13 +30,11 @@ export interface PartViewPreset {
 /** Allowed orbit height, in radians measured down from the world's up axis. */
 export type CameraNavigationLimits = PolarLimits;
 
-/** A resolved view in world coordinates. The camera copies it when accepting a command. */
-export interface PartFocusTarget {
-  readonly bounds: Sphere;
-  /** Null lets the camera choose an outward view from the assembly center. */
-  readonly direction: Vector3 | null;
-  readonly distanceFactor: number;
-}
+/** Semantic camera input. Orbit and pan deltas use fractions of viewport height. */
+export type NavigationCommand =
+  | { readonly type: 'start' | 'end' }
+  | { readonly type: 'orbit' | 'pan'; readonly x: number; readonly y: number }
+  | { readonly type: 'dolly'; readonly scale: number };
 
 /** One SPZ file in shared local coordinates. K comes from the application. */
 export interface PartDescriptor<K extends string> {
@@ -94,7 +95,7 @@ export interface AnnotationPart<K extends string> {
 /** Immutable sensor output. Coverage polygons remain separate to preserve gaps. */
 export interface AnnotationSnapshot<K extends string> {
   /** Opaque assembly identity; a new source must not inherit old presentation state. */
-  readonly sourceId: symbol | null;
+  readonly sourceId: string | null;
   readonly parts: readonly AnnotationPart<K>[];
   /** Separate convex polygons in normalized canvas coordinates. */
   readonly coverage: readonly (readonly Point2[])[];

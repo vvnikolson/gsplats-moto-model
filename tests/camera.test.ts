@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { MathUtils, Sphere, Spherical, Vector3 } from 'three/webgpu';
-import { CameraRig } from '../src/viewer/CameraRig.ts';
-import type { PartFocusTarget } from '../src/viewer/contracts.ts';
+import { CameraRig, type CameraRigOptions } from '../src/engine/core/CameraRig.ts';
+import type { PartFocusTarget } from '../src/engine/core/CameraRig.ts';
+import { CanvasNavigation } from '../src/workspace/CanvasNavigation.ts';
 
-/** Only the DOM is substituted; these tests run the installed OrbitControls. */
+/** Browser surface only; camera motion runs through the real numeric navigation commands. */
 class Surface extends EventTarget {
   readonly ownerDocument = new EventTarget();
   readonly style = { touchAction: '', cursor: '' };
@@ -13,8 +14,32 @@ class Surface extends EventTarget {
   getRootNode() {
     return this.ownerDocument;
   }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 800, height: 600 };
+  }
   setPointerCapture() {}
   releasePointerCapture() {}
+}
+
+function createRig({
+  element,
+  ...options
+}: CameraRigOptions & { element: HTMLElement }): CameraRig {
+  const rig = new CameraRig(options);
+  const input = new CanvasNavigation(element as HTMLCanvasElement, (command) =>
+    rig.navigate(command),
+  );
+  const fit = rig.fitToSphere.bind(rig),
+    dispose = rig.dispose.bind(rig);
+  rig.fitToSphere = (bounds) => {
+    input.reset();
+    fit(bounds);
+  };
+  rig.dispose = () => {
+    input.dispose();
+    dispose();
+  };
+  return rig;
 }
 
 function pointer(target: EventTarget, type: string, x: number, button = 0) {
@@ -40,7 +65,7 @@ function wheel(surface: Surface, deltaY: number): void {
 for (const aspect of [0.25, 4 / 3, 4]) {
   test(`framing contains the full sphere at aspect ${aspect}`, (t) => {
     const surface = new Surface();
-    const rig = new CameraRig({
+    const rig = createRig({
       element: surface as unknown as HTMLElement,
       invalidate: () => {},
       onInteractivityChange: () => {},
@@ -75,13 +100,13 @@ for (const button of [0, 1, 2]) {
   test(`framing cancels active input and residual inertia for mouse button ${button}`, (t) => {
     const surface = new Surface();
     let changes = 0;
-    const rig = new CameraRig({
+    const rig = createRig({
       element: surface as unknown as HTMLElement,
       invalidate: () => changes++,
       onInteractivityChange: () => {},
     });
     const freshSurface = new Surface();
-    const fresh = new CameraRig({
+    const fresh = createRig({
       element: freshSurface as unknown as HTMLElement,
       invalidate: () => {},
       onInteractivityChange: () => {},
@@ -140,7 +165,7 @@ test('drag redraws are separate from interactivity changes', (t) => {
   const surface = new Surface();
   let invalidations = 0;
   const interactivity: boolean[] = [];
-  const rig = new CameraRig({
+  const rig = createRig({
     element: surface as unknown as HTMLElement,
     invalidate: () => invalidations++,
     onInteractivityChange: () => interactivity.push(rig.isInteractive),
@@ -168,7 +193,7 @@ test('drag redraws are separate from interactivity changes', (t) => {
 test('framing publishes one redraw after the final camera pose is ready', (t) => {
   const surface = new Surface();
   const freshSurface = new Surface();
-  const fresh = new CameraRig({
+  const fresh = createRig({
     element: freshSurface as unknown as HTMLElement,
     invalidate: () => {},
     onInteractivityChange: () => {},
@@ -178,7 +203,7 @@ test('framing publishes one redraw after the final camera pose is ready', (t) =>
   fresh.fitToSphere(bounds);
   const redraws: { position: Vector3; world: Vector3; interactive: boolean }[] = [];
   const interactivity: boolean[] = [];
-  const rig = new CameraRig({
+  const rig = createRig({
     element: surface as unknown as HTMLElement,
     invalidate: () =>
       redraws.push({
@@ -222,7 +247,7 @@ function focusTarget(
 function flightSetup(t: TestContext) {
   const surface = new Surface();
   const changes: boolean[] = [];
-  const rig = new CameraRig({
+  const rig = createRig({
     element: surface as unknown as HTMLElement,
     limits: sideLimits,
     invalidate: () => {},

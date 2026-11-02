@@ -14,12 +14,12 @@ import {
   UnsignedByteType,
   Vector3,
 } from 'three/webgpu';
-import { AssemblyLoader, SPZGeometrySource } from '../src/viewer/AssemblyLoader.ts';
-import { compileSplatAssembly } from '../src/viewer/CompiledSplatAssembly.ts';
-import { PartRegistry } from '../src/viewer/PartRegistry.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
-import { SplatPickIndex } from '../src/viewer/SplatPickIndex.ts';
-import type { AssemblyManifest } from '../src/viewer/contracts.ts';
+import { AssemblyLoader, SPZGeometrySource } from '../src/engine/splats/AssemblyLoader.ts';
+import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
+import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
+import { SplatPickIndex } from '../src/engine/splats/SplatPickIndex.ts';
+import type { AssemblyManifest } from '../src/engine/contracts.ts';
 
 const manifest: AssemblyManifest<MotoPartKey> = {
   parts: [

@@ -2,8 +2,9 @@ import '../src/main.ts';
 import { createApp, h, nextTick, shallowRef, vaporInteropPlugin } from 'vue';
 import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
 import { motoAssembly } from '../src/assemblies/moto.ts';
-import { AssemblyLoader, SPZGeometrySource } from '../src/viewer/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
+import { AssemblyLoader, SPZGeometrySource } from '../src/engine/splats/AssemblyLoader.ts';
+import { AnnotationSensor } from '../src/engine/passes/sensors/AnnotationSensor.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { AnnotationPresentation } from '../src/annotations/AnnotationPresentation.ts';
 import { AnnotationSettings } from '../src/annotations/AnnotationSettings.ts';
 import PartAnnotations from '../src/components/PartAnnotations.vue';
@@ -96,7 +97,7 @@ async function checkComponent() {
     { key: 'front', label: 'Front label' },
     { key: 'back', label: 'Back label' },
   ]);
-  const sourceId = Symbol();
+  const sourceId = crypto.randomUUID();
   const raw = (front = region(), back = region(0, 1, 0.9)) => ({
     sourceId,
     parts: [
@@ -257,7 +258,7 @@ async function checkRealAngles() {
       let observed;
       let ticks = 0;
       do {
-        observed = assembly.observeAnnotations((time += 50));
+        observed = assembly.annotationSensor.project((time += 50));
         check(++ticks <= 20, 'Real assembly did not finish sampling.');
       } while (observed.nextUpdateAt !== null);
       const crash = observed.snapshot.parts.find((part) => part.partKey === 'crash_bars');
@@ -289,8 +290,8 @@ async function checkRealAngles() {
 
 async function run() {
   const originalObserve = Object.getOwnPropertyDescriptor(
-    SplatAssembly.prototype,
-    'observeAnnotations',
+    AnnotationSensor.prototype,
+    'project',
   ).value;
   const originalPick = Object.getOwnPropertyDescriptor(SplatAssembly.prototype, 'pick').value;
   let active = false,
@@ -317,7 +318,7 @@ async function run() {
     }
     return Reflect.apply(originalPick, this, args);
   };
-  SplatAssembly.prototype.observeAnnotations = function (...args) {
+  AnnotationSensor.prototype.project = function (...args) {
     rays = 0;
     active = true;
     const started = performance.now();
@@ -445,7 +446,7 @@ async function run() {
     };
   } finally {
     AnnotationPresentation.prototype.advance = originalAdvance;
-    SplatAssembly.prototype.observeAnnotations = originalObserve;
+    AnnotationSensor.prototype.project = originalObserve;
     SplatAssembly.prototype.pick = originalPick;
   }
 }

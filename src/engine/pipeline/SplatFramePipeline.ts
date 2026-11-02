@@ -20,9 +20,9 @@ import {
 } from 'three/webgpu';
 import { max, mix, output, pass, uv, vec4 } from 'three/tsl';
 import { SplatMRT } from './SplatMRT.ts';
-import type { UnsubscribeFn } from './contracts.ts';
-import type { OutlineFilter, OutlineGraph, OutlineSource } from './outline/contracts.ts';
-import type { OutlineStyle } from './outline/OutlineStyle.ts';
+import type { UnsubscribeFn } from '../contracts.ts';
+import type { OutlineFilter, OutlineGraph, OutlineSource } from '../passes/outline/contracts.ts';
+import type { OutlineStyle } from '../passes/outline/OutlineStyle.ts';
 
 /** Fixed dependencies for the scene pass and highlight composite. */
 export interface SplatFramePipelineOptions {
@@ -161,7 +161,7 @@ export class SplatFramePipeline {
     const task = this.#queue.then(async () => {
       signal.throwIfAborted();
       if (this.#state === 'disposed') {
-        throw new DOMException('Frame pipeline is disposed.', 'AbortError');
+        throw Object.assign(new Error('Frame pipeline is disposed.'), { name: 'AbortError' });
       }
       const { renderer, scene, camera } = this.#options;
       const target = renderer.getRenderTarget();

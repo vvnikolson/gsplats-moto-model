@@ -9,9 +9,9 @@ import {
   Scene,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
-import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
-import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
+import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
+import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
+import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
 
 /** Only GPU compilation is replaced. Layout ownership and preparation are production code. */
 function rendererFixture() {

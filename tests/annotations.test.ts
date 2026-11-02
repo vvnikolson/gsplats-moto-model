@@ -12,13 +12,15 @@ import {
   WebGPUCoordinateSystem,
   WebGLCoordinateSystem,
 } from 'three/webgpu';
-import { compileAnnotationProbes } from '../src/viewer/annotationProbes.ts';
-import { compileSplatAssembly } from '../src/viewer/CompiledSplatAssembly.ts';
-import { PartRegistry } from '../src/viewer/PartRegistry.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
-import { PartAnnotations, type PartAnnotationsOptions } from '../src/viewer/PartAnnotations.ts';
-import { type AnnotationSnapshot, EMPTY_ANNOTATION_SNAPSHOT } from '../src/viewer/contracts.ts';
-import { AnnotationCoverage } from '../src/viewer/AnnotationCoverage.ts';
+import { compileAnnotationProbes } from '../src/engine/splats/annotationProbes.ts';
+import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
+import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
+import {
+  AnnotationSensor,
+  type AnnotationSensorOptions,
+} from '../src/engine/passes/sensors/AnnotationSensor.ts';
+import { type AnnotationSnapshot, EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/contracts.ts';
 
 function regions(snapshot: AnnotationSnapshot<string>) {
   return snapshot.parts.flatMap((part) =>
@@ -51,7 +53,7 @@ function camera(): PerspectiveCamera {
 function observer(
   t: TestContext,
   sources: ReadonlyMap<string, BufferGeometry>,
-  overrides: Partial<PartAnnotationsOptions<string>> = {},
+  overrides: Partial<AnnotationSensorOptions<string>> = {},
 ) {
   const compiled = compileSplatAssembly(
     sources,
@@ -70,7 +72,7 @@ function observer(
     onError: (error: unknown) => errors.push(error),
     ...overrides,
   };
-  const annotations = new PartAnnotations(options);
+  const annotations = new AnnotationSensor(options);
   t.after(() => {
     compiled.dispose();
     for (const source of sources.values()) {
@@ -168,9 +170,9 @@ test('sensor publishes all regional scores and projects anchors between sampling
       return mode === 0 ? (calls <= 8 ? 'part' : null) : null;
     },
   });
-  const first = regions(annotations.observe(0).snapshot)[0]!;
+  const first = regions(annotations.project(0).snapshot)[0]!;
   assert.equal(calls, 16);
-  assert.equal(regions(annotations.observe(0).snapshot).length, 4);
+  assert.equal(regions(annotations.project(0).snapshot).length, 4);
   const anchor = compiled.copyPartAnnotationAnchor('part', 0, new Vector3())!.project(view);
   compiled.forEachPartAnnotationProbe('part', 0, (...args) => {
     assert.equal(args.length, 1, 'owned arrays must not escape through callback arguments');
@@ -181,12 +183,12 @@ test('sensor publishes all regional scores and projects anchors between sampling
   view.position.x += 0.2;
   view.lookAt(0, 0, 0);
   view.updateMatrixWorld();
-  const between = annotations.observe(10);
+  const between = annotations.project(10);
   assert.equal(calls, 0);
   assert.equal(regions(between.snapshot).length, 4);
   assert.notEqual(regions(between.snapshot)[0]!.u, first.u);
   assert.equal(between.nextUpdateAt, 50);
-  const final = annotations.observe(50);
+  const final = annotations.project(50);
   assert.equal(calls, 16);
   assert.ok(regions(final.snapshot).every((region) => region.visibility === 0));
   assert.equal(final.nextUpdateAt, null);
@@ -206,24 +208,24 @@ test('round-robin caps two complete parts, catches up after stopping and then sl
   });
   for (const time of [0, 8, 16, 24]) {
     const before = rays.length;
-    const result = annotations.observe(time);
+    const result = annotations.project(time);
     assert.ok(rays.length - before <= 2);
     assert.equal(result.nextUpdateAt, time === 24 ? null : time);
   }
   assert.equal(rays.length, 7);
-  annotations.observe(30);
+  annotations.project(30);
   assert.equal(rays.length, 7);
   view.position.x += 0.1;
   view.updateMatrixWorld();
-  assert.equal(annotations.observe(32).nextUpdateAt, 50);
+  assert.equal(annotations.project(32).nextUpdateAt, 50);
   for (const time of [50, 58, 66, 74]) {
-    annotations.observe(time);
+    annotations.project(time);
   }
   assert.equal(rays.length, 14);
-  assert.equal(annotations.observe(100).nextUpdateAt, null);
+  assert.equal(annotations.project(100).nextUpdateAt, null);
   assert.equal(rays.length, 14);
   annotations.reset();
-  annotations.observe(101);
+  annotations.project(101);
   assert.equal(rays.length, 16, 'restoration starts a new epoch immediately');
 });
 
@@ -247,7 +249,7 @@ test('a slow part completes atomically and stops the tick before the next part',
       },
     },
   );
-  const result = annotations.observe(0);
+  const result = annotations.project(0);
   assert.equal(rays, 16);
   assert.deepEqual(
     result.snapshot.parts.map((part) => part.partKey),
@@ -274,22 +276,22 @@ test('a failed query preserves the whole previous measurement and respects retry
       },
     },
   );
-  const first = regions(annotations.observe(0).snapshot)[0]!;
+  const first = regions(annotations.project(0).snapshot)[0]!;
   fail = true;
   calls = 0;
   view.position.x += 0.1;
   view.updateMatrixWorld();
-  const failed = annotations.observe(50);
+  const failed = annotations.project(50);
   assert.equal(regions(failed.snapshot).length, 4);
   const expected = compiled.copyPartAnnotationAnchor('part', 0, new Vector3())!.project(view);
   assert.equal(regions(failed.snapshot)[0]!.u, (expected.x + 1) / 2);
   assert.equal(regions(failed.snapshot)[0]!.partKey, first.partKey);
   assert.equal(failed.nextUpdateAt, 100);
   assert.equal(errors.length, 1);
-  annotations.observe(75);
+  annotations.project(75);
   assert.equal(calls, 8);
   fail = false;
-  assert.equal(annotations.observe(100).nextUpdateAt, null);
+  assert.equal(annotations.project(100).nextUpdateAt, null);
 });
 
 for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
@@ -317,17 +319,19 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       part.dispose();
     });
     assert.ok(
-      regions(assembly.observeAnnotations(0).snapshot).every((region) => region.visibility === 0),
+      regions(assembly.annotationSensor.project(0).snapshot).every(
+        (region) => region.visibility === 0,
+      ),
     );
     view.position.z = -5;
     view.lookAt(0, 0, 0);
     view.updateMatrixWorld();
-    assert.equal(regions(assembly.observeAnnotations(50).snapshot)[0]!.partKey, 'part');
+    assert.equal(regions(assembly.annotationSensor.project(50).snapshot)[0]!.partKey, 'part');
     view.far = 1;
     view.updateProjectionMatrix();
-    assert.deepEqual(regions(assembly.observeAnnotations(100).snapshot), []);
+    assert.deepEqual(regions(assembly.annotationSensor.project(100).snapshot), []);
     assembly.dispose();
-    assert.deepEqual(assembly.observeAnnotations(150), {
+    assert.deepEqual(assembly.annotationSensor.project(150), {
       snapshot: EMPTY_ANNOTATION_SNAPSHOT,
       nextUpdateAt: null,
     });
@@ -369,7 +373,7 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       });
       const projected = new Vector3(...point(partDepth)).project(view);
       assert.equal(assembly.pick(new Vector2(projected.x, projected.y)), expected);
-      const observed = regions(assembly.observeAnnotations(0).snapshot);
+      const observed = regions(assembly.annotationSensor.project(0).snapshot);
       if (partDepth < 1 || partDepth > 3) {
         assert.deepEqual(observed, []);
       } else {
@@ -402,7 +406,7 @@ test('world transforms, depth and off-screen coordinates follow the rendered geo
   view.position.copy(point).add(new Vector3(0, 0, 5));
   view.lookAt(point);
   view.updateMatrixWorld();
-  const pin = regions(annotations.observe(0).snapshot)[0]!;
+  const pin = regions(annotations.project(0).snapshot)[0]!;
   assert.ok(Math.abs(pin.u - 0.5) < 1e-8 && Math.abs(pin.v - 0.5) < 1e-8);
   const bounds = compiled.getLocalBounds(new Sphere()).applyMatrix4(object.matrixWorld);
   const anchorDepth = -point.clone().applyMatrix4(view.matrixWorldInverse).z;
@@ -413,7 +417,7 @@ test('world transforms, depth and off-screen coordinates follow the rendered geo
   parent.position.x += 5;
   parent.updateMatrixWorld(true);
   assert.deepEqual(
-    regions(annotations.observe(10).snapshot),
+    regions(annotations.project(10).snapshot),
     [],
     'off-screen anchors disappear rather than clamp to an edge',
   );
@@ -426,10 +430,10 @@ test('the renderer minimum center depth applies even when near is smaller', (t) 
     camera: view,
     pick: () => 'part',
   });
-  assert.deepEqual(regions(annotations.observe(0).snapshot), []);
+  assert.deepEqual(regions(annotations.project(0).snapshot), []);
   view.position.z = 0.02;
   view.updateMatrixWorld();
-  assert.equal(regions(annotations.observe(50).snapshot)[0]!.partKey, 'part');
+  assert.equal(regions(annotations.project(50).snapshot)[0]!.partKey, 'part');
 });
 
 test('center clipping stays in camera space under a nonuniform parent transform', (t) => {
@@ -468,12 +472,14 @@ test('center clipping stays in camera space under a nonuniform parent transform'
   view.updateMatrixWorld();
   assert.equal(assembly.pick(new Vector2()), null);
   assert.ok(
-    regions(assembly.observeAnnotations(0).snapshot).every((region) => region.visibility === 0),
+    regions(assembly.annotationSensor.project(0).snapshot).every(
+      (region) => region.visibility === 0,
+    ),
   );
   view.near *= 1.2;
   view.updateProjectionMatrix();
   assert.equal(assembly.pick(new Vector2()), 'part');
-  assert.equal(regions(assembly.observeAnnotations(50).snapshot)[0]!.partKey, 'part');
+  assert.equal(regions(assembly.annotationSensor.project(50).snapshot)[0]!.partKey, 'part');
 });
 
 test('lateral distance and camera dolly do not distort normalized depth', (t) => {
@@ -485,12 +491,12 @@ test('lateral distance and camera dolly do not distort normalized depth', (t) =>
     ]),
     { pick: (ndc) => (ndc.x < 0 ? 'a' : 'b') },
   );
-  const first = regions(annotations.observe(0).snapshot);
+  const first = regions(annotations.project(0).snapshot);
   assert.equal(first[0]!.depth, 0.5);
   assert.equal(first[1]!.depth, 0.5);
   view.position.z = 10;
   view.updateMatrixWorld();
-  const second = regions(annotations.observe(10).snapshot);
+  const second = regions(annotations.project(10).snapshot);
   assert.equal(second[0]!.depth, 0.5);
   assert.equal(second[1]!.depth, 0.5);
   assert.ok(second.every((region, index) => region.cameraDistance > first[index]!.cameraDistance));
@@ -511,7 +517,7 @@ test('three open neighbours keep a region visible while its fixed anchor is bloc
     }
   });
   assert.equal(open.size, 3);
-  const observed = regions(annotations.observe(0).snapshot);
+  const observed = regions(annotations.project(0).snapshot);
   assert.equal(observed.length, 4);
   assert.equal(observed[0]!.visibility, 0.75);
   assert.equal(observed[0]!.u, (anchor.x + 1) / 2);
@@ -530,17 +536,17 @@ test('raw scores change without UI selection, and every projected region stays a
       },
     },
   );
-  const first = annotations.observe(0).snapshot;
+  const first = annotations.project(0).snapshot;
   assert.deepEqual(
     first.parts[0]!.regions.map((region) => region.visibility),
     scores,
   );
-  assert.equal(annotations.observe(10).snapshot, first);
+  assert.equal(annotations.project(10).snapshot, first);
   scores = [0.5, 0.75, 0.25, 1];
   calls = 0;
   view.position.z += 0.01;
   view.updateMatrixWorld();
-  const next = annotations.observe(50).snapshot;
+  const next = annotations.project(50).snapshot;
   assert.equal(next.sourceId, first.sourceId);
   assert.deepEqual(
     next.parts[0]!.regions.map((region) => region.visibility),
@@ -552,14 +558,14 @@ test('raw scores change without UI selection, and every projected region stays a
 
 test('closed parts keep fresh projections and coverage for presentation fading', (t) => {
   const { annotations, view } = observer(t, new Map([['part', geometry([0, 0, 0])]]));
-  const first = annotations.observe(0).snapshot;
+  const first = annotations.project(0).snapshot;
   view.position.x += 0.1;
   view.updateMatrixWorld();
-  const next = annotations.observe(10).snapshot;
+  const next = annotations.project(10).snapshot;
   assert.equal(next.parts[0]!.regions[0]!.visibility, 0);
   assert.notEqual(next.parts[0]!.regions[0]!.u, first.parts[0]!.regions[0]!.u);
   assert.ok(next.coverage.length > 0);
-  assert.equal(annotations.observe(20).snapshot, next);
+  assert.equal(annotations.project(20).snapshot, next);
 });
 
 test('coverage includes faint splats and body, copies its boxes, and is capped at sixteen', (t) => {
@@ -602,11 +608,12 @@ for (const convention of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
     view.coordinateSystem = convention;
     view.updateProjectionMatrix();
     view.updateMatrixWorld();
-    const { compiled, object } = observer(t, new Map([['part', source]]), { camera: view });
+    const { annotations, object } = observer(t, new Map([['part', source]]), { camera: view });
     object.updateMatrixWorld();
-    const envelope = new AnnotationCoverage(compiled, object, view);
     assert.deepEqual(
-      envelope.project().map((polygon) => [...polygon].sort((a, b) => a.x - b.x || a.y - b.y)),
+      annotations
+        .project(0)
+        .snapshot.coverage.map((polygon) => [...polygon].sort((a, b) => a.x - b.x || a.y - b.y)),
       [
         [
           { x: 0, y: 0 },
@@ -618,9 +625,9 @@ for (const convention of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
     );
     object.position.z = 10;
     object.updateMatrixWorld();
-    assert.deepEqual(envelope.project(), []);
+    assert.deepEqual(annotations.project(0).snapshot.coverage, []);
     object.position.z = -10;
     object.updateMatrixWorld();
-    assert.deepEqual(envelope.project(), []);
+    assert.deepEqual(annotations.project(0).snapshot.coverage, []);
   });
 }

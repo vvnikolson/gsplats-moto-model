@@ -1,5 +1,5 @@
 <script setup vapor lang="ts">
-import type { PyramidDoGOutline } from '@/viewer/outline/PyramidDoGOutline';
+import type { PyramidDoGOutline } from '@/engine/passes/outline/PyramidDoGOutline';
 import { useOutlineParameters } from '@/outline/useOutlineParameters';
 import OutlineRange from './OutlineRange.vue';
 

@@ -10,9 +10,9 @@ import {
 } from 'three/webgpu';
 import { Fn, max, mix, rtt, smoothstep, textureSize, uniform, vec2, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
-import { createChangeSignal } from '../../shared/changeSignal.ts';
+import { createChangeSignal } from '../../../shared/changeSignal.ts';
 import { supportVisibility, validateThreshold } from './coverage.ts';
-import { pyramidLevelSize } from '../../math/geometry.ts';
+import { pyramidLevelSize } from '../../../math/geometry.ts';
 
 /** Uniform-only settings shared by the independent hover and selection channels. */
 export interface PyramidDoGParameters {

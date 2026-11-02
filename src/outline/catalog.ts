@@ -1,8 +1,8 @@
 import type { Component } from 'vue';
-import type { OutlineFilter } from '@/viewer/outline/contracts';
-import { Cross4Outline } from '@/viewer/outline/Cross4Outline';
-import { SeparableDilationOutline } from '@/viewer/outline/SeparableDilationOutline';
-import { PyramidDoGOutline } from '@/viewer/outline/PyramidDoGOutline';
+import type { OutlineFilter } from '@/engine/passes/outline/contracts';
+import { Cross4Outline } from '@/engine/passes/outline/Cross4Outline';
+import { SeparableDilationOutline } from '@/engine/passes/outline/SeparableDilationOutline';
+import { PyramidDoGOutline } from '@/engine/passes/outline/PyramidDoGOutline';
 import Cross4OutlineEditor from '@/components/outline/Cross4OutlineEditor.vue';
 import DilationOutlineEditor from '@/components/outline/DilationOutlineEditor.vue';
 import PyramidDoGOutlineEditor from '@/components/outline/PyramidDoGOutlineEditor.vue';

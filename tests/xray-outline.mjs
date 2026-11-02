@@ -19,13 +19,13 @@ import {
   Scene,
 } from 'three/webgpu';
 import { mrt, output, texture, vec4 } from 'three/tsl';
-import { SplatFramePipeline } from '../src/viewer/SplatFramePipeline.ts';
-import { AssemblyLoader } from '../src/viewer/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/viewer/SplatAssembly.ts';
-import { Cross4Outline } from '../src/viewer/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../src/viewer/outline/SeparableDilationOutline.ts';
-import { PyramidDoGOutline } from '../src/viewer/outline/PyramidDoGOutline.ts';
-import { OutlineStyle } from '../src/viewer/outline/OutlineStyle.ts';
+import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
+import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
+import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
+import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutline.ts';
+import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
 import { checkComposite } from './mrt-mask.mjs';
 import { readRgba16 } from './pyramid-reference.mjs';
 
