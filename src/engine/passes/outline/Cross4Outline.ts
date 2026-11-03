@@ -1,3 +1,5 @@
+import type { Cross4Parameters } from '../../outline-controls.ts';
+export type { Cross4Parameters } from '../../outline-controls.ts';
 import { Fn, int, uniform, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from '../../../shared/changeSignal.ts';
@@ -9,17 +11,11 @@ import {
 } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
 
-/** Threshold applied to the continuous mask before forming the exterior band. */
-export interface Cross4Parameters {
-  /** Full opacity cutoff in [0, 1]; visible opacity is never thresholded. */
-  readonly threshold: number;
-}
-
 /** One-pixel cross expansion, applied independently to hover and selection. */
 export class Cross4Outline implements ConfigurableOutlineFilter<'cross4', Cross4Parameters> {
   readonly kind = 'cross4';
   #threshold = uniform(0.55);
-  #changes = createChangeSignal();
+  #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
 
   constructor(parameters: Cross4Parameters = { threshold: 0.55 }) {

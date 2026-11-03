@@ -1,20 +1,40 @@
 <script setup vapor lang="ts">
-import type { OutlineSelection } from '@/outline/catalog';
+import { customRef, onScopeDispose } from 'vue';
+import type { OutlineControls, OutlineKind } from '@/engine/index.ts';
+import { createOutlineSelections } from './catalog.ts';
 
-/** Read-only controls. The parent applies every change through the domain API. */
-defineProps<{
-  selection: OutlineSelection;
-  selections: readonly OutlineSelection[];
-  color: string;
-}>();
-const emit = defineEmits<{
-  filterChange: [id: string];
-  colorChange: [color: string];
-}>();
+const props = defineProps<{ controls: OutlineControls }>();
+const selections = createOutlineSelections(props.controls);
+const selection = customRef((track, trigger) => {
+  onScopeDispose(props.controls.onChange(trigger));
+  return {
+    get() {
+      track();
+      return selections.find((entry) => entry.definition.id === props.controls.selected)!;
+    },
+    set() {
+      throw new Error('Select outlines through the controls capability.');
+    },
+  };
+});
+const color = customRef<string>((track, trigger) => {
+  onScopeDispose(props.controls.appearance.onChange(trigger));
+  return {
+    get() {
+      track();
+      return props.controls.appearance.color;
+    },
+    set(value) {
+      props.controls.appearance.setColor(value);
+    },
+  };
+});
 
 function selectFilter(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value;
-  emit('filterChange', value);
+  const kind = (event.target as HTMLSelectElement).value;
+  if (selections.some((entry) => entry.definition.id === kind)) {
+    props.controls.select(kind as OutlineKind);
+  }
 }
 </script>
 
@@ -39,7 +59,7 @@ function selectFilter(event: Event): void {
         type="color"
         id="outline-color"
         :value="color"
-        @input="emit('colorChange', ($event.target as HTMLInputElement).value)"
+        @input="color = ($event.target as HTMLInputElement).value"
       />
     </label>
     <component

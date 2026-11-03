@@ -6,7 +6,7 @@ import { createChangeSignal } from '../../../shared/changeSignal.ts';
 export class OutlineStyle {
   #color = uniform(new Color(0x00ffff));
   #hiddenOpacity = uniform(0.35);
-  #changes = createChangeSignal();
+  #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
   readonly colorNode: Node<'vec4'> = vec4(this.#color, 1);
   /** Stable uniform shared by every filter's composite. */

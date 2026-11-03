@@ -1,7 +1,7 @@
 import { BufferAttribute, type BufferGeometry } from 'three/webgpu';
 import { isPickableSplat } from './splatEligibility.ts';
 import { numericAttribute } from './numericAttribute.ts';
-import { sampleSpatialRegions, type SpatialRegion } from '../../math/spatial-sampling.ts';
+import { sampleSpatialRegions, type SpatialRegion } from '../../math/index.ts';
 
 /** Compiles up to four regions, each with at most four unique source probes. */
 export function compileAnnotationProbes(

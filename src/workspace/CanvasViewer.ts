@@ -1,91 +1,108 @@
-import { SplatViewer, type SplatViewerOptions } from '../engine/core/SplatViewer.ts';
+import { createSplatViewer, SPZGeometrySource, type HostEngine } from '../engine/runtime.ts';
+import { createBrowserGraphicsRuntime } from './BrowserGraphicsRuntime.ts';
 import type {
+  AnnotationFrame,
   AssemblyManifest,
-  AnnotationSnapshot,
   HighlightState,
+  OutlineControls,
   PartPointerEvent,
+  RenderViewport,
   UnsubscribeFn,
-} from '../engine/contracts.ts';
-import type { OutlineFilter } from '../engine/passes/outline/contracts.ts';
+} from '../engine/index.ts';
+import type { CanvasViewerOptions, CanvasViewerPort } from './contracts.ts';
 import { CanvasNavigation } from './CanvasNavigation.ts';
 import { InteractionController } from './InteractionController.ts';
 
-/** Browser composition root. Container placement and measurement never enter the engine. */
-export interface CanvasViewerOptions extends Omit<SplatViewerOptions, 'canvas' | 'viewport'> {
-  readonly container: HTMLElement;
-}
+/** Composition-time dependency for host tests and alternative graphics hosts. */
+export type HostEngineFactory<K extends string> = (
+  canvas: HTMLCanvasElement,
+  viewport: RenderViewport,
+) => HostEngine<K>;
 
 /** Owns browser bindings and connects them to the engine's commands and DTO events. */
-export class CanvasViewer<K extends string> {
+export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
   readonly #canvas: HTMLCanvasElement;
   readonly #container: HTMLElement;
-  readonly #engine: SplatViewer<K>;
-  readonly #navigation: CanvasNavigation;
-  readonly #interaction: InteractionController<K>;
-  readonly #observer: ResizeObserver;
-  readonly #subscriptions: readonly UnsubscribeFn[];
+  readonly #engine: HostEngine<K>;
+  #navigation: CanvasNavigation | null = null;
+  #interaction: InteractionController<K> | null = null;
+  #observer: ResizeObserver | null = null;
+  readonly #subscriptions: UnsubscribeFn[] = [];
   readonly #partListeners = new Set<(event: PartPointerEvent<K>) => void>();
   readonly #onError: (error: unknown) => void;
   #disposePromise: Promise<void> | null = null;
 
-  constructor({ container, ...options }: CanvasViewerOptions) {
+  constructor(
+    { container, ...options }: CanvasViewerOptions,
+    createEngine: HostEngineFactory<K> = (canvas, viewport) => {
+      const diagnostics = options.diagnostics && Object.freeze({ ...options.diagnostics });
+      return createSplatViewer<K>({
+        createRuntime: () => createBrowserGraphicsRuntime(canvas, diagnostics),
+        geometrySource: new SPZGeometrySource(),
+        viewport,
+        navigationLimits: options.navigationLimits,
+        onError: options.onError,
+      });
+    },
+  ) {
     this.#container = container;
     this.#onError = options.onError ?? console.error;
     this.#canvas = document.createElement('canvas');
     container.appendChild(this.#canvas);
     try {
-      this.#engine = new SplatViewer({
-        ...options,
-        canvas: this.#canvas,
-        viewport: this.#viewport(),
-        onError: this.#onError,
-      });
+      this.#engine = createEngine(this.#canvas, this.#viewport());
     } catch (error: unknown) {
       this.#canvas.remove();
       throw error;
     }
-    this.#navigation = new CanvasNavigation(this.#canvas, (command) =>
-      this.#engine.navigate(command),
-    );
-    this.#interaction = new InteractionController({
-      element: this.#canvas,
-      canHover: () => this.#engine.isInteractive,
-      pick: (position) => {
-        const rect = this.#canvas.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) {
-          return null;
-        }
-        const x = (position.clientX - rect.left) / rect.width;
-        const y = (position.clientY - rect.top) / rect.height;
-        return x < 0 || x > 1 || y < 0 || y > 1
-          ? null
-          : this.#engine.pick({ x: x * 2 - 1, y: 1 - y * 2 });
-      },
-      invalidate: () => this.#engine.requestFrame(),
-      emit: (event) => {
-        const snapshot = Object.freeze(event);
-        for (const callback of this.#partListeners) {
-          try {
-            callback(snapshot);
-          } catch (error: unknown) {
-            this.#onError(error);
+    try {
+      this.#navigation = new CanvasNavigation(this.#canvas, (command) =>
+        this.#engine.navigate(command),
+      );
+      this.#interaction = new InteractionController({
+        element: this.#canvas,
+        canHover: () => this.#engine.isInteractive,
+        pick: (position) => {
+          const rect = this.#canvas.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) {
+            return null;
           }
-        }
-      },
-    });
-    this.#subscriptions = [
-      this.#engine.onFrame(() => this.#interaction.update()),
-      this.#engine.onViewChange(({ reason }) => {
-        if (reason === 'assembly') {
-          this.#navigation.reset();
-          this.#interaction.reset();
-        } else {
-          this.#interaction.invalidateView();
-        }
-      }),
-    ];
-    this.#observer = new ResizeObserver(() => this.#engine.resize(this.#viewport()));
-    this.#observer.observe(container);
+          const x = (position.clientX - rect.left) / rect.width;
+          const y = (position.clientY - rect.top) / rect.height;
+          return x < 0 || x > 1 || y < 0 || y > 1
+            ? null
+            : this.#engine.pick({ x: x * 2 - 1, y: 1 - y * 2 });
+        },
+        invalidate: () => this.#engine.requestFrame(),
+        emit: (event) => {
+          const snapshot = Object.freeze(event);
+          for (const callback of this.#partListeners) {
+            try {
+              callback(snapshot);
+            } catch (error: unknown) {
+              this.#onError(error);
+            }
+          }
+        },
+      });
+      this.#subscriptions.push(this.#engine.onFrame(() => this.#interaction?.update()));
+      this.#subscriptions.push(
+        this.#engine.onViewChange(({ reason }) => {
+          if (reason === 'assembly') {
+            this.#navigation?.reset();
+            this.#interaction?.reset();
+          } else {
+            this.#interaction?.invalidateView();
+          }
+        }),
+      );
+      this.#observer = new ResizeObserver(() => this.#engine.resize(this.#viewport()));
+      this.#observer.observe(container);
+    } catch (error: unknown) {
+      // Roll back bindings through the same teardown used after a normal mount.
+      void this.dispose().catch(this.#onError);
+      throw error;
+    }
   }
 
   init(): Promise<void> {
@@ -100,10 +117,10 @@ export class CanvasViewer<K extends string> {
   focusPart(key: K): void {
     this.#engine.focusPart(key);
   }
-  setOutline(outline: OutlineFilter): void {
-    this.#engine.setOutline(outline);
+  get outlines(): OutlineControls {
+    return this.#engine.outlines;
   }
-  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn {
+  onAnnotations(callback: (frame: AnnotationFrame<K>) => void): UnsubscribeFn {
     return this.#engine.onAnnotations(callback);
   }
 
@@ -122,12 +139,36 @@ export class CanvasViewer<K extends string> {
     if (this.#disposePromise) {
       return this.#disposePromise;
     }
-    this.#observer.disconnect();
-    this.#navigation.dispose();
-    this.#interaction.dispose();
-    this.#subscriptions.forEach((unsubscribe) => unsubscribe());
+    const errors: unknown[] = [];
+    const disconnect = [
+      () => this.#observer?.disconnect(),
+      () => this.#navigation?.dispose(),
+      () => this.#interaction?.dispose(),
+      ...this.#subscriptions,
+    ];
+    for (const release of disconnect) {
+      try {
+        release();
+      } catch (error: unknown) {
+        errors.push(error);
+      }
+    }
     this.#partListeners.clear();
-    return (this.#disposePromise = this.#engine.dispose().finally(() => this.#canvas.remove()));
+    return (this.#disposePromise = (async () => {
+      try {
+        await this.#engine.dispose();
+      } catch (error: unknown) {
+        errors.push(error);
+      }
+      try {
+        this.#canvas.remove();
+      } catch (error: unknown) {
+        errors.push(error);
+      }
+      if (errors.length) {
+        throw new AggregateError(errors, 'Canvas viewer cleanup failed.');
+      }
+    })());
   }
 
   #viewport() {

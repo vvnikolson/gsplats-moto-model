@@ -13,6 +13,7 @@ export class AnnotationDriver<K extends string> {
   readonly #clock: AnnotationClock;
   readonly #publish: (pins: readonly PresentedAnnotation<K>[]) => void;
   #requestId: number | null = null;
+  #lastTimeMs = 0;
   #state: 'ready' | 'suspended' | 'disposed' = 'ready';
 
   constructor(
@@ -26,9 +27,9 @@ export class AnnotationDriver<K extends string> {
   }
 
   /** Fresh observations are applied now, not deferred to a newly requested next-frame callback. */
-  update(): void {
+  update(timeMs = this.#clock.now()): void {
     if (this.#state === 'ready') {
-      this.#advance(this.#clock.now());
+      this.#advance(timeMs);
     }
   }
 
@@ -57,6 +58,9 @@ export class AnnotationDriver<K extends string> {
   }
 
   #advance(timeMs: number): void {
+    // Replayed observations and UI callbacks may arrive in either order. Never rewind time.
+    timeMs = Math.max(timeMs, this.#lastTimeMs);
+    this.#lastTimeMs = timeMs;
     const result = this.#presentation.advance(timeMs);
     this.#publish(result.pins);
     if (result.animating) {

@@ -6,7 +6,7 @@ import REAR_BRAKE_PEDAL_URL from '/models/moto/Rear_brake_pedal.spz?url';
 import RIGHT_FOOTPEG_URL from '/models/moto/Right_footpeg.spz?url';
 import RIGHT_MIRROR_URL from '/models/moto/Right_mirror.spz?url';
 import RIGHT_PASS_FOOTPEG_URL from '/models/moto/Right_pass_footpeg.spz?url';
-import type { AssemblyManifest, CameraNavigationLimits } from '../engine/contracts.ts';
+import type { AssemblyManifest, CameraNavigationLimits } from '../engine/index.ts';
 
 /** The photo set covers the sides, so keep both manual and animated views near the horizon. */
 export const motoNavigationLimits: CameraNavigationLimits = {
@@ -66,3 +66,14 @@ export const motoAssembly = {
 
 /** Domain names come from the manifest; numeric GPU IDs remain inside the viewer. */
 export type MotoPartKey = (typeof motoAssembly.parts)[number]['key'];
+
+export const motoPartLabels: Readonly<Record<MotoPartKey, string>> = {
+  body: 'Body',
+  case: 'Case',
+  crash_bars: 'Crash bars',
+  exhaust_pipe: 'Exhaust pipe',
+  rear_brake_pedal: 'Rear brake pedal',
+  right_footpeg: 'Right footpeg',
+  right_mirror: 'Right mirror',
+  right_pass_footpeg: 'Passenger footpeg',
+};

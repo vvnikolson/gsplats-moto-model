@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "./tsconfig.math.json" },
+    { "path": "./tsconfig.contracts.json" },
     { "path": "./tsconfig.app.json" },
     { "path": "./tsconfig.node.json" }
   ]

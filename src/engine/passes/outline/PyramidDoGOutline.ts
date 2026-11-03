@@ -1,3 +1,5 @@
+import type { PyramidDoGParameters } from '../../outline-controls.ts';
+export type { PyramidDoGParameters } from '../../outline-controls.ts';
 import {
   ClampToEdgeWrapping,
   HalfFloatType,
@@ -12,25 +14,7 @@ import { Fn, max, mix, rtt, smoothstep, textureSize, uniform, vec2, vec4 } from 
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
 import { createChangeSignal } from '../../../shared/changeSignal.ts';
 import { supportVisibility, validateThreshold } from './coverage.ts';
-import { pyramidLevelSize } from '../../../math/geometry.ts';
-
-/** Uniform-only settings shared by the independent hover and selection channels. */
-export interface PyramidDoGParameters {
-  /** Blend from the raw mask to a five-texel spatial smoothing kernel, from 0 to 1. */
-  readonly maskSmoothing: number;
-  /** Mask contributions below this value are suppressed. Must be less than thresholdHigh. */
-  readonly thresholdLow: number;
-  /** Contributions at or above this value have full interior coverage. */
-  readonly thresholdHigh: number;
-  /** Ring distance in physical drawing-buffer pixels, from 0.5 to 1.5. */
-  readonly coreRadius: number;
-  /** Core response multiplier, from 0 to 8. */
-  readonly coreGain: number;
-  /** Near response multiplier, from 0 to 4. */
-  readonly nearWeight: number;
-  /** Far response multiplier, from 0 to 4. */
-  readonly farWeight: number;
-}
+import { pyramidLevelSize } from '../../../math/index.ts';
 
 /** Samples packed [full hover/selection, visible hover/selection] fields. */
 type FieldSampler = (position: Node<'vec2'>) => Node<'vec4'>;
@@ -91,7 +75,7 @@ export class PyramidDoGOutline implements ConfigurableOutlineFilter<
   #gain = uniform(4);
   #near = uniform(1);
   #far = uniform(0.5);
-  #changes = createChangeSignal();
+  #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
 
   constructor(parameters?: PyramidDoGParameters) {

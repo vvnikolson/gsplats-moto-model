@@ -1,12 +1,12 @@
 import {
   Matrix4,
   Raycaster,
-  type Ray,
   type Object3D,
   type PerspectiveCamera,
   type Vector2,
 } from 'three/webgpu';
 import type { SplatPickQuery } from './SplatPickIndex.ts';
+import type { Ray3 } from '../../math/index.ts';
 
 /** One camera-bound query in source coordinates. Clipping applies to splat centers. */
 export class CameraSplatPickQuery implements SplatPickQuery {
@@ -15,14 +15,18 @@ export class CameraSplatPickQuery implements SplatPickQuery {
   #raycaster = new Raycaster();
   #inverseWorld = new Matrix4();
   #modelView = new Matrix4();
+  readonly #numericRay = {
+    origin: { x: 0, y: 0, z: 0 },
+    direction: { x: 0, y: 0, z: -1 },
+  };
 
   constructor(camera: PerspectiveCamera, object: Object3D) {
     this.#camera = camera;
     this.#object = object;
   }
 
-  get ray(): Ray {
-    return this.#raycaster.ray;
+  get ray(): Ray3 {
+    return this.#numericRay;
   }
 
   /** Uses the committed camera matrices and current assembly/ancestor transforms. */
@@ -31,7 +35,14 @@ export class CameraSplatPickQuery implements SplatPickQuery {
     this.#inverseWorld.copy(this.#object.matrixWorld).invert();
     this.#modelView.multiplyMatrices(this.#camera.matrixWorldInverse, this.#object.matrixWorld);
     this.#raycaster.setFromCamera(ndc, this.#camera);
-    this.ray.applyMatrix4(this.#inverseWorld);
+    const ray = this.#raycaster.ray.applyMatrix4(this.#inverseWorld);
+    // BVH borrows numbers, never a Three.Ray disguised as a structural type.
+    this.#numericRay.origin.x = ray.origin.x;
+    this.#numericRay.origin.y = ray.origin.y;
+    this.#numericRay.origin.z = ray.origin.z;
+    this.#numericRay.direction.x = ray.direction.x;
+    this.#numericRay.direction.y = ray.direction.y;
+    this.#numericRay.direction.z = ray.direction.z;
   }
 
   readonly containsCenter = (x: number, y: number, z: number): boolean => {

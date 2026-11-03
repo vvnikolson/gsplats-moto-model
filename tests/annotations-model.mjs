@@ -4,8 +4,8 @@ import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
 import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
 import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { AnnotationPresentation } from '../src/annotations/AnnotationPresentation.ts';
-import { AnnotationSettings } from '../src/annotations/AnnotationSettings.ts';
+import { AnnotationPresentation } from '../src/ui/annotations/AnnotationPresentation.ts';
+import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
 
 // Optional local-model check: the SPZ files are deliberately not part of the unit suite.
 const recorded = JSON.parse(
@@ -33,7 +33,7 @@ const compiled = await new AssemblyLoader({
 const loadAndCompileMs = performance.now() - started;
 const camera = new PerspectiveCamera(50, 1, 0.01, 100);
 camera.coordinateSystem = WebGPUCoordinateSystem;
-const assembly = new SplatAssembly(compiled, camera);
+const assembly = new SplatAssembly(compiled, camera, console.error, () => performance.now());
 
 try {
   const bounds = assembly.getWorldBounds(new Sphere());
@@ -81,7 +81,7 @@ try {
       do {
         rays = 0;
         const before = performance.now();
-        observation = assembly.annotationSensor.project((time += 50));
+        observation = assembly.observeAnnotations((time += 50));
         samples.push(performance.now() - before);
         maxRays = Math.max(maxRays, rays);
         assert.ok(rays <= 32, 'Sampling budget exceeded');

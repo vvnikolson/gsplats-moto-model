@@ -355,7 +355,9 @@ test('view presets are optional, validated before I/O, and snapshotted with part
   preset.distanceFactor = 10;
   pending.resolve(geometry(0));
   const compiled = await loading;
-  const model = new SplatAssembly(compiled, new PerspectiveCamera());
+  const model = new SplatAssembly(compiled, new PerspectiveCamera(), console.error, () =>
+    performance.now(),
+  );
   try {
     const focus = model.getPartFocusTarget('case')!;
     assert.equal(focus.distanceFactor, 1.5);
@@ -377,7 +379,9 @@ test('view presets are optional, validated before I/O, and snapshotted with part
     },
     new AbortController().signal,
   );
-  const automaticModel = new SplatAssembly(automatic, new PerspectiveCamera());
+  const automaticModel = new SplatAssembly(automatic, new PerspectiveCamera(), console.error, () =>
+    performance.now(),
+  );
   assert.equal(automaticModel.getPartFocusTarget('case')!.direction, null);
   automaticModel.dispose();
 });
@@ -506,7 +510,9 @@ test('part names and interactivity belong to the manifest, including an interact
     [0, 1, 2].map((index) => compiled.partKeyAt(index)),
     ['body', 'housing', null],
   );
-  const model = new SplatAssembly(compiled, new PerspectiveCamera());
+  const model = new SplatAssembly(compiled, new PerspectiveCamera(), console.error, () =>
+    performance.now(),
+  );
   model.setHighlightedParts({ hovered: 'housing', selected: 'body' });
   assert.equal(model.highlightUniforms.hovered.value, 2);
   assert.equal(model.highlightUniforms.selected.value, 1);
@@ -526,7 +532,7 @@ test('body blocks a rear part; root transforms apply equally to rendering and pi
     new AbortController().signal,
   );
   const camera = new PerspectiveCamera(50, 1, 0.01, 100);
-  const model = new SplatAssembly(compiled, camera);
+  const model = new SplatAssembly(compiled, camera, console.error, () => performance.now());
   const at = (position: Vector3, target: Vector3) => {
     camera.position.copy(position);
     camera.lookAt(target);
@@ -552,7 +558,9 @@ test('hover and selection have independent uniforms and never rewrite geometry',
       return geometry(0);
     },
   }).load(manifest, new AbortController().signal);
-  const model = new SplatAssembly(compiled, new PerspectiveCamera());
+  const model = new SplatAssembly(compiled, new PerspectiveCamera(), console.error, () =>
+    performance.now(),
+  );
   const geometryBefore = compiled.mergedGeometry;
   const positions = geometryBefore.getAttribute('position');
   const lookup = compiled.partIdLookup;

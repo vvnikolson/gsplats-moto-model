@@ -5,9 +5,9 @@ import { motoAssembly } from '../src/assemblies/moto.ts';
 import { AssemblyLoader, SPZGeometrySource } from '../src/engine/splats/AssemblyLoader.ts';
 import { AnnotationSensor } from '../src/engine/passes/sensors/AnnotationSensor.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { AnnotationPresentation } from '../src/annotations/AnnotationPresentation.ts';
-import { AnnotationSettings } from '../src/annotations/AnnotationSettings.ts';
-import PartAnnotations from '../src/components/PartAnnotations.vue';
+import { AnnotationPresentation } from '../src/ui/annotations/AnnotationPresentation.ts';
+import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
+import PartAnnotations from '../src/ui/annotations/AnnotationsOverlay.vue';
 
 function check(condition, message) {
   if (!condition) {
@@ -117,7 +117,10 @@ async function checkComponent() {
       h(PartAnnotations, {
         settings,
         parts: parts.value,
-        snapshot: snapshot.value,
+        frame: {
+          timeMs: document.timeline.currentTime ?? performance.now(),
+          snapshot: snapshot.value,
+        },
         viewport: viewport.value,
         hovered: hovered.value,
         selected: null,
@@ -238,7 +241,7 @@ async function checkRealAngles() {
   const camera = new PerspectiveCamera(50, 4 / 3, 0.01, 100);
   camera.coordinateSystem = WebGPUCoordinateSystem;
   camera.updateProjectionMatrix();
-  const assembly = new SplatAssembly(compiled, camera);
+  const assembly = new SplatAssembly(compiled, camera, console.error, () => performance.now());
   const loadAndCompileMs = performance.now() - started;
   try {
     const bounds = assembly.getWorldBounds(new Sphere());
@@ -258,7 +261,7 @@ async function checkRealAngles() {
       let observed;
       let ticks = 0;
       do {
-        observed = assembly.annotationSensor.project((time += 50));
+        observed = assembly.observeAnnotations((time += 50));
         check(++ticks <= 20, 'Real assembly did not finish sampling.');
       } while (observed.nextUpdateAt !== null);
       const crash = observed.snapshot.parts.find((part) => part.partKey === 'crash_bars');

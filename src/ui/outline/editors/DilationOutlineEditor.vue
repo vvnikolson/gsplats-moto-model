@@ -1,10 +1,10 @@
 <script setup vapor lang="ts">
-import type { SeparableDilationOutline } from '@/engine/passes/outline/SeparableDilationOutline';
-import { useOutlineParameters } from '@/outline/useOutlineParameters';
+import type { OutlineControl, DilationParameters } from '@/engine/index.ts';
+import { useOutlineParameters } from '@/ui/outline/useOutlineParameters';
 import OutlineRange from './OutlineRange.vue';
 
 /** Uniform-only settings. Future topology controls replace the selected filter instead. */
-const props = defineProps<{ filter: SeparableDilationOutline }>();
+const props = defineProps<{ filter: OutlineControl<'dilation', DilationParameters> }>();
 const parameters = useOutlineParameters(() => props.filter);
 </script>
 

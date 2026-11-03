@@ -1,5 +1,5 @@
-import type { Ray3 } from '../../math/geometry.ts';
-import { SplatBVH } from '../../math/splat-bvh.ts';
+import type { Ray3 } from '../../math/index.ts';
+import { SplatBVH } from '../../math/index.ts';
 
 /** A source-space ray and a numeric center filter for the current view. */
 export interface SplatPickQuery {

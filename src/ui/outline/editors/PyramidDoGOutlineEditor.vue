@@ -1,9 +1,9 @@
 <script setup vapor lang="ts">
-import type { PyramidDoGOutline } from '@/engine/passes/outline/PyramidDoGOutline';
-import { useOutlineParameters } from '@/outline/useOutlineParameters';
+import type { OutlineControl, PyramidDoGParameters } from '@/engine/index.ts';
+import { useOutlineParameters } from '@/ui/outline/useOutlineParameters';
 import OutlineRange from './OutlineRange.vue';
 
-const props = defineProps<{ filter: PyramidDoGOutline }>();
+const props = defineProps<{ filter: OutlineControl<'pyramid-dog', PyramidDoGParameters> }>();
 const parameters = useOutlineParameters(() => props.filter);
 </script>
 

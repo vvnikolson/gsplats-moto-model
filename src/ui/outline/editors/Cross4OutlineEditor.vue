@@ -1,10 +1,10 @@
 <script setup vapor lang="ts">
-import type { Cross4Outline } from '@/engine/passes/outline/Cross4Outline';
-import { useOutlineParameters } from '@/outline/useOutlineParameters';
+import type { OutlineControl, Cross4Parameters } from '@/engine/index.ts';
+import { useOutlineParameters } from '@/ui/outline/useOutlineParameters';
 import OutlineRange from './OutlineRange.vue';
 
 /** Concrete editor: its settings never enter the generic panel or renderer. */
-const props = defineProps<{ filter: Cross4Outline }>();
+const props = defineProps<{ filter: OutlineControl<'cross4', Cross4Parameters> }>();
 const parameters = useOutlineParameters(() => props.filter);
 </script>
 

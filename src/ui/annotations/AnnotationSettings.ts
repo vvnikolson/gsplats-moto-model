@@ -1,5 +1,5 @@
-import type { PinSolverParameters } from '../math/pin-solver.ts';
-import { createChangeSignal } from '../shared/changeSignal.ts';
+import type { PinSolverParameters } from '../../math/index.ts';
+import { createChangeSignal } from '../../shared/changeSignal.ts';
 
 /** Live presentation settings. Sampling budgets and geometry compilation stay independent. */
 export interface AnnotationParameters extends PinSolverParameters {
@@ -100,7 +100,7 @@ export const DEFAULT_ANNOTATION_PARAMETERS: Readonly<AnnotationParameters> = Obj
 /** One settings owner. Validation completes before state or subscribers can change. */
 export class AnnotationSettings {
   #parameters = DEFAULT_ANNOTATION_PARAMETERS;
-  #changes = createChangeSignal();
+  #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
 
   get parameters(): Readonly<AnnotationParameters> {

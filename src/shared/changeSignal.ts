@@ -1,5 +1,5 @@
 /** One change signal; a failed listener must not prevent the remaining redraw requests. */
-export function createChangeSignal() {
+export function createChangeSignal(onError: (error: unknown) => void) {
   const listeners = new Set<() => void>();
   return {
     subscribe: (listener: () => void): (() => void) => {
@@ -13,7 +13,7 @@ export function createChangeSignal() {
         try {
           listener();
         } catch (error: unknown) {
-          reportError(error);
+          onError(error);
         }
       }
     },

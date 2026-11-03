@@ -13,10 +13,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyTransform } from '../contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
 import { SplatPickIndex } from './SplatPickIndex.ts';
-import type { SpatialRegion } from '../../math/spatial-sampling.ts';
+import type { SpatialRegion } from '../../math/index.ts';
 import { compileAnnotationProbes } from './annotationProbes.ts';
-import { partitionSplatIndices } from '../../math/spatial-partition.ts';
-import { includeSplatBounds } from '../../math/splat-bounds.ts';
+import { partitionSplatIndices } from '../../math/index.ts';
+import { includeSplatBounds } from '../../math/index.ts';
+import type { Bounds3 } from '../../math/index.ts';
 import { isPickableSplat } from './splatEligibility.ts';
 import { numericAttribute } from './numericAttribute.ts';
 
@@ -120,9 +121,18 @@ export class CompiledSplatAssembly<K extends string> {
   }
 
   /** Copies one coverage block; its lifetime belongs to this compiled assembly. */
-  copyAnnotationCoverageBox(index: number, target: Box3): Box3 | null {
+  copyAnnotationCoverageBox<T extends Bounds3>(index: number, target: T): T | null {
     const box = this.#annotationCoverage[index];
-    return box ? target.copy(box) : null;
+    if (!box) {
+      return null;
+    }
+    target.min.x = box.min.x;
+    target.min.y = box.min.y;
+    target.min.z = box.min.z;
+    target.max.x = box.max.x;
+    target.max.y = box.max.y;
+    target.max.z = box.max.z;
+    return target;
   }
 
   /** Copies a source position for a probe supplied by this assembly. */
@@ -208,9 +218,15 @@ export function compileSplatAssembly<K extends string>(
       4,
     ).map((indices) => {
       const box = new Box3();
+      const bounds = {
+        min: { x: box.min.x, y: box.min.y, z: box.min.z },
+        max: { x: box.max.x, y: box.max.y, z: box.max.z },
+      };
       for (const index of indices) {
-        includeSplatBounds(positions, covariances, index, box);
+        includeSplatBounds(positions, covariances, index, bounds);
       }
+      box.min.set(bounds.min.x, bounds.min.y, bounds.min.z);
+      box.max.set(bounds.max.x, bounds.max.y, bounds.max.z);
       return box;
     });
     const covarianceAttribute = mergedGeometry.getAttribute('covariance') as BufferAttribute;
@@ -256,6 +272,11 @@ function computePartBox(geometry: BufferGeometry, target: Box3): void {
   const positions = numericAttribute(geometry.getAttribute('position') as BufferAttribute);
   const covariances = numericAttribute(geometry.getAttribute('covariance') as BufferAttribute);
   target.makeEmpty();
+  // Reuse one numerical output for the complete part, then copy it into the scene bounds.
+  const bounds = {
+    min: { x: target.min.x, y: target.min.y, z: target.min.z },
+    max: { x: target.max.x, y: target.max.y, z: target.max.z },
+  };
   for (let index = 0; index < positions.length / 3; index++) {
     const x = positions[index * 3]!;
     const y = positions[index * 3 + 1]!;
@@ -282,8 +303,10 @@ function computePartBox(geometry: BufferGeometry, target: Box3): void {
     if (varianceX < 0 || varianceY < 0 || varianceZ < 0) {
       throw new Error(`Negative splat variance at index ${index}.`);
     }
-    includeSplatBounds(positions, covariances, index, target);
+    includeSplatBounds(positions, covariances, index, bounds);
   }
+  target.min.set(bounds.min.x, bounds.min.y, bounds.min.z);
+  target.max.set(bounds.max.x, bounds.max.y, bounds.max.z);
 }
 
 /** Checks each source before merging, so mismatched part counts cannot cancel each other out. */

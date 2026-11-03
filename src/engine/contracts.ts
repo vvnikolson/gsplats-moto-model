@@ -1,5 +1,5 @@
-import type { PolarLimits } from '../math/camera-flight.ts';
-import type { Point2 } from '../math/polygon.ts';
+import type { PolarLimits } from '../math/index.ts';
+import type { Point2 } from '../math/index.ts';
 
 /** Logical canvas size and device scale, supplied by the host. Zero size suspends drawing. */
 export interface RenderViewport {
@@ -101,6 +101,12 @@ export interface AnnotationSnapshot<K extends string> {
   readonly coverage: readonly (readonly Point2[])[];
   /** Unclamped projected sphere center, or null when it cannot be projected. */
   readonly modelCenter: Point2 | null;
+}
+
+/** A complete sensor snapshot and the animation timestamp of its committed view. */
+export interface AnnotationFrame<K extends string> {
+  readonly timeMs: number;
+  readonly snapshot: AnnotationSnapshot<K>;
 }
 
 /** No active assembly or a hidden viewport. */

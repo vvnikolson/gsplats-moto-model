@@ -1,5 +1,4 @@
 import {
-  Box3,
   Matrix4,
   Sphere,
   Vector2,
@@ -9,8 +8,8 @@ import {
   type PerspectiveCamera,
 } from 'three/webgpu';
 import type { CompiledSplatAssembly } from '../../splats/CompiledSplatAssembly.ts';
-import { BoxCoverageProjector } from '../../../math/box-projection.ts';
-import type { Point2 } from '../../../math/polygon.ts';
+import { BoxCoverageProjector } from '../../../math/index.ts';
+import type { Point2 } from '../../../math/index.ts';
 import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationObservation,
@@ -58,7 +57,10 @@ export class AnnotationSensor<K extends string> {
   #state: 'active' | 'disposed' = 'active';
   readonly #options: AnnotationSensorOptions<K>;
   readonly #coverageProjector = new BoxCoverageProjector();
-  readonly #coverageBox = new Box3();
+  readonly #coverageBox = {
+    min: { x: 0, y: 0, z: 0 },
+    max: { x: 0, y: 0, z: 0 },
+  };
   readonly #sourceId = crypto.randomUUID();
   #parts: VisibilityMeasurement<K>[];
   #view: AnnotationView | null = null;

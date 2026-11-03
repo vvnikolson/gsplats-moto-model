@@ -1,3 +1,5 @@
+import type { DilationParameters } from '../../outline-controls.ts';
+export type { DilationParameters } from '../../outline-controls.ts';
 import { HalfFloatType, NearestFilter, NoColorSpace, RGBAFormat } from 'three/webgpu';
 import { Fn, Loop, rtt, uniform, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
@@ -9,15 +11,7 @@ import {
   validateThreshold,
 } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
-import { pyramidLevelSize } from '../../../math/geometry.ts';
-
-/** Square dilation of a continuous mask; radius is 1–8 physical pixels. */
-export interface DilationParameters {
-  /** Full opacity cutoff in [0, 1], applied after both max passes. */
-  readonly threshold: number;
-  /** Square half-width in physical drawing-buffer pixels, integer 1–8. */
-  readonly radius: number;
-}
+import { pyramidLevelSize } from '../../../math/index.ts';
 
 /** Separable max carries each full-opacity winner's visibility through the existing RTT. */
 export class SeparableDilationOutline implements ConfigurableOutlineFilter<
@@ -27,7 +21,7 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
   readonly kind = 'dilation';
   #threshold = uniform(0.55);
   #radius = uniform(3, 'int');
-  #changes = createChangeSignal();
+  #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
 
   constructor(parameters: DilationParameters = { threshold: 0.55, radius: 3 }) {

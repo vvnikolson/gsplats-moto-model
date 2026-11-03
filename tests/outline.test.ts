@@ -8,7 +8,7 @@ import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutlin
 import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
 import { createChangeSignal } from '../src/shared/changeSignal.ts';
 import { effectScope, shallowRef, watch } from 'vue';
-import { useOutlineParameters } from '../src/outline/useOutlineParameters.ts';
+import { useOutlineParameters } from '../src/ui/outline/useOutlineParameters.ts';
 
 test('filter configuration validates the full snapshot before one notification', () => {
   const filter = new SeparableDilationOutline();
@@ -232,21 +232,9 @@ test('each dilation graph owns its RTT and material, but borrows the source text
   input.dispose();
 });
 
-test('change signals isolate listener failures and keep unsubscribe idempotent', (t) => {
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'reportError');
+test('change signals isolate listener failures and keep unsubscribe idempotent', () => {
   const errors: unknown[] = [];
-  Object.defineProperty(globalThis, 'reportError', {
-    configurable: true,
-    value: (error: unknown) => errors.push(error),
-  });
-  t.after(() => {
-    if (original) {
-      Object.defineProperty(globalThis, 'reportError', original);
-    } else {
-      Reflect.deleteProperty(globalThis, 'reportError');
-    }
-  });
-  const changes = createChangeSignal();
+  const changes = createChangeSignal((error) => errors.push(error));
   const failure = new Error('listener failed');
   changes.subscribe(() => {
     throw failure;

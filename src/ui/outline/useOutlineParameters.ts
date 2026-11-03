@@ -1,9 +1,9 @@
 import { customRef, watch } from 'vue';
-import type { ConfigurableOutlineFilter } from '@/engine/passes/outline/contracts';
+import type { OutlineControl, OutlineKind } from '@/engine/index.ts';
 
 /** Adapts domain notifications to Vue without copying settings. Writes apply one complete snapshot. */
 export function useOutlineParameters<P extends object>(
-  getFilter: () => ConfigurableOutlineFilter<string, P>,
+  getFilter: () => OutlineControl<OutlineKind, P>,
 ) {
   return customRef<P>((track, trigger) => {
     watch(

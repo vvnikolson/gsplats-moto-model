@@ -1,4 +1,4 @@
-import type { NavigationCommand } from '../engine/contracts.ts';
+import type { NavigationCommand } from '../engine/index.ts';
 
 /** Browser gesture state. The engine receives numeric camera commands only. */
 interface Contact {

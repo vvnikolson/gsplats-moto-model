@@ -312,26 +312,24 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
     const view = camera();
     view.coordinateSystem = coordinateSystem;
     view.updateProjectionMatrix();
-    const assembly = new SplatAssembly(compiled, view);
+    const assembly = new SplatAssembly(compiled, view, console.error, () => performance.now());
     t.after(() => {
       assembly.dispose();
       body.dispose();
       part.dispose();
     });
     assert.ok(
-      regions(assembly.annotationSensor.project(0).snapshot).every(
-        (region) => region.visibility === 0,
-      ),
+      regions(assembly.observeAnnotations(0).snapshot).every((region) => region.visibility === 0),
     );
     view.position.z = -5;
     view.lookAt(0, 0, 0);
     view.updateMatrixWorld();
-    assert.equal(regions(assembly.annotationSensor.project(50).snapshot)[0]!.partKey, 'part');
+    assert.equal(regions(assembly.observeAnnotations(50).snapshot)[0]!.partKey, 'part');
     view.far = 1;
     view.updateProjectionMatrix();
-    assert.deepEqual(regions(assembly.annotationSensor.project(100).snapshot), []);
+    assert.deepEqual(regions(assembly.observeAnnotations(100).snapshot), []);
     assembly.dispose();
-    assert.deepEqual(assembly.annotationSensor.project(150), {
+    assert.deepEqual(assembly.observeAnnotations(150), {
       snapshot: EMPTY_ANNOTATION_SNAPSHOT,
       nextUpdateAt: null,
     });
@@ -365,7 +363,7 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       view.coordinateSystem = coordinateSystem;
       view.updateProjectionMatrix();
       view.updateMatrixWorld();
-      const assembly = new SplatAssembly(compiled, view);
+      const assembly = new SplatAssembly(compiled, view, console.error, () => performance.now());
       t.after(() => {
         assembly.dispose();
         body.dispose();
@@ -373,7 +371,7 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       });
       const projected = new Vector3(...point(partDepth)).project(view);
       assert.equal(assembly.pick(new Vector2(projected.x, projected.y)), expected);
-      const observed = regions(assembly.annotationSensor.project(0).snapshot);
+      const observed = regions(assembly.observeAnnotations(0).snapshot);
       if (partDepth < 1 || partDepth > 3) {
         assert.deepEqual(observed, []);
       } else {
@@ -451,7 +449,7 @@ test('center clipping stays in camera space under a nonuniform parent transform'
     { rotation: [0.2, 0.6, 0.1], position: [3, 4, 5], scale: 2 },
   );
   const view = new PerspectiveCamera(50, 1, 1, 100);
-  const assembly = new SplatAssembly(compiled, view);
+  const assembly = new SplatAssembly(compiled, view, console.error, () => performance.now());
   t.after(() => {
     assembly.dispose();
     body.dispose();
@@ -472,14 +470,12 @@ test('center clipping stays in camera space under a nonuniform parent transform'
   view.updateMatrixWorld();
   assert.equal(assembly.pick(new Vector2()), null);
   assert.ok(
-    regions(assembly.annotationSensor.project(0).snapshot).every(
-      (region) => region.visibility === 0,
-    ),
+    regions(assembly.observeAnnotations(0).snapshot).every((region) => region.visibility === 0),
   );
   view.near *= 1.2;
   view.updateProjectionMatrix();
   assert.equal(assembly.pick(new Vector2()), 'part');
-  assert.equal(regions(assembly.annotationSensor.project(50).snapshot)[0]!.partKey, 'part');
+  assert.equal(regions(assembly.observeAnnotations(50).snapshot)[0]!.partKey, 'part');
 });
 
 test('lateral distance and camera dolly do not distort normalized depth', (t) => {

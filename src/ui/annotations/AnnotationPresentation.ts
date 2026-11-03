@@ -1,11 +1,11 @@
-import type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from '../engine/contracts.ts';
-import type { Point2 } from '../math/polygon.ts';
+import type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from '../../engine/index.ts';
+import type { Point2 } from '../../math/index.ts';
 import { AnnotationSettings, type AnnotationParameters } from './AnnotationSettings.ts';
 import {
   SpatialPinLayout,
   type SpatialPinGeometry,
   type SpatialPinViewport,
-} from '../math/pin-solver.ts';
+} from '../../math/index.ts';
 
 /** Natural label dimensions, supplied in manifest order by the UI. */
 export interface SpatialPinSize<K extends string> {

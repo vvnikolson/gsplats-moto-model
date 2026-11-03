@@ -1,9 +1,9 @@
 <script setup vapor lang="ts" generic="K extends string">
 import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
-import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/pin-solver';
-import { AnnotationSettings } from '@/annotations/AnnotationSettings';
-import { useAnnotationPresentation } from '@/annotations/useAnnotationPresentation';
-import type { AnnotationSnapshot } from '@/engine/contracts';
+import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/index.ts';
+import { AnnotationSettings } from '@/ui/annotations/AnnotationSettings';
+import { useAnnotationPresentation } from '@/ui/annotations/useAnnotationPresentation';
+import type { AnnotationFrame } from '@/engine/index.ts';
 
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;
@@ -15,7 +15,7 @@ interface AnnotationLabel {
 }
 
 const props = defineProps<{
-  snapshot: AnnotationSnapshot<K>;
+  frame: AnnotationFrame<K>;
   /** Fixed settings owner for this overlay lifetime. */
   settings: AnnotationSettings;
   viewport: SpatialPinViewport;
@@ -39,16 +39,13 @@ const sizes = computed(() =>
     return width === undefined ? [] : [{ partKey: part.key, width, height: PIN_HEIGHT }];
   }),
 );
-const pins = useAnnotationPresentation(
-  {
-    settings: props.settings,
-    snapshot: () => props.snapshot,
-    viewport: () => props.viewport,
-    sizes: () => sizes.value,
-    selected: () => props.selected,
-  },
-  [() => props.snapshot, () => props.viewport, sizes, () => props.selected],
-);
+const pins = useAnnotationPresentation({
+  settings: props.settings,
+  frame: () => props.frame,
+  viewport: () => props.viewport,
+  sizes: () => sizes.value,
+  selected: () => props.selected,
+});
 const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
 const items = computed(() =>
   pins.value.map((pin) => ({ ...pin, label: labels.value.get(pin.partKey) ?? pin.partKey })),

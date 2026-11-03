@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { checkArchitecture, checkImports, checkTypes } from '../scripts/architecture.ts';
+
+const root = process.cwd();
+const sources = (entries: Record<string, string>) =>
+  new Map(
+    Object.entries(entries).map(([name, text]) => [
+      path.resolve(root, 'src', name).replaceAll('\\', '/'),
+      text,
+    ]),
+  );
+
+test('production sources obey domain, gateway and public-type boundaries', () => {
+  assert.deepEqual(checkArchitecture(root), []);
+});
+
+test('allowed imports work with aliases, relative paths and both Vue script blocks', () => {
+  const files = sources({
+    'ui/workspace/Positive.vue': `<script lang="ts">import type { ViewerPort } from '@/engine';</script><script setup lang="ts">import { AnnotationSettings } from '../annotations/index.ts';</script>`,
+    'engine/positive.ts': `import { CameraFlight } from '../math/index.ts';`,
+    'workspace/Positive.ts': `import type { NavigationCommand } from '../engine/index.ts';`,
+  });
+  assert.deepEqual(checkImports(root, files), []);
+});
+
+for (const [name, file, code, reason] of [
+  [
+    'type-only graphics',
+    'ui/annotations/Bad.ts',
+    `import type { PerspectiveCamera } from 'three/webgpu';`,
+    /Graphics import/,
+  ],
+  [
+    'alias deep import',
+    'ui/annotations/Bad.ts',
+    `import type { SplatViewer } from '@/engine/core/SplatViewer';`,
+    /Deep import/,
+  ],
+  [
+    'relative deep import',
+    'ui/annotations/Bad.ts',
+    `export { CameraRig } from '../../engine/core/CameraRig.ts';`,
+    /Deep import/,
+  ],
+  [
+    'import type expression',
+    'ui/annotations/Bad.ts',
+    `type Hidden = import('@/engine/core/CameraRig.ts').CameraRig;`,
+    /Deep import/,
+  ],
+  [
+    'static dynamic import',
+    'ui/annotations/Bad.ts',
+    `const module = import('@/engine/core/CameraRig.ts');`,
+    /Deep import/,
+  ],
+  [
+    'computed dynamic import',
+    'ui/annotations/Bad.ts',
+    `const module = import(name);`,
+    /static string/,
+  ],
+  [
+    'Vue setup import',
+    'ui/outline/Bad.vue',
+    `<script setup lang="ts">import type { Node } from 'three/webgpu';</script>`,
+    /Graphics import/,
+  ],
+  [
+    'Vue normal script import',
+    'ui/outline/Bad.vue',
+    `<script lang="ts">export { CameraRig } from '@/engine/core/CameraRig';</script>`,
+    /Deep import/,
+  ],
+  [
+    'wrong direction',
+    'engine/Bad.ts',
+    `import { createCanvasViewer } from '../workspace/index.ts';`,
+    /Forbidden direction/,
+  ],
+  [
+    'private UI sibling',
+    'ui/annotations/Bad.ts',
+    `import { createOutlineSelections } from '../outline/catalog.ts';`,
+    /UI slice is private/,
+  ],
+  [
+    'runtime bridge in UI',
+    'ui/outline/Bad.ts',
+    `import type { GraphicsRuntime } from '@/engine/runtime.ts';`,
+    /Deep import/,
+  ],
+  [
+    'graphics outside adapter',
+    'workspace/Bad.ts',
+    `import { WebGPURenderer } from 'three/webgpu';`,
+    /Graphics import/,
+  ],
+  [
+    'browser type in engine',
+    'engine/Bad.ts',
+    `interface Bad { canvas: HTMLCanvasElement }`,
+    /Browser API/,
+  ],
+  ['clock in math', 'math/Bad.ts', `const time = performance.now();`, /platform state/],
+  [
+    'runtime loader bypass',
+    'ui/outline/Bad.ts',
+    `const module = require('three/webgpu');`,
+    /bypass/,
+  ],
+  [
+    'inline suppression',
+    'ui/outline/Bad.ts',
+    `// @vite-ignore\nconst module = import(name);`,
+    /disabled inline/,
+  ],
+  [
+    'wildcard public export',
+    'engine/index.ts',
+    `export * from './contracts.ts';`,
+    /must be explicit/,
+  ],
+] as const) {
+  test(`architecture rejects ${name}`, () => {
+    assert.match(checkImports(root, sources({ [file]: code })).join('\n'), reason);
+  });
+}
+
+test('a type-only dependency cycle is rejected', () => {
+  const result = checkImports(
+    root,
+    sources({
+      'engine/contracts.ts': `import type { CanvasViewerPort } from '../workspace/index.ts';`,
+      'workspace/contracts.ts': `import type { ViewerPort } from '../engine/index.ts';`,
+    }),
+  );
+  assert.ok(result.some((message) => message.includes('Domain cycle')));
+});
+
+for (const [name, declaration, reason] of [
+  [
+    'nested graphics alias',
+    `import type { PerspectiveCamera } from 'three/webgpu'; export type Leak = Readonly<{ nested: readonly PerspectiveCamera[] }>;`,
+    /external type/,
+  ],
+  [
+    'inherited graphics type',
+    `import type { PerspectiveCamera } from 'three/webgpu'; export interface Leak extends PerspectiveCamera {}`,
+    /external type|private type|browser types/,
+  ],
+  ['browser alias', `export type Leak = { container: HTMLElement };`, /browser types/],
+  ['any payload', `export interface Leak { payload: any }`, /any is forbidden/],
+  ['unknown payload', `export interface Leak { payload: unknown }`, /unknown is only allowed/],
+  [
+    'generic graphics constraint',
+    `import type { PerspectiveCamera } from 'three/webgpu'; export interface Leak<T extends PerspectiveCamera> { readonly value: T }`,
+    /external type/,
+  ],
+  ['Date in DTO', `export interface Leak { readonly value: Date }`, /plain data/],
+  [
+    'callback in DTO',
+    `export interface Leak { readonly callback: () => void }`,
+    /DTOs cannot contain functions/,
+  ],
+  [
+    'mutable DTO array',
+    `export interface Leak { readonly values: number[] }`,
+    /DTO arrays must be readonly/,
+  ],
+] as const) {
+  test(`public type closure rejects ${name}`, () => {
+    const files = sources({ 'engine/index.ts': declaration });
+    assert.match(checkTypes(root, files).join('\n'), reason);
+  });
+}
+
+test('structural typing cannot smuggle a Three instance into a numerical kernel', () => {
+  const bridge = fs.readFileSync('src/engine/runtime.ts', 'utf8');
+  const files = sources({
+    'engine/runtime.ts':
+      bridge +
+      `\nimport { Box3 } from 'three/webgpu';\nimport { includeSplatBounds } from '../math/index.ts';\nincludeSplatBounds([], [], 0, new Box3());`,
+  });
+  assert.match(checkTypes(root, files).join('\n'), /Three.js instances cannot be passed/);
+});
+
+test('a double type assertion cannot hide a numerical boundary violation', () => {
+  const bridge = fs.readFileSync('src/engine/runtime.ts', 'utf8');
+  const files = sources({
+    'engine/runtime.ts':
+      bridge +
+      `
+    import { Box3 } from 'three/webgpu';
+    import { includeSplatBounds, type Bounds3 } from '../math/index.ts';
+    includeSplatBounds([], [], 0, (new Box3() as unknown as Bounds3));
+  `,
+  });
+  assert.match(checkTypes(root, files).join('\n'), /Three.js instances cannot be passed/);
+});

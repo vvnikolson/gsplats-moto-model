@@ -5,7 +5,7 @@ import {
   AnnotationSettings,
   type AnnotationParameters,
   type AnnotationParameterControl,
-} from '@/annotations/AnnotationSettings';
+} from '@/ui/annotations/AnnotationSettings';
 
 /** Controls call the same atomic settings API as programmatic configuration. */
 const props = defineProps<{ settings: AnnotationSettings }>();

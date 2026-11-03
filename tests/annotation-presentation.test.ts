@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import {
   AnnotationPresentation,
   type PresentedAnnotation,
-} from '../src/annotations/AnnotationPresentation.ts';
-import { AnnotationDriver, type AnnotationClock } from '../src/annotations/AnnotationDriver.ts';
-import { AnnotationSettings } from '../src/annotations/AnnotationSettings.ts';
+} from '../src/ui/annotations/AnnotationPresentation.ts';
+import { AnnotationDriver, type AnnotationClock } from '../src/ui/annotations/AnnotationDriver.ts';
+import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
 import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationSnapshot,
@@ -282,6 +282,85 @@ for (const order of ['viewer-first', 'ui-first']) {
     assert.equal(pending.size, 0);
   });
 }
+
+for (const order of ['viewer-first', 'ui-first'] as const) {
+  test(`moving projections stay current during a region handover: ${order}`, () => {
+    const { presentation, input } = setup();
+    let now = 100,
+      id = 0;
+    const pending = new Map<number, (time: number) => void>();
+    let latest: readonly PresentedAnnotation<string>[] = [];
+    const driver = new AnnotationDriver(
+      presentation,
+      {
+        now: () => now,
+        request(callback) {
+          pending.set(++id, callback);
+          return id;
+        },
+        cancel(value) {
+          pending.delete(value);
+        },
+      },
+      (pins) => {
+        latest = pins;
+      },
+    );
+    input([region(0, 0, 0.4), region(1, 1, 0.6)]);
+    driver.update();
+    for (now = 108; now <= 252; now += 8) {
+      const update = () => {
+        input([region(0, 0, 0.4 + now / 10000), region(1, 1, 0.6 + now / 10000)]);
+        driver.update(now);
+      };
+      const tick = () => {
+        const request = pending.entries().next().value;
+        if (request) {
+          pending.delete(request[0]);
+          request[1](now);
+        }
+      };
+      if (order === 'ui-first') {
+        tick();
+        update();
+      } else {
+        update();
+        tick();
+      }
+      for (const pin of latest) {
+        const u = (pin.regionId === 0 ? 0.4 : 0.6) + now / 10000;
+        assert.equal(pin.anchorX, u * 1000);
+      }
+    }
+    assert.equal(latest[0]!.regionId, 1);
+    driver.dispose();
+    assert.equal(pending.size, 0);
+  });
+}
+
+test('replayed observation timestamps cannot rewind the animation clock', () => {
+  const first = setup(),
+    reference = setup();
+  let latest: readonly PresentedAnnotation<string>[] = [];
+  const driver = new AnnotationDriver(
+    first.presentation,
+    { now: () => 200, request: () => 1, cancel() {} },
+    (pins) => {
+      latest = pins;
+    },
+  );
+  first.input([region(0, 0.5)]);
+  reference.input([region(0, 0.5)]);
+  driver.update(200);
+  reference.presentation.advance(200);
+  driver.update(216);
+  reference.presentation.advance(216);
+  driver.update(100);
+  driver.update(224);
+  const expected = reference.presentation.advance(224);
+  assert.equal(latest[0]!.opacity, expected.pins[0]!.opacity);
+  driver.dispose();
+});
 
 test('settings validate the entire snapshot before one publication and support reset', () => {
   const settings = new AnnotationSettings();

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { InspectorBase } from 'three/webgpu';
-import { resolveViewerDiagnostics } from '../src/profiling/threeInspector.ts';
+import { loadInspector } from '../src/workspace/BrowserGraphicsRuntime.ts';
+import { resolveViewerDiagnostics } from '../src/workspace/threeInspector.ts';
 
 const construct = mock.fn();
 mock.module('three/addons/inspector/Inspector.js', {
@@ -23,9 +24,8 @@ test('diagnostics require the explicit inspector=1 opt-in', () => {
 });
 
 test('loading diagnostics returns a factory without constructing UI', async () => {
-  const diagnostics = resolveViewerDiagnostics('?inspector=1')!;
   assert.equal(construct.mock.callCount(), 0);
-  const factory = await diagnostics.loadInspector();
+  const factory = await loadInspector();
   assert.equal(construct.mock.callCount(), 0);
   const first = factory();
   const second = factory();

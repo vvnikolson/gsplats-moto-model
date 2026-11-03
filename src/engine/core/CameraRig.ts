@@ -1,6 +1,11 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Sphere } from 'three/webgpu';
 import { OrbitNavigation } from './OrbitNavigation.ts';
-import { CameraFlight, type FlightPose, type FlightSample } from '../../math/camera-flight.ts';
+import {
+  CameraFlight,
+  createFlightSample,
+  type FlightPose,
+  type FlightSample,
+} from '../../math/index.ts';
 import type { CameraNavigationLimits, NavigationCommand } from '../contracts.ts';
 
 /** A resolved view in world coordinates. The camera copies it when accepting a command. */
@@ -77,6 +82,7 @@ export class CameraRig {
   #limits: CameraNavigationLimits;
   #bounds: Sphere | null = null;
   #sample = createCameraSample();
+  readonly #numericSample = createFlightSample();
   #offset = new Vector3();
 
   constructor(options: CameraRigOptions) {
@@ -109,7 +115,7 @@ export class CameraRig {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     if (this.#flight && this.#focusGoal && previousAspect !== this.camera.aspect) {
-      const from = this.#flight.sample(this.#flightElapsedMs, this.#sample);
+      const from = this.#sampleFlight(this.#flight, this.#flightElapsedMs, this.#sample);
       const remaining = Math.max(1, this.#flight.durationMs - this.#flightElapsedMs);
       this.#setNavigation('idle', this.#createFlight(this.#focusGoal, from, remaining));
       this.#options.invalidate();
@@ -132,10 +138,10 @@ export class CameraRig {
       distanceFactor: target.distanceFactor,
     };
     const from = this.#flight
-      ? this.#flight.sample(this.#flightElapsedMs, this.#sample)
+      ? this.#sampleFlight(this.#flight, this.#flightElapsedMs, this.#sample)
       : this.#readPose();
     const flight = this.#createFlight(goal, from, 1200);
-    const end = flight.sample(flight.durationMs, createCameraSample());
+    const end = this.#sampleFlight(flight, flight.durationMs, createCameraSample());
     const viewScale = Math.max(from.orbit.radius, end.orbit.radius);
     // Size sets the visual tolerance. World coordinates only cover rounding far from the origin.
     const positionTolerance = Math.max(
@@ -199,7 +205,7 @@ export class CameraRig {
         );
       }
       this.#lastFlightTime = timeMs;
-      const pose = flight.sample(this.#flightElapsedMs, this.#sample);
+      const pose = this.#sampleFlight(flight, this.#flightElapsedMs, this.#sample);
       this.#controls.target.copy(pose.target);
       this.camera.position.copy(pose.target).add(this.#offset.setFromSpherical(pose.orbit));
       this.camera.lookAt(pose.target);
@@ -291,6 +297,22 @@ export class CameraRig {
     return this.#sample;
   }
 
+  /** Copies the unchanged numeric flight result into camera-owned Three scratch objects. */
+  #sampleFlight(flight: CameraFlight, timeMs: number, target: CameraSample): CameraSample {
+    const sample = flight.sample(timeMs, this.#numericSample);
+    target.target.set(sample.target.x, sample.target.y, sample.target.z);
+    target.orbit.set(sample.orbit.radius, sample.orbit.phi, sample.orbit.theta);
+    target.targetVelocity.set(
+      sample.targetVelocity.x,
+      sample.targetVelocity.y,
+      sample.targetVelocity.z,
+    );
+    target.radialVelocity = sample.radialVelocity;
+    target.polarVelocity = sample.polarVelocity;
+    target.azimuthVelocity = sample.azimuthVelocity;
+    return target;
+  }
+
   #createFlight(goal: PartFocusTarget, from: FlightSample, durationMs: number): CameraFlight {
     const direction =
       goal.direction?.clone() ?? goal.bounds.center.clone().sub(this.#bounds!.center);
@@ -300,10 +322,25 @@ export class CameraRig {
     const orbit = new Spherical().setFromVector3(direction.normalize());
     orbit.phi = MathUtils.clamp(orbit.phi, this.#limits.minPolarAngle, this.#limits.maxPolarAngle);
     orbit.radius = this.#fitDistance(goal.bounds.radius) * goal.distanceFactor;
-    const to: FlightPose = { target: goal.bounds.center, orbit };
+    const to: FlightPose = {
+      target: { x: goal.bounds.center.x, y: goal.bounds.center.y, z: goal.bounds.center.z },
+      orbit: { radius: orbit.radius, phi: orbit.phi, theta: orbit.theta },
+    };
     const angle = orbit.theta - from.orbit.theta;
     return new CameraFlight({
-      from,
+      // Camera objects stop here; the numerical kernel snapshots plain coordinates.
+      from: {
+        target: { x: from.target.x, y: from.target.y, z: from.target.z },
+        orbit: { radius: from.orbit.radius, phi: from.orbit.phi, theta: from.orbit.theta },
+        targetVelocity: {
+          x: from.targetVelocity.x,
+          y: from.targetVelocity.y,
+          z: from.targetVelocity.z,
+        },
+        radialVelocity: from.radialVelocity,
+        polarVelocity: from.polarVelocity,
+        azimuthVelocity: from.azimuthVelocity,
+      },
       to,
       durationMs,
       limits: this.#limits,

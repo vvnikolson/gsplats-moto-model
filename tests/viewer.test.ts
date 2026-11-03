@@ -1,4 +1,7 @@
-import type { ViewerDiagnosticsOptions, InspectorFactory } from '../src/engine/core/SplatViewer.ts';
+import type {
+  ViewerDiagnosticsOptions,
+  InspectorFactory,
+} from '../src/workspace/BrowserGraphicsRuntime.ts';
 import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test, type TestContext } from 'node:test';
@@ -300,7 +303,71 @@ mock.module('../src/engine/splats/AssemblyLoader.ts', {
   namedExports: { AssemblyLoader: Loader, SPZGeometrySource: class {} },
 });
 mock.module('../src/engine/splats/SplatAssembly.ts', { namedExports: { SplatAssembly: Model } });
-const { CanvasViewer: SplatViewer } = await import('../src/workspace/CanvasViewer.ts');
+const { CanvasViewer } = await import('../src/workspace/CanvasViewer.ts');
+const { SplatViewer: EngineViewer } = await import('../src/engine/core/SplatViewer.ts');
+const { BrowserGraphicsRuntime } = await import('../src/workspace/BrowserGraphicsRuntime.ts');
+const { OutlineController } = await import('../src/engine/core/OutlineController.ts');
+
+/** Test composition keeps the original assertions while injecting effects at the real boundary. */
+class SplatViewer<K extends string> {
+  readonly #host: InstanceType<typeof CanvasViewer<K>>;
+  readonly #engine: InstanceType<typeof EngineViewer<K>>;
+  constructor(options: {
+    container: HTMLElement;
+    outline: OutlineFilter;
+    outlineStyle: OutlineStyle;
+    diagnostics?: ViewerDiagnosticsOptions;
+  }) {
+    let engine!: InstanceType<typeof EngineViewer<K>>;
+    this.#host = new CanvasViewer<K>(options, (canvas, viewport) => {
+      // Eager allocation exists only in this test fixture, never in production composition.
+      const renderer = new Renderer({ canvas });
+      engine = new EngineViewer<K>({
+        viewport,
+        outline: () => options.outline,
+        outlineStyle: options.outlineStyle,
+        geometrySource: {
+          load() {
+            throw new Error('Mock loader owns I/O.');
+          },
+        },
+        createRuntime: () =>
+          new BrowserGraphicsRuntime(
+            renderer as unknown as THREE.WebGPURenderer,
+            options.diagnostics,
+          ),
+      });
+      const outlines = new OutlineController((filter) => engine.replaceOutlineGraph(filter));
+      return Object.assign(engine, { outlines: outlines.controls });
+    });
+    this.#engine = engine;
+  }
+  init() {
+    return this.#host.init();
+  }
+  loadAssembly(manifest: AssemblyManifest<K>) {
+    return this.#host.loadAssembly(manifest);
+  }
+  setHighlightedParts(state: HighlightState<K>) {
+    this.#host.setHighlightedParts(state);
+  }
+  focusPart(key: K) {
+    this.#host.focusPart(key);
+  }
+  setOutline(filter: OutlineFilter) {
+    this.#engine.replaceOutlineGraph(filter);
+  }
+  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void) {
+    return this.#host.onAnnotations((frame) => callback(frame.snapshot));
+  }
+  onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void) {
+    return this.#host.onPartPointerEvent(callback);
+  }
+  dispose() {
+    return this.#host.dispose();
+  }
+}
+
 const savedDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 Object.defineProperty(globalThis, 'document', {
   configurable: true,
@@ -1503,10 +1570,11 @@ test('initial renderer size reaches the graph once, before pipeline construction
     outlineStyle: new OutlineStyle(),
   });
   t.after(() => viewer.dispose());
+  await viewer.init();
   const renderer = Renderer.instances[0]!;
   assert.deepEqual(renderer.sizes, [[639, 359]], 'renderer must not be sized twice on startup');
   assert.deepEqual(outline.sizes, [[958, 538]], 'graph must never see the default 300×150 size');
-  assert.equal(renderer.initCalls, 0);
+  assert.equal(renderer.initCalls, 1);
 });
 
 test('an initially hidden host starts its graph at 1×1', async (t) => {
@@ -1517,6 +1585,7 @@ test('an initially hidden host starts its graph at 1×1', async (t) => {
     outlineStyle: new OutlineStyle(),
   });
   t.after(() => viewer.dispose());
+  await viewer.init();
   assert.deepEqual(Renderer.instances[0]!.sizes, [[1, 1]]);
   assert.deepEqual(outline.sizes, [[1, 1]]);
 });
@@ -1583,6 +1652,7 @@ test('outline replacement has one owner, ignores identical filters and preserves
 
 test('a subscription failure releases the candidate graph and keeps the active filter attached', async (t) => {
   const { viewer } = setup(t);
+  await viewer.init();
   const active = new TrackedOutline();
   const candidate = new TrackedOutline();
   candidate.onChange = () => {
@@ -1595,27 +1665,22 @@ test('a subscription failure releases the candidate graph and keeps the active f
   assert.equal(active.listeners.size, 1);
 });
 
-test('a failed initial filter releases its graph and removes the unfinished viewer', () => {
+test('a failed initial filter releases its graph and renderer during init', async () => {
   const filter = new TrackedOutline();
   filter.onChange = () => {
     throw new Error('initial subscription failed');
   };
-  assert.throws(
-    () =>
-      new SplatViewer({
-        container: {
-          clientWidth: 800,
-          clientHeight: 600,
-          appendChild() {},
-        } as unknown as HTMLElement,
-        outline: filter,
-        outlineStyle: new OutlineStyle(),
-      }),
-    /initial subscription failed/,
-  );
+  const viewer = new SplatViewer({
+    container: { clientWidth: 800, clientHeight: 600, appendChild() {} } as unknown as HTMLElement,
+    outline: filter,
+    outlineStyle: new OutlineStyle(),
+  });
+  await assert.rejects(viewer.init(), /initial subscription failed/);
   assert.equal(filter.releases, 1);
+  assert.equal(Renderer.instances[0]!.disposals, 1);
+  await viewer.dispose();
   assert.equal(Renderer.instances[0]!.removals, 1);
-  assert.equal(Renderer.instances[0]!.initCalls, 0);
+  assert.equal(Renderer.instances[0]!.initCalls, 1);
 });
 
 test('outline changes during preparation preserve renderer state and pending camera work', async (t) => {
@@ -1652,6 +1717,7 @@ test('outline changes during preparation preserve renderer state and pending cam
 
 test('graph sizing follows the scene and defers resize until preparation releases the renderer', async (t) => {
   const { viewer, renderer, container } = setup(t);
+  await viewer.init();
   const first = new TrackedOutline();
   viewer.setOutline(first);
   assert.deepEqual(first.sizes, [[800, 600]]);
@@ -1690,6 +1756,7 @@ test('graph sizing follows the scene and defers resize until preparation release
 
 test('a failed candidate resize releases its graph without replacing the current filter', async (t) => {
   const { viewer } = setup(t);
+  await viewer.init();
   const active = new TrackedOutline();
   viewer.setOutline(active);
   class InvalidSizeOutline extends TrackedOutline {
@@ -1706,6 +1773,41 @@ test('a failed candidate resize releases its graph without replacing the current
   assert.equal(candidate.releases, 1);
   assert.equal(active.releases, 0);
   assert.equal(active.listeners.size, 1);
+});
+
+test('a failed pipeline release still disposes the renderer and removes the canvas', async (t) => {
+  const release = t.mock.method(
+    SplatFramePipeline.prototype,
+    'dispose',
+    async function (this: SplatFramePipeline) {
+      await release.mock.original.call(this);
+      throw new Error('pipeline release failed');
+    },
+  );
+  const viewer = new SplatViewer({
+    container: { clientWidth: 800, clientHeight: 600, appendChild() {} } as unknown as HTMLElement,
+    outline: new Cross4Outline(),
+    outlineStyle: new OutlineStyle(),
+  });
+  await viewer.init();
+  await assert.rejects(viewer.dispose(), /cleanup failed/);
+  assert.equal(Renderer.instances[0]!.disposals, 1);
+  assert.equal(Renderer.instances[0]!.removals, 1);
+});
+
+test('a failed observer disconnect does not skip engine cleanup', async (t) => {
+  const viewer = new SplatViewer({
+    container: { clientWidth: 800, clientHeight: 600, appendChild() {} } as unknown as HTMLElement,
+    outline: new Cross4Outline(),
+    outlineStyle: new OutlineStyle(),
+  });
+  await viewer.init();
+  t.mock.method(Observer.instances[0]!, 'disconnect', () => {
+    throw new Error('observer failed');
+  });
+  await assert.rejects(viewer.dispose(), /cleanup failed/);
+  assert.equal(Renderer.instances[0]!.disposals, 1);
+  assert.equal(Renderer.instances[0]!.removals, 1);
 });
 
 test('annotation deadlines skip all work before due time and sample without a GPU draw', async (t) => {
