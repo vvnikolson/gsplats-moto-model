@@ -14,10 +14,10 @@ import {
 import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
-import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
-import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
-import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutline.ts';
+import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
+import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
 import { pyramidReference, readRgba16 } from './pyramid-reference.mjs';
 
 function check(condition, message) {
@@ -261,7 +261,7 @@ export async function runMrtMaskChecks(renderer) {
       scene,
       camera,
       outline,
-      outlineStyle: new OutlineStyle(),
+      outlineComposition: new OutlineStyle(),
       invalidate() {},
     });
     const composite = new RenderTarget(64, 64, { type: HalfFloatType });

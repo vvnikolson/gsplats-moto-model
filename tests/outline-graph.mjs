@@ -12,7 +12,7 @@ import {
 } from 'three/webgpu';
 import { rtt, vec2, vec4 } from 'three/tsl';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
 import { pyramidLevelSize } from '../src/math/geometry.ts';
 
 function check(condition, message) {
@@ -80,7 +80,7 @@ export async function runOutlineGraphChecks(renderer) {
     scene,
     camera: new PerspectiveCamera(),
     outline: filter,
-    outlineStyle: new OutlineStyle(),
+    outlineComposition: new OutlineStyle(),
     invalidate() {},
   });
   const capture = new RenderTarget(1, 1, { type: HalfFloatType });

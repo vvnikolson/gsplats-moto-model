@@ -20,10 +20,10 @@ import {
 } from 'three/webgpu';
 import { mrt, output, texture, vec4 } from 'three/tsl';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
-import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
-import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
+import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
 import { checkComposite } from './mrt-mask.mjs';
 import { pyramidCompositeReference, pyramidReference, readRgba16 } from './pyramid-reference.mjs';
 
@@ -76,7 +76,7 @@ export async function runPyramidOutlineChecks(renderer) {
     scene,
     camera,
     outline: filter,
-    outlineStyle: style,
+    outlineComposition: style,
     invalidate() {},
   });
   const capture = new RenderTarget(1, 1, { type: HalfFloatType });

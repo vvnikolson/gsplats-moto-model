@@ -1,17 +1,17 @@
-import type { DilationParameters } from '../../outline-controls.ts';
-export type { DilationParameters } from '../../outline-controls.ts';
+import type { DilationParameters } from '../public.ts';
+import { coverageThreshold, validateParameter } from '../parameters.ts';
 import { HalfFloatType, NearestFilter, NoColorSpace, RGBAFormat } from 'three/webgpu';
 import { Fn, Loop, rtt, uniform, vec4 } from 'three/tsl';
-import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
+import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from '../contracts.ts';
 import { createChangeSignal } from '../../../shared/changeSignal.ts';
-import {
-  exteriorCoverage,
-  strongestSupport,
-  supportVisibility,
-  validateThreshold,
-} from './coverage.ts';
+import { exteriorCoverage, strongestSupport, supportVisibility } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
 import { pyramidLevelSize } from '../../../math/index.ts';
+
+const descriptors = Object.freeze({
+  threshold: coverageThreshold,
+  radius: Object.freeze({ min: 1, max: 8, step: 1, default: 3 }),
+});
 
 /** Separable max carries each full-opacity winner's visibility through the existing RTT. */
 export class SeparableDilationOutline implements ConfigurableOutlineFilter<
@@ -19,13 +19,19 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
   DilationParameters
 > {
   readonly kind = 'dilation';
-  #threshold = uniform(0.55);
-  #radius = uniform(3, 'int');
+  #threshold = uniform(descriptors.threshold.default);
+  #radius = uniform(descriptors.radius.default, 'int');
   #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
 
-  constructor(parameters: DilationParameters = { threshold: 0.55, radius: 3 }) {
-    this.configure(parameters);
+  constructor(parameters?: DilationParameters) {
+    if (parameters) {
+      this.configure(parameters);
+    }
+  }
+
+  get parameterDescriptors() {
+    return descriptors;
   }
 
   get parameters(): DilationParameters {
@@ -33,9 +39,10 @@ export class SeparableDilationOutline implements ConfigurableOutlineFilter<
   }
 
   configure({ threshold, radius }: DilationParameters): void {
-    validateThreshold(threshold);
-    if (!Number.isInteger(radius) || radius < 1 || radius > 8) {
-      throw new RangeError('Outline radius must be an integer from 1 to 8.');
+    validateParameter(threshold, descriptors.threshold);
+    validateParameter(radius, descriptors.radius);
+    if (!Number.isInteger(radius)) {
+      throw new RangeError('Outline radius must be an integer.');
     }
     if (threshold === this.#threshold.value && radius === this.#radius.value) {
       return;

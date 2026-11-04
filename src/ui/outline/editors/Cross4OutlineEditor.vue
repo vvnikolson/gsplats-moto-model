@@ -5,7 +5,7 @@ import OutlineRange from './OutlineRange.vue';
 
 /** Concrete editor: its settings never enter the generic panel or renderer. */
 const props = defineProps<{ filter: OutlineControl<'cross4', Cross4Parameters> }>();
-const parameters = useOutlineParameters(() => props.filter);
+const { parameters, parameterDescriptors } = useOutlineParameters(() => props.filter);
 </script>
 
 <template>
@@ -13,9 +13,7 @@ const parameters = useOutlineParameters(() => props.filter);
     id="outline-threshold"
     label="Threshold"
     :value="parameters.threshold"
-    :min="0"
-    :max="1"
-    :step="0.01"
+    :descriptor="parameterDescriptors.threshold"
     :display="parameters.threshold.toFixed(2)"
     @change="parameters = { threshold: $event }"
   />

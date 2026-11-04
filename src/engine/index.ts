@@ -25,6 +25,8 @@ export type {
   OutlineControl,
   OutlineControls,
   OutlineKind,
+  ParameterDescriptor,
+  ParameterDescriptors,
   PyramidDoGParameters,
-} from './outline-controls.ts';
+} from './outline/index.ts';
 export type { ViewerPort } from './ports.ts';

@@ -4,7 +4,7 @@ import { useOutlineParameters } from '@/ui/outline/useOutlineParameters';
 import OutlineRange from './OutlineRange.vue';
 
 const props = defineProps<{ filter: OutlineControl<'pyramid-dog', PyramidDoGParameters> }>();
-const parameters = useOutlineParameters(() => props.filter);
+const { parameters, parameterDescriptors } = useOutlineParameters(() => props.filter);
 </script>
 
 <template>
@@ -13,9 +13,7 @@ const parameters = useOutlineParameters(() => props.filter);
       id="outline-mask-smoothing"
       label="Mask smoothing"
       :value="parameters.maskSmoothing"
-      :min="0"
-      :max="1"
-      :step="0.05"
+      :descriptor="parameterDescriptors.maskSmoothing"
       :display="parameters.maskSmoothing.toFixed(2)"
       @change="parameters = { ...parameters, maskSmoothing: $event }"
     />
@@ -23,9 +21,7 @@ const parameters = useOutlineParameters(() => props.filter);
       id="outline-low"
       label="Low threshold"
       :value="parameters.thresholdLow"
-      :min="0"
-      :max="parameters.thresholdHigh - 0.01"
-      :step="0.01"
+      :descriptor="parameterDescriptors.thresholdLow"
       :display="parameters.thresholdLow.toFixed(2)"
       @change="parameters = { ...parameters, thresholdLow: $event }"
     />
@@ -33,9 +29,7 @@ const parameters = useOutlineParameters(() => props.filter);
       id="outline-high"
       label="High threshold"
       :value="parameters.thresholdHigh"
-      :min="parameters.thresholdLow + 0.01"
-      :max="1"
-      :step="0.01"
+      :descriptor="parameterDescriptors.thresholdHigh"
       :display="parameters.thresholdHigh.toFixed(2)"
       @change="parameters = { ...parameters, thresholdHigh: $event }"
     />
@@ -43,9 +37,7 @@ const parameters = useOutlineParameters(() => props.filter);
       id="outline-core-radius"
       label="Core radius"
       :value="parameters.coreRadius"
-      :min="0.5"
-      :max="1.5"
-      :step="0.05"
+      :descriptor="parameterDescriptors.coreRadius"
       :display="`${parameters.coreRadius.toFixed(2)} px`"
       @change="parameters = { ...parameters, coreRadius: $event }"
     />
@@ -53,9 +45,7 @@ const parameters = useOutlineParameters(() => props.filter);
       id="outline-core-gain"
       label="Core gain"
       :value="parameters.coreGain"
-      :min="0"
-      :max="8"
-      :step="0.1"
+      :descriptor="parameterDescriptors.coreGain"
       :display="parameters.coreGain.toFixed(1)"
       @change="parameters = { ...parameters, coreGain: $event }"
     />
@@ -63,9 +53,7 @@ const parameters = useOutlineParameters(() => props.filter);
       id="outline-near-weight"
       label="Near glow"
       :value="parameters.nearWeight"
-      :min="0"
-      :max="4"
-      :step="0.05"
+      :descriptor="parameterDescriptors.nearWeight"
       :display="parameters.nearWeight.toFixed(2)"
       @change="parameters = { ...parameters, nearWeight: $event }"
     />
@@ -73,9 +61,7 @@ const parameters = useOutlineParameters(() => props.filter);
       id="outline-far-weight"
       label="Far glow"
       :value="parameters.farWeight"
-      :min="0"
-      :max="4"
-      :step="0.05"
+      :descriptor="parameterDescriptors.farWeight"
       :display="parameters.farWeight.toFixed(2)"
       @change="parameters = { ...parameters, farWeight: $event }"
     />

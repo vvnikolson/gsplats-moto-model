@@ -4,7 +4,7 @@ import type {
   HighlightState,
   UnsubscribeFn,
 } from './contracts.ts';
-import type { OutlineControls } from './outline-controls.ts';
+import type { OutlineControls } from './outline/index.ts';
 
 /** Application commands and observations. Scene and GPU resources stay private. */
 export interface ViewerPort<K extends string> {

@@ -10,6 +10,8 @@ export type Sources = ReadonlyMap<string, string>;
 const slash = (file: string): string => file.replaceAll('\\', '/');
 const absolute = (file: string): string => slash(path.resolve(file));
 const publicEntries = new Set(['engine/index.ts', 'workspace/index.ts', 'math/index.ts']);
+// Outline has separate configuration and GPU entries; neither is a new domain-level gateway.
+const outlineEntries = new Set(['engine/outline/index.ts', 'engine/outline/runtime.ts']);
 const graphicsHosts = new Set(['workspace/CanvasViewer.ts', 'workspace/BrowserGraphicsRuntime.ts']);
 const browserTypes = new Set([
   'window',
@@ -146,6 +148,15 @@ export function checkImports(root: string, sources: Sources): string[] {
         }
         const destination = target.slice(src.length);
         const next = domain(destination);
+        const insideOutline = relative.startsWith('engine/outline/');
+        if (destination.startsWith('engine/outline/')) {
+          if (!insideOutline && !outlineEntries.has(destination)) {
+            report(`Outline implementation is private: ${destination}`);
+          }
+          if (insideOutline && outlineEntries.has(destination)) {
+            report('Outline implementations must not import their own facade.');
+          }
+        }
         if (owner !== next) {
           const allowed =
             (owner === 'engine' && ['math', 'shared'].includes(next)) ||
@@ -201,7 +212,9 @@ export function checkImports(root: string, sources: Sources): string[] {
         if (
           ts.isExportDeclaration(node) &&
           !node.exportClause &&
-          (publicEntries.has(relative) || relative === 'engine/runtime.ts')
+          (publicEntries.has(relative) ||
+            relative === 'engine/runtime.ts' ||
+            outlineEntries.has(relative))
         ) {
           report('Public exports must be explicit.');
         }
@@ -446,7 +459,7 @@ export function checkTypes(root: string, overrides: Sources = new Map()): string
     'src/engine/index.ts',
     'src/engine/contracts.ts',
     'src/engine/ports.ts',
-    'src/engine/outline-controls.ts',
+    'src/engine/outline/public.ts',
     'src/workspace/index.ts',
     'src/workspace/contracts.ts',
     'src/workspace/threeInspector.ts',

@@ -2,6 +2,8 @@ import type {
   Cross4Parameters,
   OutlineAppearance,
   OutlineControl,
+  OutlineControls,
+  ParameterDescriptors,
   ViewerPort,
 } from '../src/engine/index.ts';
 import type { CanvasViewerPort } from '../src/workspace/index.ts';
@@ -20,4 +22,13 @@ export type ClosedApplicationAPI = [
   Assert<Absent<OutlineControl<'cross4', Cross4Parameters>, 'build'>>,
   Assert<Absent<OutlineAppearance, 'colorNode'>>,
   Assert<Absent<OutlineAppearance, 'hiddenOpacityNode'>>,
+  Assert<Absent<OutlineControls, 'onChange'>>,
+  Assert<
+    OutlineControl<
+      'cross4',
+      Cross4Parameters
+    >['parameterDescriptors'] extends ParameterDescriptors<Cross4Parameters>
+      ? true
+      : false
+  >,
 ];

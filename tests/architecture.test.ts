@@ -22,11 +22,67 @@ test('allowed imports work with aliases, relative paths and both Vue script bloc
     'ui/workspace/Positive.vue': `<script lang="ts">import type { ViewerPort } from '@/engine';</script><script setup lang="ts">import { AnnotationSettings } from '../annotations/index.ts';</script>`,
     'engine/positive.ts': `import { CameraFlight } from '../math/index.ts';`,
     'workspace/Positive.ts': `import type { NavigationCommand } from '../engine/index.ts';`,
+    'engine/core/Positive.ts': `import type { OutlineComposition } from '../outline/runtime.ts';`,
+    'engine/ports-positive.ts': `import type { OutlineControls } from './outline/index.ts';`,
   });
   assert.deepEqual(checkImports(root, files), []);
 });
 
 for (const [name, file, code, reason] of [
+  [
+    'outline public declaration bypass',
+    'engine/Bad.ts',
+    `export type { ParameterDescriptor } from './outline/public.ts';`,
+    /Outline implementation is private/,
+  ],
+  [
+    'outline alias filter bypass',
+    'engine/Bad.ts',
+    `import { Cross4Outline } from '@/engine/outline/filters/Cross4Outline';`,
+    /Outline implementation is private/,
+  ],
+  [
+    'outline contracts import expression',
+    'engine/Bad.ts',
+    `type Graph = import('./outline/contracts.ts').OutlineGraph;`,
+    /Outline implementation is private/,
+  ],
+  [
+    'outline dynamic style bypass',
+    'engine/Bad.ts',
+    `const style = import('./outline/OutlineStyle.ts');`,
+    /Outline implementation is private/,
+  ],
+  [
+    'outline own configuration facade',
+    'engine/outline/Bad.ts',
+    `import type { OutlineControl } from './index.ts';`,
+    /own facade/,
+  ],
+  [
+    'outline own runtime facade',
+    'engine/outline/Bad.ts',
+    `import { OutlineController } from './runtime.ts';`,
+    /own facade/,
+  ],
+  [
+    'outline runtime from UI',
+    'ui/outline/Bad.ts',
+    `import { OutlineController } from '@/engine/outline/runtime.ts';`,
+    /Deep import/,
+  ],
+  [
+    'outline wildcard facade',
+    'engine/outline/index.ts',
+    `export * from './public.ts';`,
+    /must be explicit/,
+  ],
+  [
+    'outline wildcard runtime facade',
+    'engine/outline/runtime.ts',
+    `export * from './contracts.ts';`,
+    /must be explicit/,
+  ],
   [
     'type-only graphics',
     'ui/annotations/Bad.ts',
@@ -139,6 +195,15 @@ test('a type-only dependency cycle is rejected', () => {
     }),
   );
   assert.ok(result.some((message) => message.includes('Domain cycle')));
+});
+
+test('outline public declarations are allowed but private graph types remain closed', () => {
+  assert.deepEqual(checkTypes(root), []);
+  const api = fs.readFileSync('src/engine/index.ts', 'utf8');
+  const files = sources({
+    'engine/index.ts': api + `\nexport type { OutlineGraph } from './outline/contracts.ts';`,
+  });
+  assert.match(checkTypes(root, files).join('\n'), /private type|external type/);
 });
 
 for (const [name, declaration, reason] of [

@@ -1,12 +1,12 @@
 <script setup vapor lang="ts">
+import type { ParameterDescriptor } from '@/engine/index.ts';
+
 /** A labeled numeric input. It owns no filter state. */
 defineProps<{
   id: string;
   label: string;
   value: number;
-  min: number;
-  max: number;
-  step: number;
+  descriptor: ParameterDescriptor;
   display: string;
 }>();
 const emit = defineEmits<{ change: [value: number] }>();
@@ -20,9 +20,9 @@ const emit = defineEmits<{ change: [value: number] }>();
     <input
       :id="id"
       type="range"
-      :min="min"
-      :max="max"
-      :step="step"
+      :min="descriptor.min"
+      :max="descriptor.max"
+      :step="descriptor.step"
       :value="value"
       @input="emit('change', ($event.target as HTMLInputElement).valueAsNumber)"
     />

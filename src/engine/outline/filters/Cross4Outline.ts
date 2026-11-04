@@ -1,25 +1,28 @@
-import type { Cross4Parameters } from '../../outline-controls.ts';
-export type { Cross4Parameters } from '../../outline-controls.ts';
+import type { Cross4Parameters } from '../public.ts';
+import { coverageThreshold, validateParameter } from '../parameters.ts';
 import { Fn, int, uniform, vec4 } from 'three/tsl';
-import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
+import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from '../contracts.ts';
 import { createChangeSignal } from '../../../shared/changeSignal.ts';
-import {
-  exteriorCoverage,
-  strongestSupport,
-  supportVisibility,
-  validateThreshold,
-} from './coverage.ts';
+import { exteriorCoverage, strongestSupport, supportVisibility } from './coverage.ts';
 import { maskSampler } from './maskSampling.ts';
+
+const descriptors = Object.freeze({ threshold: coverageThreshold });
 
 /** One-pixel cross expansion, applied independently to hover and selection. */
 export class Cross4Outline implements ConfigurableOutlineFilter<'cross4', Cross4Parameters> {
   readonly kind = 'cross4';
-  #threshold = uniform(0.55);
+  #threshold = uniform(descriptors.threshold.default);
   #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
 
-  constructor(parameters: Cross4Parameters = { threshold: 0.55 }) {
-    this.configure(parameters);
+  constructor(parameters?: Cross4Parameters) {
+    if (parameters) {
+      this.configure(parameters);
+    }
+  }
+
+  get parameterDescriptors() {
+    return descriptors;
   }
 
   get parameters(): Cross4Parameters {
@@ -27,7 +30,7 @@ export class Cross4Outline implements ConfigurableOutlineFilter<'cross4', Cross4
   }
 
   configure({ threshold }: Cross4Parameters): void {
-    validateThreshold(threshold);
+    validateParameter(threshold, descriptors.threshold);
     if (threshold === this.#threshold.value) {
       return;
     }

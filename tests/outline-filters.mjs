@@ -19,9 +19,9 @@ import {
 } from 'three/webgpu';
 import { mrt, output, texture, vec4 } from 'three/tsl';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
-import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
-import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
+import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
+import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
 import { checkComposite } from './mrt-mask.mjs';
 
 function check(condition, message) {
@@ -74,7 +74,7 @@ export async function runOutlineFilterChecks(renderer) {
     scene,
     camera,
     outline: cross,
-    outlineStyle: style,
+    outlineComposition: style,
     invalidate() {},
   });
   const capture = new RenderTarget(1, 1, { type: HalfFloatType });

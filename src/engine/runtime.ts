@@ -8,7 +8,7 @@ import type {
 import type { ViewerPort } from './ports.ts';
 import type { SplatViewerOptions } from './core/SplatViewer.ts';
 import { SplatViewer } from './core/SplatViewer.ts';
-import { OutlineController } from './core/OutlineController.ts';
+import { OutlineController } from './outline/runtime.ts';
 import { ColorManagement, SRGBColorSpace } from 'three/webgpu';
 
 export type { GraphicsRuntime } from './graphics.ts';
@@ -26,7 +26,7 @@ export interface HostEngine<K extends string> extends ViewerPort<K> {
 }
 
 /** Runtime dependencies. Outline implementations are composed inside the engine. */
-export type HostViewerOptions = Omit<SplatViewerOptions, 'outline' | 'outlineStyle'>;
+export type HostViewerOptions = Omit<SplatViewerOptions, 'outline' | 'outlineComposition'>;
 
 /** Returns a closed host capability instead of exposing the implementation instance. */
 export function createSplatViewer<K extends string>(options: HostViewerOptions): HostEngine<K> {
@@ -36,7 +36,7 @@ export function createSplatViewer<K extends string>(options: HostViewerOptions):
   const viewer = new SplatViewer<K>({
     ...options,
     outline: () => outline.filter,
-    outlineStyle: outline.outlineStyle,
+    outlineComposition: outline.composition,
   });
   return Object.freeze({
     outlines: outline.controls,

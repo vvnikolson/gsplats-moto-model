@@ -1,10 +1,10 @@
-import type { OutlineControl, OutlineControls, OutlineKind } from '../outline-controls.ts';
+import type { OutlineControl, OutlineControls, OutlineKind } from './public.ts';
 import { createChangeSignal } from '../../shared/changeSignal.ts';
-import { Cross4Outline } from '../passes/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../passes/outline/SeparableDilationOutline.ts';
-import { PyramidDoGOutline } from '../passes/outline/PyramidDoGOutline.ts';
-import { OutlineStyle } from '../passes/outline/OutlineStyle.ts';
-import type { ConfigurableOutlineFilter, OutlineFilter } from '../passes/outline/contracts.ts';
+import { Cross4Outline } from './filters/Cross4Outline.ts';
+import { SeparableDilationOutline } from './filters/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from './filters/PyramidDoGOutline.ts';
+import { OutlineStyle } from './OutlineStyle.ts';
+import type { ConfigurableOutlineFilter, OutlineComposition, OutlineFilter } from './contracts.ts';
 
 /** Exposes configuration without handing out the filter's build() capability. */
 function control<K extends OutlineKind, P extends object>(
@@ -14,6 +14,9 @@ function control<K extends OutlineKind, P extends object>(
     kind: filter.kind,
     get parameters() {
       return Object.freeze(filter.parameters);
+    },
+    get parameterDescriptors() {
+      return filter.parameterDescriptors;
     },
     configure: (parameters: Readonly<P>) => filter.configure(parameters),
     onChange: (listener: () => void) => filter.onChange(listener),
@@ -25,10 +28,11 @@ export class OutlineController {
   readonly #cross4 = new Cross4Outline();
   readonly #dilation = new SeparableDilationOutline();
   readonly #pyramid = new PyramidDoGOutline();
-  readonly outlineStyle = new OutlineStyle();
+  readonly #style = new OutlineStyle();
   readonly #changes = createChangeSignal(console.error);
   #selected: OutlineKind = 'cross4';
   readonly controls: OutlineControls;
+  readonly composition: OutlineComposition;
 
   constructor(replace: (filter: OutlineFilter) => void) {
     const selected = () => this.#selected;
@@ -41,7 +45,11 @@ export class OutlineController {
       this.#selected = kind;
       this.#changes.emit();
     };
-    const style = this.outlineStyle;
+    const style = this.#style;
+    this.composition = Object.freeze({
+      compose: (color, graph) => style.compose(color, graph),
+      onChange: (listener) => style.onChange(listener),
+    } satisfies OutlineComposition);
     this.controls = Object.freeze({
       get selected() {
         return selected();
@@ -61,7 +69,7 @@ export class OutlineController {
         onChange: (listener: () => void) => style.onChange(listener),
       }),
       select,
-      onChange: this.#changes.subscribe,
+      onSelectionChange: this.#changes.subscribe,
     });
   }
 

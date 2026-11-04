@@ -1,6 +1,6 @@
 import type { Node, TextureNode } from 'three/webgpu';
 import { clamp, int, ivec2, textureLoad, textureSize, vec2 } from 'three/tsl';
-import type { OutlineSource } from './contracts.ts';
+import type { OutlineSource } from '../contracts.ts';
 
 // Three supports integer clamp, but @types/three currently declares only float overloads.
 const clampInteger = clamp as unknown as (

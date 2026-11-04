@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Color, DataTexture, NodeMaterial, RenderTarget, RTTNode } from 'three/webgpu';
 import { texture, uv } from 'three/tsl';
-import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
-import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
+import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
 import { createChangeSignal } from '../src/shared/changeSignal.ts';
 import { effectScope, shallowRef, watch } from 'vue';
 import { useOutlineParameters } from '../src/ui/outline/useOutlineParameters.ts';
@@ -75,6 +75,87 @@ test('DoG validates the entire snapshot before notifying or changing uniforms', 
   assert.deepEqual(snapshots, [next]);
   next.farWeight = 3;
   assert.equal(filter.parameters.farWeight, 2);
+});
+
+test('descriptors retain defaults, expose every parameter and stay immutable', () => {
+  for (const filter of [
+    new Cross4Outline(),
+    new SeparableDilationOutline(),
+    new PyramidDoGOutline(),
+  ]) {
+    const descriptors = filter.parameterDescriptors;
+    const parameters = filter.parameters;
+    assert.equal(Object.isFrozen(descriptors), true);
+    assert.deepEqual(Object.keys(descriptors), Object.keys(parameters));
+    for (const key of Object.keys(parameters)) {
+      const descriptor = descriptors[key as keyof typeof descriptors];
+      assert.equal(Object.isFrozen(descriptor), true);
+      assert.equal(parameters[key as keyof typeof parameters], descriptor.default);
+      assert.ok(descriptor.step > 0);
+      assert.ok(descriptor.default >= descriptor.min && descriptor.default <= descriptor.max);
+    }
+  }
+});
+
+test('step does not quantize configuration and DoG limits include sub-step gaps', () => {
+  const cross = new Cross4Outline({ threshold: 0.553 });
+  const dilation = new SeparableDilationOutline({ threshold: 0.553, radius: 2 });
+  assert.equal(cross.parameters.threshold, 0.553);
+  assert.equal(dilation.parameters.threshold, 0.553);
+  assert.throws(() => dilation.configure({ threshold: 0.553, radius: 2.5 }), RangeError);
+  const filter = new PyramidDoGOutline();
+  filter.configure({
+    ...filter.parameters,
+    thresholdLow: 0.7,
+    thresholdHigh: 0.705,
+    coreGain: 1.234,
+  });
+  const descriptors = filter.parameterDescriptors;
+  assert.equal(descriptors.thresholdLow.max, 0.7);
+  assert.equal(descriptors.thresholdHigh.min, 0.705);
+  assert.equal(descriptors.thresholdLow.default, 0.35);
+  assert.equal(descriptors.thresholdHigh.default, 0.6);
+  assert.equal(filter.parameters.coreGain, 1.234);
+  // Both thresholds can move together beyond the previous slider limits.
+  filter.configure({ ...filter.parameters, thresholdLow: 0.9, thresholdHigh: 1 });
+  assert.equal(filter.parameterDescriptors.thresholdLow.max, 0.99);
+  assert.equal(filter.parameterDescriptors.thresholdHigh.min, 0.91);
+  assert.equal(descriptors.thresholdLow.max, 0.7, 'old snapshots must not change');
+});
+
+test('one editor subscription refreshes parameters and descriptors and detaches on replacement', () => {
+  const first = new PyramidDoGOutline();
+  const second = new PyramidDoGOutline({
+    ...first.parameters,
+    thresholdLow: 0.2,
+    thresholdHigh: 0.8,
+  });
+  const selected = shallowRef(first);
+  const scope = effectScope();
+  const snapshots: unknown[] = [];
+  const editor = scope.run(() => {
+    const editor = useOutlineParameters(() => selected.value);
+    watch(editor.parameterDescriptors, (value) => snapshots.push(value), { flush: 'sync' });
+    return editor;
+  })!;
+  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.59);
+  editor.parameters.value = { ...editor.parameters.value, thresholdHigh: 0.5 };
+  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.49);
+  first.configure({ ...first.parameters, thresholdLow: 0.1 });
+  assert.equal(editor.parameterDescriptors.value.thresholdHigh.min, 0.11);
+  selected.value = second;
+  assert.equal(editor.parameters.value.thresholdHigh, 0.8);
+  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.79);
+  const count = snapshots.length;
+  first.configure({ ...first.parameters, thresholdHigh: 0.9 });
+  assert.equal(snapshots.length, count);
+  second.configure({ ...second.parameters, thresholdHigh: 0.6 });
+  assert.equal(snapshots.length, count + 1);
+  assert.equal(editor.parameters.value.thresholdHigh, 0.6);
+  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.59);
+  scope.stop();
+  second.configure({ ...second.parameters, thresholdHigh: 0.7 });
+  assert.equal(snapshots.length, count + 1);
 });
 
 test('DoG graphs own five sized targets and release partial construction on failure', (t) => {
@@ -262,7 +343,7 @@ test('editor settings read canonical parameters and detach from replaced filters
   const snapshots: unknown[] = [];
   const scope = effectScope();
   scope.run(() => {
-    const parameters = useOutlineParameters(() => selected.value);
+    const { parameters } = useOutlineParameters(() => selected.value);
     watch(parameters, (value) => snapshots.push(value), { immediate: true, flush: 'sync' });
     parameters.value = { threshold: 0.7 };
     assert.deepEqual(first.parameters, { threshold: 0.7 });

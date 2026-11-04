@@ -1,13 +1,6 @@
 import type { Node } from 'three/webgpu';
 import { fwidth, max, smoothstep, vec2, vec4 } from 'three/tsl';
 
-/** Reject invalid snapshots before any uniform changes. */
-export function validateThreshold(threshold: number): void {
-  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
-    throw new RangeError('Outline threshold must be between 0 and 1.');
-  }
-}
-
 /** Normalize positive support; an epsilon floor would dim valid faint halo tails. */
 export function supportVisibility(visible: Node<'vec2'>, full: Node<'vec2'>): Node<'vec2'> {
   // TSL select has a scalar condition. A vector condition would couple hover and selection.

@@ -6,14 +6,10 @@ import type { MotoPartKey } from '../src/assemblies/moto.ts';
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test, type TestContext } from 'node:test';
 import * as THREE from 'three/webgpu';
-import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
-import type {
-  OutlineFilter,
-  OutlineGraph,
-  OutlineSource,
-} from '../src/engine/passes/outline/contracts.ts';
+import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
+import type { OutlineFilter, OutlineGraph, OutlineSource } from '../src/engine/outline/runtime.ts';
 import { computed, shallowRef, watch } from 'vue';
 import {
   SplatFramePipeline,
@@ -306,7 +302,7 @@ mock.module('../src/engine/splats/SplatAssembly.ts', { namedExports: { SplatAsse
 const { CanvasViewer } = await import('../src/workspace/CanvasViewer.ts');
 const { SplatViewer: EngineViewer } = await import('../src/engine/core/SplatViewer.ts');
 const { BrowserGraphicsRuntime } = await import('../src/workspace/BrowserGraphicsRuntime.ts');
-const { OutlineController } = await import('../src/engine/core/OutlineController.ts');
+const { OutlineController } = await import('../src/engine/outline/runtime.ts');
 
 /** Test composition keeps the original assertions while injecting effects at the real boundary. */
 class SplatViewer<K extends string> {
@@ -315,7 +311,7 @@ class SplatViewer<K extends string> {
   constructor(options: {
     container: HTMLElement;
     outline: OutlineFilter;
-    outlineStyle: OutlineStyle;
+    outlineComposition: OutlineStyle;
     diagnostics?: ViewerDiagnosticsOptions;
   }) {
     let engine!: InstanceType<typeof EngineViewer<K>>;
@@ -325,7 +321,7 @@ class SplatViewer<K extends string> {
       engine = new EngineViewer<K>({
         viewport,
         outline: () => options.outline,
-        outlineStyle: options.outlineStyle,
+        outlineComposition: options.outlineComposition,
         geometrySource: {
           load() {
             throw new Error('Mock loader owns I/O.');
@@ -533,10 +529,15 @@ function setup(t: TestContext, diagnostics?: ViewerDiagnosticsOptions) {
     appendChild() {},
   } as unknown as HTMLElement;
   const outline = new Cross4Outline();
-  const outlineStyle = new OutlineStyle();
-  const viewer = new SplatViewer<MotoPartKey>({ container, outline, outlineStyle, diagnostics });
+  const outlineComposition = new OutlineStyle();
+  const viewer = new SplatViewer<MotoPartKey>({
+    container,
+    outline,
+    outlineComposition,
+    diagnostics,
+  });
   t.after(() => viewer.dispose());
-  return { viewer, renderer: Renderer.instances[0]!, container, outline, outlineStyle };
+  return { viewer, renderer: Renderer.instances[0]!, container, outline, outlineComposition };
 }
 
 test('annotations follow the rendered view, skip stationary input and recover from a hidden host', async (t) => {
@@ -1567,7 +1568,7 @@ test('initial renderer size reaches the graph once, before pipeline construction
   const viewer = new SplatViewer({
     container: { clientWidth: 639, clientHeight: 359, appendChild() {} } as unknown as HTMLElement,
     outline,
-    outlineStyle: new OutlineStyle(),
+    outlineComposition: new OutlineStyle(),
   });
   t.after(() => viewer.dispose());
   await viewer.init();
@@ -1582,7 +1583,7 @@ test('an initially hidden host starts its graph at 1×1', async (t) => {
   const viewer = new SplatViewer({
     container: { clientWidth: 0, clientHeight: 0, appendChild() {} } as unknown as HTMLElement,
     outline,
-    outlineStyle: new OutlineStyle(),
+    outlineComposition: new OutlineStyle(),
   });
   t.after(() => viewer.dispose());
   await viewer.init();
@@ -1591,25 +1592,25 @@ test('an initially hidden host starts its graph at 1×1', async (t) => {
 });
 
 test('outline and style changes coalesce into one draw without advancing the camera', async (t) => {
-  const { viewer, renderer, outline, outlineStyle } = setup(t);
+  const { viewer, renderer, outline, outlineComposition } = setup(t);
   await viewer.init();
   renderer.loop!();
   const updates = Controls.instances.at(-1)!.updates;
   const frames = renderer.frames.length;
   outline.configure({ threshold: 0.6 });
-  outlineStyle.setColor('#ff8000');
+  outlineComposition.setColor('#ff8000');
   renderer.loop!();
   renderer.loop!();
   assert.equal(renderer.frames.length, frames + 1);
   assert.equal(Controls.instances.at(-1)!.updates, updates);
   outline.configure({ threshold: 0.6 });
-  outlineStyle.setColor('#ff8000');
+  outlineComposition.setColor('#ff8000');
   renderer.loop!();
   assert.equal(renderer.frames.length, frames + 1);
 });
 
 test('outline replacement has one owner, ignores identical filters and preserves a failed candidate', async (t) => {
-  const { viewer, renderer, outlineStyle } = setup(t);
+  const { viewer, renderer, outlineComposition } = setup(t);
   await viewer.init();
   const first = new TrackedOutline();
   const second = new TrackedOutline();
@@ -1645,7 +1646,7 @@ test('outline replacement has one owner, ignores identical filters and preserves
   assert.equal(second.releases, 1);
   assert.equal(second.listeners.size, 0);
   assert.throws(() => viewer.setOutline(first), /disposed/);
-  outlineStyle.setColor('#112233');
+  outlineComposition.setColor('#112233');
   second.change();
   assert.equal(renderer.frames.length, frames);
 });
@@ -1673,7 +1674,7 @@ test('a failed initial filter releases its graph and renderer during init', asyn
   const viewer = new SplatViewer({
     container: { clientWidth: 800, clientHeight: 600, appendChild() {} } as unknown as HTMLElement,
     outline: filter,
-    outlineStyle: new OutlineStyle(),
+    outlineComposition: new OutlineStyle(),
   });
   await assert.rejects(viewer.init(), /initial subscription failed/);
   assert.equal(filter.releases, 1);
@@ -1684,7 +1685,7 @@ test('a failed initial filter releases its graph and renderer during init', asyn
 });
 
 test('outline changes during preparation preserve renderer state and pending camera work', async (t) => {
-  const { viewer, renderer, outlineStyle } = setup(t);
+  const { viewer, renderer, outlineComposition } = setup(t);
   const initial = viewer.loadAssembly(manifest);
   Loader.requests[0]!.result.resolve(new Compiled('initial'));
   await initial;
@@ -1699,7 +1700,7 @@ test('outline changes during preparation preserve renderer state and pending cam
   const outline = new SeparableDilationOutline();
   viewer.setOutline(outline);
   outline.configure({ threshold: 0.7, radius: 8 });
-  outlineStyle.setColor('#ff0000');
+  outlineComposition.setColor('#ff0000');
   assert.equal(renderer.target, target);
   assert.equal(renderer.mrt, mrt);
   renderer.loop!();
@@ -1787,7 +1788,7 @@ test('a failed pipeline release still disposes the renderer and removes the canv
   const viewer = new SplatViewer({
     container: { clientWidth: 800, clientHeight: 600, appendChild() {} } as unknown as HTMLElement,
     outline: new Cross4Outline(),
-    outlineStyle: new OutlineStyle(),
+    outlineComposition: new OutlineStyle(),
   });
   await viewer.init();
   await assert.rejects(viewer.dispose(), /cleanup failed/);
@@ -1799,7 +1800,7 @@ test('a failed observer disconnect does not skip engine cleanup', async (t) => {
   const viewer = new SplatViewer({
     container: { clientWidth: 800, clientHeight: 600, appendChild() {} } as unknown as HTMLElement,
     outline: new Cross4Outline(),
-    outlineStyle: new OutlineStyle(),
+    outlineComposition: new OutlineStyle(),
   });
   await viewer.init();
   t.mock.method(Observer.instances[0]!, 'disconnect', () => {

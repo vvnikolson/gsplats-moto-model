@@ -6,7 +6,7 @@ import { createOutlineSelections } from './catalog.ts';
 const props = defineProps<{ controls: OutlineControls }>();
 const selections = createOutlineSelections(props.controls);
 const selection = customRef((track, trigger) => {
-  onScopeDispose(props.controls.onChange(trigger));
+  onScopeDispose(props.controls.onSelectionChange(trigger));
   return {
     get() {
       track();

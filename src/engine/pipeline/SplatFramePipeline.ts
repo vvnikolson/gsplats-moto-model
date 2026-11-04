@@ -18,11 +18,15 @@ import {
   type Scene,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { max, mix, output, pass, uv, vec4 } from 'three/tsl';
+import { output, pass, uv, vec4 } from 'three/tsl';
 import { SplatMRT } from './SplatMRT.ts';
 import type { UnsubscribeFn } from '../contracts.ts';
-import type { OutlineFilter, OutlineGraph, OutlineSource } from '../passes/outline/contracts.ts';
-import type { OutlineStyle } from '../passes/outline/OutlineStyle.ts';
+import type {
+  OutlineComposition,
+  OutlineFilter,
+  OutlineGraph,
+  OutlineSource,
+} from '../outline/runtime.ts';
 
 /** Fixed dependencies for the scene pass and highlight composite. */
 export interface SplatFramePipelineOptions {
@@ -30,7 +34,7 @@ export interface SplatFramePipelineOptions {
   readonly scene: Scene;
   readonly camera: Camera;
   readonly outline: OutlineFilter;
-  readonly outlineStyle: OutlineStyle;
+  readonly outlineComposition: OutlineComposition;
   /** Requests a draw when an exclusive preparation has released the renderer. */
   readonly invalidate: () => void;
 }
@@ -94,7 +98,7 @@ export class SplatFramePipeline {
       graph.resize(this.#size.x, this.#size.y);
       pipeline = new RenderPipeline(options.renderer, this.#composite(graph));
       unsubscribe = outline.onChange(options.invalidate);
-      this.#unsubscribeStyle = options.outlineStyle.onChange(options.invalidate);
+      this.#unsubscribeStyle = options.outlineComposition.onChange(options.invalidate);
       this.#graph = graph;
       this.#pipeline = pipeline;
       this.#unsubscribeFilter = unsubscribe;
@@ -141,14 +145,7 @@ export class SplatFramePipeline {
 
   #composite(graph: OutlineGraph): Node<'vec4'> {
     const color = this.#scenePass.getTextureNode('output');
-    // Combining coverage, not masks, keeps selection independent and avoids double brightness.
-    const style = this.#options.outlineStyle;
-    const channels = graph.coverage.mul(mix(style.hiddenOpacityNode, 1, graph.visibility)).toVar();
-    return mix(
-      color.sample(this.#source.uv),
-      this.#options.outlineStyle.colorNode,
-      max(channels.x, channels.y),
-    );
+    return this.#options.outlineComposition.compose(color.sample(this.#source.uv), graph);
   }
 
   /** A preparation owns renderer state until its asynchronous work has settled. */

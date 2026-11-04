@@ -1,4 +1,17 @@
-import type { UnsubscribeFn } from './contracts.ts';
+import type { UnsubscribeFn } from '../contracts.ts';
+
+/** Numeric limits and the initial value. Step guides sliders; it does not quantize configure(). */
+export interface ParameterDescriptor {
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly default: number;
+}
+
+/** One readonly descriptor for each parameter. */
+export type ParameterDescriptors<P extends object> = {
+  readonly [K in keyof P]: ParameterDescriptor;
+};
 
 /** Threshold applied to the continuous mask before forming the exterior band. */
 export interface Cross4Parameters {
@@ -38,6 +51,9 @@ export type OutlineKind = 'cross4' | 'dilation' | 'pyramid-dog';
 export interface OutlineControl<K extends OutlineKind, P extends object> {
   readonly kind: K;
   readonly parameters: Readonly<P>;
+  /** Current slider limits, derived from parameters. Reread after onChange; never cache the snapshot. */
+  readonly parameterDescriptors: ParameterDescriptors<NoInfer<P>>;
+  /** Validates the whole snapshot before changing uniforms and notifying once. */
   configure(parameters: Readonly<P>): void;
   onChange(listener: () => void): UnsubscribeFn;
 }
@@ -59,5 +75,6 @@ export interface OutlineControls {
   readonly pyramid: OutlineControl<'pyramid-dog', PyramidDoGParameters>;
   readonly appearance: OutlineAppearance;
   select(kind: OutlineKind): void;
-  onChange(listener: () => void): UnsubscribeFn;
+  /** Runs only after a different filter has been installed successfully. */
+  onSelectionChange(listener: () => void): UnsubscribeFn;
 }

@@ -3,8 +3,7 @@ import { AssemblyLoader, type SplatGeometrySource } from '../splats/AssemblyLoad
 import { CameraRig } from './CameraRig.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
-import type { OutlineFilter } from '../passes/outline/contracts.ts';
-import type { OutlineStyle } from '../passes/outline/OutlineStyle.ts';
+import type { OutlineComposition, OutlineFilter } from '../outline/runtime.ts';
 import type { GraphicsRuntime } from '../graphics.ts';
 import { EMPTY_ANNOTATION_SNAPSHOT } from '../contracts.ts';
 import type {
@@ -30,7 +29,7 @@ export interface SplatViewerOptions {
   readonly navigationLimits?: CameraNavigationLimits;
   /** Reads the canonical selection when the first GPU graph is created. */
   readonly outline: () => OutlineFilter;
-  readonly outlineStyle: OutlineStyle;
+  readonly outlineComposition: OutlineComposition;
 }
 
 /** Update includes camera/input work; render only draws the current scene state. */
@@ -46,7 +45,7 @@ export class SplatViewer<K extends string> {
   #runtime: GraphicsRuntime | null = null;
   readonly #createRuntime: () => GraphicsRuntime;
   readonly #getOutline: () => OutlineFilter;
-  readonly #outlineStyle: OutlineStyle;
+  readonly #outlineComposition: OutlineComposition;
   #pixelRatio = 1;
   #resourceRelease: Promise<void> | null = null;
   readonly #lifetime = new AbortController();
@@ -77,7 +76,7 @@ export class SplatViewer<K extends string> {
     this.#createRuntime = options.createRuntime;
     this.#loader = new AssemblyLoader(options.geometrySource);
     this.#getOutline = options.outline;
-    this.#outlineStyle = options.outlineStyle;
+    this.#outlineComposition = options.outlineComposition;
     this.#rig = new CameraRig({
       limits: options.navigationLimits,
       invalidate: this.#invalidate,
@@ -289,7 +288,7 @@ export class SplatViewer<K extends string> {
       scene: this.#scene,
       camera: this.#rig.camera,
       outline: this.#getOutline(),
-      outlineStyle: this.#outlineStyle,
+      outlineComposition: this.#outlineComposition,
       invalidate: () => this.#requestRender(),
     });
     await this.#renderer.setAnimationLoop(this.#render);

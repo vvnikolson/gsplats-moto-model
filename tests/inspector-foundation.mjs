@@ -9,10 +9,10 @@ import {
 } from 'three/webgpu';
 import { Fn, storage } from 'three/tsl';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
-import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
-import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutline.ts';
+import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
+import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
 
 function check(condition, message) {
   if (!condition) {
@@ -55,7 +55,7 @@ export async function runInspectorChecks() {
       scene,
       camera,
       outline: new Cross4Outline(),
-      outlineStyle: new OutlineStyle(),
+      outlineComposition: new OutlineStyle(),
       invalidate() {},
     });
 

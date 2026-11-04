@@ -22,10 +22,10 @@ import { mrt, output, texture, vec4 } from 'three/tsl';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
 import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { Cross4Outline } from '../src/engine/passes/outline/Cross4Outline.ts';
-import { SeparableDilationOutline } from '../src/engine/passes/outline/SeparableDilationOutline.ts';
-import { PyramidDoGOutline } from '../src/engine/passes/outline/PyramidDoGOutline.ts';
-import { OutlineStyle } from '../src/engine/passes/outline/OutlineStyle.ts';
+import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
+import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
+import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
+import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
 import { checkComposite } from './mrt-mask.mjs';
 import { readRgba16 } from './pyramid-reference.mjs';
 
@@ -78,7 +78,7 @@ export async function runXrayOutlineChecks(renderer) {
     scene,
     camera,
     outline: dog,
-    outlineStyle: style,
+    outlineComposition: style,
     invalidate() {},
   });
   const capture = new RenderTarget(width, height, { type: HalfFloatType });
@@ -332,7 +332,7 @@ export async function runOpacityUnionChecks(renderer) {
     scene,
     camera,
     outline: new Cross4Outline(),
-    outlineStyle: new OutlineStyle(),
+    outlineComposition: new OutlineStyle(),
     invalidate() {},
   });
   const capture = new RenderTarget(64, 64, { type: HalfFloatType });

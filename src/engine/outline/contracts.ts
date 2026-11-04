@@ -1,5 +1,6 @@
 import type { Node, TextureNode } from 'three/webgpu';
-import type { UnsubscribeFn } from '../../contracts.ts';
+import type { UnsubscribeFn } from '../contracts.ts';
+import type { OutlineControl, OutlineKind } from './public.ts';
 
 /** Borrowed fields from one scene draw. RG always means [hover, selection]. */
 export interface OutlineSource {
@@ -32,13 +33,13 @@ export interface OutlineFilter {
 }
 
 /** Optional settings contract. Graph structure is fixed at construction; configure only updates uniforms. */
-export interface ConfigurableOutlineFilter<
-  K extends string,
-  P extends object,
-> extends OutlineFilter {
-  readonly kind: K;
-  /** A derived snapshot, never a second mutable settings store. */
-  readonly parameters: P;
-  /** Validates a full snapshot before changing uniforms and notifying subscribers once. */
-  configure(parameters: P): void;
+export interface ConfigurableOutlineFilter<K extends OutlineKind, P extends object>
+  extends OutlineFilter, OutlineControl<K, P> {}
+
+/** Applies the shared appearance without exposing its uniforms to the frame pipeline. */
+export interface OutlineComposition {
+  /** Builds a root for a new graph. Parameter edits and target resizes reuse that root. */
+  compose(color: Node<'vec4'>, graph: OutlineGraph): Node<'vec4'>;
+  /** Requests a draw after appearance uniforms change; never requests a graph rebuild. */
+  onChange(listener: () => void): UnsubscribeFn;
 }

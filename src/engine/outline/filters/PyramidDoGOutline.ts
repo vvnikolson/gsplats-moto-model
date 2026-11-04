@@ -1,5 +1,5 @@
-import type { PyramidDoGParameters } from '../../outline-controls.ts';
-export type { PyramidDoGParameters } from '../../outline-controls.ts';
+import type { ParameterDescriptors, PyramidDoGParameters } from '../public.ts';
+import { validateParameter } from '../parameters.ts';
 import {
   ClampToEdgeWrapping,
   HalfFloatType,
@@ -11,10 +11,20 @@ import {
   type TextureNode,
 } from 'three/webgpu';
 import { Fn, max, mix, rtt, smoothstep, textureSize, uniform, vec2, vec4 } from 'three/tsl';
-import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from './contracts.ts';
+import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from '../contracts.ts';
 import { createChangeSignal } from '../../../shared/changeSignal.ts';
-import { supportVisibility, validateThreshold } from './coverage.ts';
+import { supportVisibility } from './coverage.ts';
 import { pyramidLevelSize } from '../../../math/index.ts';
+
+const descriptors: ParameterDescriptors<PyramidDoGParameters> = Object.freeze({
+  maskSmoothing: Object.freeze({ min: 0, max: 1, step: 0.05, default: 1 }),
+  thresholdLow: Object.freeze({ min: 0, max: 1, step: 0.01, default: 0.35 }),
+  thresholdHigh: Object.freeze({ min: 0, max: 1, step: 0.01, default: 0.6 }),
+  coreRadius: Object.freeze({ min: 0.5, max: 1.5, step: 0.05, default: 1.2 }),
+  coreGain: Object.freeze({ min: 0, max: 8, step: 0.1, default: 4 }),
+  nearWeight: Object.freeze({ min: 0, max: 4, step: 0.05, default: 1 }),
+  farWeight: Object.freeze({ min: 0, max: 4, step: 0.05, default: 0.5 }),
+});
 
 /** Samples packed [full hover/selection, visible hover/selection] fields. */
 type FieldSampler = (position: Node<'vec2'>) => Node<'vec4'>;
@@ -68,13 +78,13 @@ export class PyramidDoGOutline implements ConfigurableOutlineFilter<
   PyramidDoGParameters
 > {
   readonly kind = 'pyramid-dog';
-  #smoothing = uniform(1);
-  #low = uniform(0.35);
-  #high = uniform(0.6);
-  #radius = uniform(1.2);
-  #gain = uniform(4);
-  #near = uniform(1);
-  #far = uniform(0.5);
+  #smoothing = uniform(descriptors.maskSmoothing.default);
+  #low = uniform(descriptors.thresholdLow.default);
+  #high = uniform(descriptors.thresholdHigh.default);
+  #radius = uniform(descriptors.coreRadius.default);
+  #gain = uniform(descriptors.coreGain.default);
+  #near = uniform(descriptors.nearWeight.default);
+  #far = uniform(descriptors.farWeight.default);
   #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
 
@@ -82,6 +92,21 @@ export class PyramidDoGOutline implements ConfigurableOutlineFilter<
     if (parameters) {
       this.configure(parameters);
     }
+  }
+
+  get parameterDescriptors(): ParameterDescriptors<PyramidDoGParameters> {
+    // A valid API snapshot can have a gap smaller than the slider step. Keep it reachable.
+    return Object.freeze({
+      ...descriptors,
+      thresholdLow: Object.freeze({
+        ...descriptors.thresholdLow,
+        max: Math.max(this.#low.value, this.#high.value - descriptors.thresholdLow.step),
+      }),
+      thresholdHigh: Object.freeze({
+        ...descriptors.thresholdHigh,
+        min: Math.min(this.#high.value, this.#low.value + descriptors.thresholdHigh.step),
+      }),
+    });
   }
 
   get parameters(): PyramidDoGParameters {
@@ -106,21 +131,12 @@ export class PyramidDoGOutline implements ConfigurableOutlineFilter<
       nearWeight,
       farWeight,
     } = parameters;
-    validateThreshold(thresholdLow);
-    validateThreshold(thresholdHigh);
+    // Validate against base limits, not slider limits derived from the previous snapshot.
+    for (const key of Object.keys(descriptors) as (keyof PyramidDoGParameters)[]) {
+      validateParameter(parameters[key], descriptors[key]);
+    }
     if (thresholdLow >= thresholdHigh) {
       throw new RangeError('Low threshold must be less than high threshold.');
-    }
-    for (const [value, min, limit, label] of [
-      [maskSmoothing, 0, 1, 'Mask smoothing'],
-      [coreRadius, 0.5, 1.5, 'Core radius'],
-      [coreGain, 0, 8, 'Core gain'],
-      [nearWeight, 0, 4, 'Near weight'],
-      [farWeight, 0, 4, 'Far weight'],
-    ] as const) {
-      if (!Number.isFinite(value) || value < min || value > limit) {
-        throw new RangeError(`${label} must be between ${min} and ${limit}.`);
-      }
     }
     if (
       maskSmoothing === this.#smoothing.value &&

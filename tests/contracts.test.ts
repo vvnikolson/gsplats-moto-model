@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OutlineController } from '../src/engine/core/OutlineController.ts';
+import { OutlineController } from '../src/engine/outline/runtime.ts';
 import { SplatViewer } from '../src/engine/core/SplatViewer.ts';
 import type { GraphicsRuntime } from '../src/engine/runtime.ts';
 import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/index.ts';
@@ -57,12 +57,39 @@ test('outline selection is not published when graph installation fails', () => {
     throw new Error('graph failed');
   });
   let changes = 0;
-  controller.controls.onChange(() => {
+  controller.controls.onSelectionChange(() => {
     changes++;
   });
   assert.throws(() => controller.controls.select('dilation'), /graph failed/);
   assert.equal(controller.controls.selected, 'cross4');
   assert.equal(changes, 0);
+});
+
+test('outline selection, parameter and appearance notifications stay independent', () => {
+  const installed: unknown[] = [];
+  const controller = new OutlineController((filter) => installed.push(filter));
+  const controls = controller.controls;
+  let selections = 0;
+  let parameters = 0;
+  let appearance = 0;
+  const unsubscribe = controls.onSelectionChange(() => selections++);
+  controls.cross4.onChange(() => parameters++);
+  controls.appearance.onChange(() => appearance++);
+  assert.equal('onChange' in controls, false);
+  assert.equal('colorNode' in controller.composition, false);
+  assert.equal('setColor' in controller.composition, false);
+  controls.cross4.configure({ threshold: 0.65 });
+  controls.appearance.setColor('#ff8800');
+  controls.appearance.setHiddenOpacity(0.5);
+  assert.deepEqual([selections, parameters, appearance], [0, 1, 2]);
+  controls.select('cross4');
+  assert.equal(installed.length, 0);
+  controls.select('dilation');
+  assert.deepEqual([selections, parameters, appearance], [1, 1, 2]);
+  unsubscribe();
+  unsubscribe();
+  controls.select('cross4');
+  assert.equal(selections, 1);
 });
 
 function options(createRuntime: () => GraphicsRuntime) {
@@ -76,7 +103,7 @@ function options(createRuntime: () => GraphicsRuntime) {
     },
     viewport: { width: 800, height: 600, pixelRatio: 1 },
     outline: () => outline.filter,
-    outlineStyle: outline.outlineStyle,
+    outlineComposition: outline.composition,
   };
 }
 

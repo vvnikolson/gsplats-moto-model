@@ -3,6 +3,7 @@ import type {
   OutlineControl,
   OutlineControls,
   OutlineKind,
+  ParameterDescriptors,
   PartPointerEvent,
 } from '../src/engine/index.ts';
 import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/index.ts';
@@ -12,6 +13,7 @@ import type { CanvasViewerFactory, CanvasViewerPort } from '../src/workspace/ind
 function control<K extends OutlineKind, P extends object>(
   kind: K,
   initial: P,
+  descriptors: ParameterDescriptors<P>,
 ): OutlineControl<K, P> {
   let parameters = Object.freeze({ ...initial });
   const listeners = new Set<() => void>();
@@ -19,6 +21,9 @@ function control<K extends OutlineKind, P extends object>(
     kind,
     get parameters() {
       return parameters;
+    },
+    get parameterDescriptors() {
+      return descriptors;
     },
     configure(value) {
       parameters = Object.freeze({ ...value });
@@ -52,17 +57,43 @@ export function fakeHost() {
       get selected() {
         return selected;
       },
-      cross4: control('cross4', { threshold: 0.55 }),
-      dilation: control('dilation', { threshold: 0.55, radius: 3 }),
-      pyramid: control('pyramid-dog', {
-        maskSmoothing: 1,
-        thresholdLow: 0.35,
-        thresholdHigh: 0.6,
-        coreRadius: 1.2,
-        coreGain: 4,
-        nearWeight: 1,
-        farWeight: 0.5,
-      }),
+      // Deliberately differ from production limits so browser checks catch UI hardcoding.
+      cross4: control(
+        'cross4',
+        { threshold: 0.55 },
+        {
+          threshold: { min: 0.1, max: 0.9, step: 0.025, default: 0.55 },
+        },
+      ),
+      dilation: control(
+        'dilation',
+        { threshold: 0.55, radius: 3 },
+        {
+          threshold: { min: 0.1, max: 0.9, step: 0.025, default: 0.55 },
+          radius: { min: 2, max: 6, step: 2, default: 3 },
+        },
+      ),
+      pyramid: control(
+        'pyramid-dog',
+        {
+          maskSmoothing: 1,
+          thresholdLow: 0.35,
+          thresholdHigh: 0.6,
+          coreRadius: 1.2,
+          coreGain: 4,
+          nearWeight: 1,
+          farWeight: 0.5,
+        },
+        {
+          maskSmoothing: { min: 0, max: 1, step: 0.05, default: 1 },
+          thresholdLow: { min: 0, max: 1, step: 0.01, default: 0.35 },
+          thresholdHigh: { min: 0, max: 1, step: 0.01, default: 0.6 },
+          coreRadius: { min: 0.5, max: 1.5, step: 0.05, default: 1.2 },
+          coreGain: { min: 0, max: 8, step: 0.1, default: 4 },
+          nearWeight: { min: 0, max: 4, step: 0.05, default: 1 },
+          farWeight: { min: 0, max: 4, step: 0.05, default: 0.5 },
+        },
+      ),
       appearance: {
         get color() {
           return color;
@@ -95,7 +126,7 @@ export function fakeHost() {
           listener();
         }
       },
-      onChange(listener) {
+      onSelectionChange(listener) {
         selectionListeners.add(listener);
         return () => {
           selectionListeners.delete(listener);
