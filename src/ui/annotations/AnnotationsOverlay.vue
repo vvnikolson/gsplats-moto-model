@@ -48,7 +48,24 @@ const pins = useAnnotationPresentation({
 });
 const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
 const items = computed(() =>
-  pins.value.map((pin) => ({ ...pin, label: labels.value.get(pin.partKey) ?? pin.partKey })),
+  pins.value.map((pin) => ({
+    ...pin,
+    sourceId: props.frame.snapshot.sourceId,
+    label: labels.value.get(pin.partKey) ?? pin.partKey,
+  })),
+);
+
+// Source identity ends hover and focus even when the new asset reuses part and region keys.
+watch(
+  () => props.frame.snapshot.sourceId,
+  () => {
+    setHovered(null);
+    const focused = document.activeElement;
+    if (focused instanceof HTMLButtonElement && overlay.value?.contains(focused)) {
+      focused.blur();
+    }
+  },
+  { flush: 'sync' },
 );
 
 watch(
@@ -73,9 +90,10 @@ watch(
 );
 
 /** A queued event from a retired keyed node must consult the current presentation. */
-function isInteractive(key: K, regionId: number): boolean {
-  return pins.value.some(
-    (pin) => pin.partKey === key && pin.regionId === regionId && pin.interactive,
+function isInteractive(sourceId: string | null, key: K, regionId: number): boolean {
+  return (
+    sourceId === props.frame.snapshot.sourceId &&
+    pins.value.some((pin) => pin.partKey === key && pin.regionId === regionId && pin.interactive)
   );
 }
 
@@ -86,8 +104,8 @@ function setHovered(key: K | null): void {
   }
 }
 
-function leave(key: K): void {
-  if (pointerPart === key) {
+function leave(sourceId: string | null, key: K): void {
+  if (sourceId === props.frame.snapshot.sourceId && pointerPart === key) {
     setHovered(null);
   }
 }
@@ -173,7 +191,7 @@ onBeforeUnmount(() => {
     </div>
     <div
       v-for="item in items"
-      :key="`${item.partKey}:${item.regionId}`"
+      :key="`${item.sourceId}:${item.partKey}:${item.regionId}`"
       class="spatial-pin"
       :data-part="item.partKey"
       :data-region="item.regionId"
@@ -203,9 +221,14 @@ onBeforeUnmount(() => {
           :aria-pressed="selected === item.partKey"
           :disabled="!item.interactive"
           :title="item.label"
-          @pointerenter="isInteractive(item.partKey, item.regionId) && setHovered(item.partKey)"
-          @pointerleave="leave(item.partKey)"
-          @click="isInteractive(item.partKey, item.regionId) && emit('activate', item.partKey)"
+          @pointerenter="
+            isInteractive(item.sourceId, item.partKey, item.regionId) && setHovered(item.partKey)
+          "
+          @pointerleave="leave(item.sourceId, item.partKey)"
+          @click="
+            isInteractive(item.sourceId, item.partKey, item.regionId) &&
+            emit('activate', item.partKey)
+          "
         >
           {{ item.label }}
         </button>

@@ -81,7 +81,7 @@ try {
       do {
         rays = 0;
         const before = performance.now();
-        observation = assembly.observeAnnotations((time += 50));
+        observation = assembly.annotations.project((time += 50));
         samples.push(performance.now() - before);
         maxRays = Math.max(maxRays, rays);
         assert.ok(rays <= 32, 'Sampling budget exceeded');
@@ -144,7 +144,7 @@ try {
       {
         passed: true,
         splats: compiled.splatCount,
-        coverageBlocks: compiled.annotationCoverageCount,
+        coverageBlocks: compiled.annotations.coverageCount,
         loadAndCompileMs,
         maxRaysPerObservation: maxRays,
         observationCpuP95Ms: samples[Math.floor(samples.length * 0.95)],

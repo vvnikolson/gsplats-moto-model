@@ -10,7 +10,7 @@ import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationSnapshot,
   type RegionAnnotation,
-} from '../src/engine/contracts.ts';
+} from '../src/engine/annotations/index.ts';
 
 function region(regionId = 0, visibility = 1, u = 0.5): RegionAnnotation {
   return { regionId, visibility, u, v: 0.5, depth: 0.2, cameraDistance: 2 };

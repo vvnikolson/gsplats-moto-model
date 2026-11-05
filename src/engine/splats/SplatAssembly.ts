@@ -1,10 +1,14 @@
 import { Sphere, Vector3, type Vector2, type Node } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { AnnotationObservation, HighlightState } from '../contracts.ts';
+import type { HighlightState } from '../contracts.ts';
 import type { PartFocusTarget } from '../core/CameraRig.ts';
 import type { PerspectiveCamera } from 'three/webgpu';
-import { AnnotationSensor } from '../passes/sensors/AnnotationSensor.ts';
+import {
+  createAnnotationProjector,
+  type AnnotationProjector,
+  type OwnedAnnotationProjector,
+} from '../annotations/runtime.ts';
 import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
@@ -17,7 +21,7 @@ export class SplatAssembly<K extends string> {
     selected: uniform(0, 'uint'),
   });
   #compiled: CompiledSplatAssembly<K>;
-  readonly #annotationSensor: AnnotationSensor<K>;
+  readonly #annotationProjector: OwnedAnnotationProjector<K>;
   #disposed = false;
   #pickQuery: CameraSplatPickQuery;
 
@@ -52,24 +56,20 @@ export class SplatAssembly<K extends string> {
     this.object.scale.setScalar(transform.scale ?? 1);
     this.object.updateMatrixWorld(true);
     this.#pickQuery = new CameraSplatPickQuery(camera, this.object);
-    this.#annotationSensor = new AnnotationSensor({
-      compiled,
+    const annotations = createAnnotationProjector({
+      source: compiled.annotations,
       object: this.object,
       camera,
       pick: (ndc) => this.pick(ndc),
       now,
       onError,
     });
+    this.#annotationProjector = annotations;
   }
 
-  /** Observes this assembly through its owned sensor, using the committed camera. */
-  observeAnnotations(timeMs: number): AnnotationObservation<K> {
-    return this.#annotationSensor.project(timeMs);
-  }
-
-  /** Ends the sensor epoch when the viewport is hidden. */
-  resetAnnotations(): void {
-    this.#annotationSensor.reset();
+  /** Projection is borrowed; only this assembly may dispose the sensor. */
+  get annotations(): AnnotationProjector<K> {
+    return this.#annotationProjector;
   }
 
   /** Updates two numeric uniforms without rewriting geometry, IDs, or materials. */
@@ -139,7 +139,7 @@ export class SplatAssembly<K extends string> {
       return;
     }
     this.#disposed = true;
-    this.#annotationSensor.dispose();
+    this.#annotationProjector.dispose();
     this.object.removeFromParent();
     this.object.geometry.dispose();
     this.object.material.dispose();

@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 for (const fixture of [
   'domain-boundaries',
   'outline-ui',
+  'annotation-ui',
   'plain-viewer',
   'gaussian-foundation',
   'annotations-browser',

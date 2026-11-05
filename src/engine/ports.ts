@@ -1,9 +1,5 @@
-import type {
-  AnnotationFrame,
-  AssemblyManifest,
-  HighlightState,
-  UnsubscribeFn,
-} from './contracts.ts';
+import type { AnnotationFrame } from './annotations/index.ts';
+import type { AssemblyManifest, HighlightState, UnsubscribeFn } from './contracts.ts';
 import type { OutlineControls } from './outline/index.ts';
 
 /** Application commands and observations. Scene and GPU resources stay private. */

@@ -1,51 +1,30 @@
 <script setup vapor lang="ts">
-import { customRef, onScopeDispose } from 'vue';
+import { useAnnotationParameters } from './useAnnotationParameters.ts';
 import {
   ANNOTATION_CONTROLS,
   AnnotationSettings,
+  type AnnotationNumericParameter,
   type AnnotationParameters,
-  type AnnotationParameterControl,
 } from '@/ui/annotations/AnnotationSettings';
 
 /** Controls call the same atomic settings API as programmatic configuration. */
 const props = defineProps<{ settings: AnnotationSettings }>();
-const parameters = customRef<Readonly<AnnotationParameters>>((track, trigger) => {
-  onScopeDispose(props.settings.onChange(trigger));
-  return {
-    get() {
-      track();
-      return props.settings.parameters;
-    },
-    set(value) {
-      props.settings.configure(value);
-    },
-  };
-});
+const { parameters, parameterDescriptors } = useAnnotationParameters(() => props.settings);
 const groups = ['Placement', 'Stability', 'Optics'].map((name) => ({
   name,
   controls: ANNOTATION_CONTROLS.filter((control) => control.group === name),
 }));
 
-function minimum(control: AnnotationParameterControl): number {
-  if (control.key === 'maxStemLength') {
-    return Math.max(control.min, parameters.value.stemLength);
-  }
-  if (control.key === 'distanceFar') {
-    return Math.max(control.min, Math.round((parameters.value.distanceNear + 0.1) * 10) / 10);
-  }
-  return control.min;
-}
-function maximum(control: AnnotationParameterControl): number {
-  if (control.key === 'stemLength') {
-    return Math.min(control.max, parameters.value.maxStemLength);
-  }
-  if (control.key === 'distanceNear') {
-    return Math.min(control.max, Math.round((parameters.value.distanceFar - 0.1) * 10) / 10);
-  }
-  return control.max;
-}
 function configure(key: keyof AnnotationParameters, value: number): void {
   parameters.value = { ...parameters.value, [key]: value };
+}
+
+/** Native ranges can round a value below their own min at machine precision. */
+function configureParameter(key: AnnotationNumericParameter, event: Event): void {
+  const input = event.target as HTMLInputElement;
+  if (input.validity.valid) {
+    configure(key, input.valueAsNumber);
+  }
 }
 </script>
 
@@ -62,17 +41,16 @@ function configure(key: keyof AnnotationParameters, value: number): void {
             :for="`annotation-${control.key}`"
           >
             <span
-              >{{ control.label }}
-              <output>{{ parameters[control.key].toFixed(control.step < 1 ? 2 : 0) }}</output></span
+              >{{ control.label }} <output>{{ parameters[control.key] }}</output></span
             >
             <input
               :id="`annotation-${control.key}`"
               type="range"
-              :min="minimum(control)"
-              :max="maximum(control)"
-              :step="control.step"
+              :min="parameterDescriptors[control.key].min"
+              :max="parameterDescriptors[control.key].max"
+              :step="parameterDescriptors[control.key].step"
               :value="parameters[control.key]"
-              @input="configure(control.key, ($event.target as HTMLInputElement).valueAsNumber)"
+              @input="configureParameter(control.key, $event)"
             />
           </label>
         </div>

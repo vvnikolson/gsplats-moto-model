@@ -12,6 +12,12 @@ const absolute = (file: string): string => slash(path.resolve(file));
 const publicEntries = new Set(['engine/index.ts', 'workspace/index.ts', 'math/index.ts']);
 // Outline has separate configuration and GPU entries; neither is a new domain-level gateway.
 const outlineEntries = new Set(['engine/outline/index.ts', 'engine/outline/runtime.ts']);
+const annotationEntries = new Set(['engine/annotations/index.ts', 'engine/annotations/runtime.ts']);
+const annotationHosts = new Set([
+  'engine/core/SplatViewer.ts',
+  'engine/splats/SplatAssembly.ts',
+  'engine/splats/CompiledSplatAssembly.ts',
+]);
 const graphicsHosts = new Set(['workspace/CanvasViewer.ts', 'workspace/BrowserGraphicsRuntime.ts']);
 const browserTypes = new Set([
   'window',
@@ -148,6 +154,28 @@ export function checkImports(root: string, sources: Sources): string[] {
         }
         const destination = target.slice(src.length);
         const next = domain(destination);
+        const insideAnnotations = relative.startsWith('engine/annotations/');
+        if (destination.startsWith('engine/annotations/')) {
+          if (!insideAnnotations && !annotationEntries.has(destination)) {
+            report(`Annotations implementation is private: ${destination}`);
+          }
+          if (insideAnnotations && annotationEntries.has(destination)) {
+            report('Annotations implementations must not import their own facade.');
+          }
+          if (destination === 'engine/annotations/runtime.ts' && !annotationHosts.has(relative)) {
+            report('Annotations runtime is reserved for assembly composition and the viewer.');
+          }
+        }
+        if (insideAnnotations && /^engine\/(splats|core)\//.test(destination)) {
+          report('Annotations cannot depend on splats or viewer implementations.');
+        }
+        if (
+          relative.startsWith('engine/geometry/') &&
+          !destination.startsWith('engine/geometry/') &&
+          !['math', 'shared'].includes(next)
+        ) {
+          report('Geometry cannot depend on feature implementations.');
+        }
         const insideOutline = relative.startsWith('engine/outline/');
         if (destination.startsWith('engine/outline/')) {
           if (!insideOutline && !outlineEntries.has(destination)) {
@@ -214,7 +242,8 @@ export function checkImports(root: string, sources: Sources): string[] {
           !node.exportClause &&
           (publicEntries.has(relative) ||
             relative === 'engine/runtime.ts' ||
-            outlineEntries.has(relative))
+            outlineEntries.has(relative) ||
+            annotationEntries.has(relative))
         ) {
           report('Public exports must be explicit.');
         }
@@ -460,6 +489,7 @@ export function checkTypes(root: string, overrides: Sources = new Map()): string
     'src/engine/contracts.ts',
     'src/engine/ports.ts',
     'src/engine/outline/public.ts',
+    'src/engine/annotations/public.ts',
     'src/workspace/index.ts',
     'src/workspace/contracts.ts',
     'src/workspace/threeInspector.ts',

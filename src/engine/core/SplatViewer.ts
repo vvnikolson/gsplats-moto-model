@@ -5,14 +5,12 @@ import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
 import type { OutlineComposition, OutlineFilter } from '../outline/runtime.ts';
 import type { GraphicsRuntime } from '../graphics.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT } from '../contracts.ts';
+import { AnnotationController } from '../annotations/runtime.ts';
+import type { AnnotationFrame } from '../annotations/index.ts';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
   HighlightState,
-  AnnotationSnapshot,
-  AnnotationFrame,
-  AnnotationObservation,
   EngineFrame,
   RenderViewport,
   NavigationCommand,
@@ -64,15 +62,11 @@ export class SplatViewer<K extends string> {
   #frameRequest: FrameRequest = 'update';
   #pointerNdc = new THREE.Vector2();
   #size = new THREE.Vector2();
-  #nextAnnotationUpdateAt: number | null = null;
-  #annotationFrame: AnnotationFrame<K> = Object.freeze({
-    timeMs: 0,
-    snapshot: EMPTY_ANNOTATION_SNAPSHOT,
-  });
-  #annotationListeners = new Set<(frame: AnnotationFrame<K>) => void>();
+  readonly #annotations: AnnotationController<K>;
 
   constructor(options: SplatViewerOptions) {
     this.#onError = options.onError ?? console.error;
+    this.#annotations = new AnnotationController(this.#onError);
     this.#createRuntime = options.createRuntime;
     this.#loader = new AssemblyLoader(options.geometrySource);
     this.#getOutline = options.outline;
@@ -232,18 +226,7 @@ export class SplatViewer<K extends string> {
 
   /** Subscribes to complete canvas-relative snapshots, starting with the current one. */
   onAnnotations(callback: (frame: AnnotationFrame<K>) => void): UnsubscribeFn {
-    if (this.#disposed) {
-      throw new Error('Viewer is disposed.');
-    }
-    this.#annotationListeners.add(callback);
-    try {
-      callback(this.#annotationFrame);
-    } catch (error: unknown) {
-      this.#onError(error);
-    }
-    return () => {
-      this.#annotationListeners.delete(callback);
-    };
+    return this.#annotations.onAnnotations(callback);
   }
 
   /** Cancels input and loads, waits for initialization/preparation, then frees resources once. */
@@ -257,12 +240,7 @@ export class SplatViewer<K extends string> {
     this.#lifetime.abort();
     this.#frameListeners.clear();
     this.#viewListeners.clear();
-    this.#annotationListeners.clear();
-    this.#nextAnnotationUpdateAt = null;
-    this.#annotationFrame = Object.freeze({
-      timeMs: this.#annotationFrame.timeMs,
-      snapshot: EMPTY_ANNOTATION_SNAPSHOT,
-    });
+    this.#annotations.dispose();
     return (this.#disposePromise = this.#release());
   }
 
@@ -322,17 +300,26 @@ export class SplatViewer<K extends string> {
       throw error;
     }
 
+    let bounds: THREE.Sphere;
     try {
       await this.#pipeline!.prepare(candidate.object, signal);
       candidate.setHighlightedParts(this.#highlights);
-      const previous = this.#assembly;
-      this.#scene.add(candidate.object);
-      this.#assembly = candidate;
-      previous?.dispose();
-      this.#rig.fitToSphere(candidate.getWorldBounds());
+      bounds = candidate.getWorldBounds();
     } catch (error: unknown) {
       candidate.dispose();
       throw error;
+    }
+
+    // Preparation can roll back. Once published, the candidate is the live resource owner.
+    const previous = this.#assembly;
+    this.#scene.add(candidate.object);
+    this.#assembly = candidate;
+    this.#annotations.setSource(candidate.annotations);
+    this.#rig.fitToSphere(bounds);
+    try {
+      previous?.dispose();
+    } catch (error: unknown) {
+      this.#onError(error);
     }
     this.#notifyView('assembly');
     this.#invalidate();
@@ -353,9 +340,7 @@ export class SplatViewer<K extends string> {
     this.#runtime?.renderer.setSize(Math.max(1, width), Math.max(1, height), false);
     if (width === 0 || height === 0) {
       this.#rig.pause();
-      this.#nextAnnotationUpdateAt = null;
-      this.#assembly?.resetAnnotations();
-      this.#publishAnnotations(EMPTY_ANNOTATION_SNAPSHOT);
+      this.#annotations.reset();
     } else {
       this.#rig.resize(width, height);
     }
@@ -389,7 +374,8 @@ export class SplatViewer<K extends string> {
       return 'update';
     }
     const draw = this.#frameRequest === 'render' || this.#runtime?.renderMode === 'continuous';
-    if (this.#nextAnnotationUpdateAt !== null && timeMs >= this.#nextAnnotationUpdateAt) {
+    const deadline = this.#annotations.nextUpdateAt;
+    if (deadline !== null && timeMs >= deadline) {
       return draw ? 'observe' : 'sample';
     }
     return draw ? 'render' : null;
@@ -412,7 +398,7 @@ export class SplatViewer<K extends string> {
       this.#pipeline!.render();
     }
     if (work !== 'render') {
-      this.#publishObservation(this.#assembly?.observeAnnotations(timeMs), timeMs);
+      this.#annotations.observe(timeMs);
     }
   };
 
@@ -421,32 +407,6 @@ export class SplatViewer<K extends string> {
       this.#frameListeners,
       Object.freeze({ timeMs, interactive: this.#rig.isInteractive }),
     );
-  }
-
-  #publishObservation(observation: AnnotationObservation<K> | undefined, timeMs: number): void {
-    if (!observation) {
-      return;
-    }
-    this.#nextAnnotationUpdateAt = observation.nextUpdateAt;
-    this.#publishAnnotations(observation.snapshot, timeMs);
-  }
-
-  #publishAnnotations(
-    snapshot: AnnotationSnapshot<K>,
-    timeMs = this.#annotationFrame.timeMs,
-  ): void {
-    if (snapshot === this.#annotationFrame.snapshot) {
-      return;
-    }
-    const frame = Object.freeze({ timeMs, snapshot });
-    this.#annotationFrame = frame;
-    for (const callback of this.#annotationListeners) {
-      try {
-        callback(frame);
-      } catch (error: unknown) {
-        this.#onError(error);
-      }
-    }
   }
 
   #notifyView(reason: ViewChange['reason']): void {

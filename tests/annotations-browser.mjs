@@ -3,7 +3,7 @@ import { createApp, h, nextTick, shallowRef, vaporInteropPlugin } from 'vue';
 import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
 import { motoAssembly } from '../src/assemblies/moto.ts';
 import { AssemblyLoader, SPZGeometrySource } from '../src/engine/splats/AssemblyLoader.ts';
-import { AnnotationSensor } from '../src/engine/passes/sensors/AnnotationSensor.ts';
+import { AnnotationSensor } from '../src/engine/annotations/AnnotationSensor.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { AnnotationPresentation } from '../src/ui/annotations/AnnotationPresentation.ts';
 import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
@@ -97,7 +97,7 @@ async function checkComponent() {
     { key: 'front', label: 'Front label' },
     { key: 'back', label: 'Back label' },
   ]);
-  const sourceId = crypto.randomUUID();
+  let sourceId = crypto.randomUUID();
   const raw = (front = region(), back = region(0, 1, 0.9)) => ({
     sourceId,
     parts: [
@@ -186,6 +186,27 @@ async function checkComponent() {
     );
     button('front').click();
     check(activations.at(-1) === 'front', 'Recovered pin did not activate.');
+    const retired = button('front');
+    retired.focus();
+    retired.dispatchEvent(new PointerEvent('pointerenter'));
+    await nextTick();
+    sourceId = crypto.randomUUID();
+    snapshot.value = raw();
+    await nextTick();
+    check(
+      !retired.isConnected && document.activeElement !== retired && hovers.at(-1) === null,
+      'Source replacement retained old focus or hover.',
+    );
+    await waitFor(() => button('front') && !button('front').disabled, 'New source did not enter.');
+    const activated = activations.length;
+    button('front').dispatchEvent(new PointerEvent('pointerenter'));
+    retired.dispatchEvent(new PointerEvent('pointerleave'));
+    check(hovers.at(-1) === 'front', 'Retired source cleared new hover.');
+    retired.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    check(activations.length === activated, 'Retired source activated a reused part key.');
+    retired.dispatchEvent(new PointerEvent('pointerenter'));
+    button('front').dispatchEvent(new PointerEvent('pointerleave'));
+    check(hovers.at(-1) === null, 'Retired source retained hover.');
     const originalRect = Object.getOwnPropertyDescriptor(
       Element.prototype,
       'getBoundingClientRect',
@@ -261,7 +282,7 @@ async function checkRealAngles() {
       let observed;
       let ticks = 0;
       do {
-        observed = assembly.observeAnnotations((time += 50));
+        observed = assembly.annotations.project((time += 50));
         check(++ticks <= 20, 'Real assembly did not finish sampling.');
       } while (observed.nextUpdateAt !== null);
       const crash = observed.snapshot.parts.find((part) => part.partKey === 'crash_bars');
@@ -285,7 +306,7 @@ async function checkRealAngles() {
       );
       angles.push(angle);
     }
-    return { angles, loadAndCompileMs, coverageBlocks: compiled.annotationCoverageCount };
+    return { angles, loadAndCompileMs, coverageBlocks: compiled.annotations.coverageCount };
   } finally {
     assembly.dispose();
   }

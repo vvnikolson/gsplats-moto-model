@@ -24,11 +24,93 @@ test('allowed imports work with aliases, relative paths and both Vue script bloc
     'workspace/Positive.ts': `import type { NavigationCommand } from '../engine/index.ts';`,
     'engine/core/Positive.ts': `import type { OutlineComposition } from '../outline/runtime.ts';`,
     'engine/ports-positive.ts': `import type { OutlineControls } from './outline/index.ts';`,
+    'engine/core/SplatViewer.ts': `import { AnnotationController } from '../annotations/runtime.ts';`,
+    'engine/splats/SplatAssembly.ts': `import { createAnnotationProjector } from '../annotations/runtime.ts';`,
+    'engine/splats/CompiledSplatAssembly.ts': `import { compileAnnotationSource } from '../annotations/runtime.ts';`,
+    'engine/annotations/Positive.ts': `import { isPickableSplat } from '../geometry/splatEligibility.ts';`,
   });
   assert.deepEqual(checkImports(root, files), []);
 });
 
 for (const [name, file, code, reason] of [
+  [
+    'annotation sensor alias bypass',
+    'engine/Bad.ts',
+    `import { AnnotationSensor } from '@/engine/annotations/AnnotationSensor';`,
+    /Annotations implementation is private/,
+  ],
+  [
+    'annotation type reexport bypass',
+    'engine/Bad.ts',
+    `export type { AnnotationSourceData } from './annotations/contracts.ts';`,
+    /Annotations implementation is private/,
+  ],
+  [
+    'annotation import type bypass',
+    'engine/Bad.ts',
+    `type Source = import('./annotations/contracts.ts').AnnotationSourceData<string>;`,
+    /Annotations implementation is private/,
+  ],
+  [
+    'annotation dynamic bypass',
+    'engine/Bad.ts',
+    `const source = import('./annotations/CompiledAnnotationSource.ts');`,
+    /Annotations implementation is private/,
+  ],
+  [
+    'annotation own DTO facade',
+    'engine/annotations/Bad.ts',
+    `import type { AnnotationFrame } from './index.ts';`,
+    /own facade/,
+  ],
+  [
+    'annotation own runtime facade',
+    'engine/annotations/Bad.ts',
+    `import { AnnotationController } from './runtime.ts';`,
+    /own facade/,
+  ],
+  [
+    'annotation runtime outside composition',
+    'engine/Bad.ts',
+    `import { AnnotationController } from './annotations/runtime.ts';`,
+    /reserved/,
+  ],
+  [
+    'annotation runtime from UI',
+    'ui/annotations/Bad.ts',
+    `import { AnnotationController } from '@/engine/annotations/runtime.ts';`,
+    /reserved|Deep import/,
+  ],
+  [
+    'annotation reverse dependency',
+    'engine/annotations/Bad.ts',
+    `import type { CompiledSplatAssembly } from '../splats/CompiledSplatAssembly.ts';`,
+    /cannot depend on splats/,
+  ],
+  [
+    'annotation viewer dependency',
+    'engine/annotations/Bad.ts',
+    `import type { SplatViewer } from '../core/SplatViewer.ts';`,
+    /cannot depend on splats/,
+  ],
+  [
+    'geometry feature dependency',
+    'engine/geometry/Bad.ts',
+    `import type { AnnotationFrame } from '../annotations/index.ts';`,
+    /Geometry cannot depend/,
+  ],
+  [
+    'annotation wildcard DTO facade',
+    'engine/annotations/index.ts',
+    `export * from './public.ts';`,
+    /must be explicit/,
+  ],
+  [
+    'annotation wildcard runtime facade',
+    'engine/annotations/runtime.ts',
+    `export * from './contracts.ts';`,
+    /must be explicit/,
+  ],
   [
     'outline public declaration bypass',
     'engine/Bad.ts',
@@ -202,6 +284,16 @@ test('outline public declarations are allowed but private graph types remain clo
   const api = fs.readFileSync('src/engine/index.ts', 'utf8');
   const files = sources({
     'engine/index.ts': api + `\nexport type { OutlineGraph } from './outline/contracts.ts';`,
+  });
+  assert.match(checkTypes(root, files).join('\n'), /private type|external type/);
+});
+
+test('annotation DTOs stay public while source and projector capabilities remain private', () => {
+  const api = fs.readFileSync('src/engine/index.ts', 'utf8');
+  const files = sources({
+    'engine/index.ts':
+      api +
+      `\nexport type { AnnotationSourceData, AnnotationProjector } from './annotations/contracts.ts';`,
   });
   assert.match(checkTypes(root, files).join('\n'), /private type|external type/);
 });

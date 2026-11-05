@@ -7,6 +7,7 @@ import {
 } from 'three/webgpu';
 import type { SplatPickQuery } from './SplatPickIndex.ts';
 import type { Ray3 } from '../../math/index.ts';
+import { isSplatCenterDepthVisible } from '../geometry/splatEligibility.ts';
 
 /** One camera-bound query in source coordinates. Clipping applies to splat centers. */
 export class CameraSplatPickQuery implements SplatPickQuery {
@@ -50,6 +51,6 @@ export class CameraSplatPickQuery implements SplatPickQuery {
     const depth = -(m[2]! * x + m[6]! * y + m[10]! * z + m[14]!);
     // GaussianSplat draws a screen-facing footprint at its center's depth and
     // rejects centers at depth <= 0.01, regardless of the ellipsoid's surface.
-    return depth > 0.01 && depth >= this.#camera.near && depth <= this.#camera.far;
+    return isSplatCenterDepthVisible(depth, this.#camera.near, this.#camera.far);
   };
 }

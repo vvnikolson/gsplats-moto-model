@@ -7,16 +7,21 @@ import {
   type Object3D,
   type PerspectiveCamera,
 } from 'three/webgpu';
-import type { CompiledSplatAssembly } from '../../splats/CompiledSplatAssembly.ts';
-import { BoxCoverageProjector } from '../../../math/index.ts';
-import type { Point2 } from '../../../math/index.ts';
+import type {
+  AnnotationObservation,
+  AnnotationProjector,
+  AnnotationSourceData,
+  OwnedAnnotationProjector,
+} from './contracts.ts';
+import { MIN_SPLAT_CENTER_DEPTH, isSplatCenterDepthVisible } from '../geometry/splatEligibility.ts';
+import { BoxCoverageProjector } from '../../math/index.ts';
+import type { Point2 } from '../../math/index.ts';
 import {
   EMPTY_ANNOTATION_SNAPSHOT,
-  type AnnotationObservation,
   type AnnotationSnapshot,
   type AnnotationPart,
   type RegionAnnotation,
-} from '../../contracts.ts';
+} from './public.ts';
 
 const SAMPLE_INTERVAL_MS = 50;
 const SAMPLE_BUDGET_MS = 1;
@@ -24,7 +29,7 @@ const PARTS_PER_TICK = 2;
 
 /** Fixed capabilities for one assembly; pointer and visibility queries share pick. */
 export interface AnnotationSensorOptions<K extends string> {
-  readonly compiled: CompiledSplatAssembly<K>;
+  readonly source: AnnotationSourceData<K>;
   readonly object: Object3D;
   readonly camera: PerspectiveCamera;
   readonly pick: (ndc: Vector2) => K | null;
@@ -53,7 +58,7 @@ interface AnnotationView {
 }
 
 /** Projects fixed anchors and spreads complete part measurements across ticks. */
-export class AnnotationSensor<K extends string> {
+export class AnnotationSensor<K extends string> implements AnnotationProjector<K> {
   #state: 'active' | 'disposed' = 'active';
   readonly #options: AnnotationSensorOptions<K>;
   readonly #coverageProjector = new BoxCoverageProjector();
@@ -61,7 +66,6 @@ export class AnnotationSensor<K extends string> {
     min: { x: 0, y: 0, z: 0 },
     max: { x: 0, y: 0, z: 0 },
   };
-  readonly #sourceId = crypto.randomUUID();
   #parts: VisibilityMeasurement<K>[];
   #view: AnnotationView | null = null;
   #revision = 0;
@@ -76,18 +80,18 @@ export class AnnotationSensor<K extends string> {
   constructor(options: AnnotationSensorOptions<K>) {
     this.#options = options;
     this.#parts = [];
-    for (const [partKey] of options.compiled.parts) {
-      if (options.compiled.getPartAnnotationRegionCount(partKey) > 0) {
-        this.#parts.push({
-          partKey,
-          scores: Object.freeze(
-            Array(options.compiled.getPartAnnotationRegionCount(partKey)).fill(0),
-          ),
-          measuredRevision: -1,
-          lastAttemptAt: -Infinity,
-        });
-      }
-    }
+    options.source.forEachPart((partKey, regionCount) => {
+      this.#parts.push({
+        partKey,
+        scores: Object.freeze(Array<number>(regionCount).fill(0)),
+        measuredRevision: -1,
+        lastAttemptAt: -Infinity,
+      });
+    });
+  }
+
+  get sourceId(): string {
+    return this.#options.source.sourceId;
   }
 
   /** A hidden viewport ends the epoch; restoration starts without an old cooldown. */
@@ -137,7 +141,7 @@ export class AnnotationSensor<K extends string> {
       }
       attempts++;
       try {
-        const scores = this.#sampleScores(previous.partKey);
+        const scores = this.#sampleScores(previous);
         this.#parts[index] = {
           partKey: previous.partKey,
           scores,
@@ -169,15 +173,15 @@ export class AnnotationSensor<K extends string> {
 
   /** Coverage and anchors use the same committed model-view matrix. */
   #projectCoverage(): readonly (readonly Point2[])[] {
-    const { compiled, camera } = this.#options;
+    const { source, camera } = this.#options;
     const polygons: (readonly Point2[])[] = [];
-    for (let index = 0; index < compiled.annotationCoverageCount; index++) {
-      compiled.copyAnnotationCoverageBox(index, this.#coverageBox);
+    for (let index = 0; index < source.coverageCount; index++) {
+      source.copyCoverageBox(index, this.#coverageBox);
       const polygon = this.#coverageProjector.project(
         this.#coverageBox,
         this.#modelView.elements,
         camera.projectionMatrix.elements,
-        Math.max(0.01, camera.near),
+        Math.max(MIN_SPLAT_CENTER_DEPTH, camera.near),
         camera.far,
       );
       if (polygon.length >= 3) {
@@ -221,7 +225,7 @@ export class AnnotationSensor<K extends string> {
     this.#point.applyMatrix4(this.#modelView);
     const depth = -this.#point.z;
     // Same center clipping as CameraSplatPickQuery, including GaussianSplat's 0.01 floor.
-    if (!(depth > 0.01 && depth >= camera.near && depth <= camera.far)) {
+    if (!isSplatCenterDepthVisible(depth, camera.near, camera.far)) {
       return false;
     }
     this.#clip
@@ -239,15 +243,15 @@ export class AnnotationSensor<K extends string> {
     );
   }
 
-  #sampleScores(partKey: K): readonly number[] {
-    const { compiled, pick } = this.#options;
+  #sampleScores({ partKey, scores: previousScores }: VisibilityMeasurement<K>): readonly number[] {
+    const { source, pick } = this.#options;
     const scores: number[] = [];
-    for (let region = 0; region < compiled.getPartAnnotationRegionCount(partKey); region++) {
+    for (let region = 0; region < previousScores.length; region++) {
       let total = 0;
       let open = 0;
-      compiled.forEachPartAnnotationProbe(partKey, region, (sourceIndex) => {
+      source.forEachProbe(partKey, region, (x, y, z) => {
         total++;
-        compiled.copySplatLocalPosition(sourceIndex, this.#point);
+        this.#point.set(x, y, z);
         if (this.#projectPoint() && pick(this.#ndc) === partKey) {
           open++;
         }
@@ -258,8 +262,8 @@ export class AnnotationSensor<K extends string> {
   }
 
   #projectAnnotations(): AnnotationSnapshot<K> {
-    const { compiled, object, camera } = this.#options;
-    compiled.getLocalBounds(this.#bounds).applyMatrix4(object.matrixWorld);
+    const { source, object, camera } = this.#options;
+    source.copyLocalBounds(this.#bounds).applyMatrix4(object.matrixWorld);
     const radius = this.#bounds.radius;
     this.#bounds.center.applyMatrix4(camera.matrixWorldInverse);
     const centerDepth = -this.#bounds.center.z;
@@ -279,7 +283,7 @@ export class AnnotationSensor<K extends string> {
     for (const { partKey, scores } of this.#parts) {
       const regions: RegionAnnotation[] = [];
       for (let regionId = 0; regionId < scores.length; regionId++) {
-        compiled.copyPartAnnotationAnchor(partKey, regionId, this.#point);
+        source.copyAnchor(partKey, regionId, this.#point);
         if (!this.#projectPoint()) {
           continue;
         }
@@ -302,10 +306,17 @@ export class AnnotationSensor<K extends string> {
       }
     }
     return Object.freeze({
-      sourceId: this.#sourceId,
+      sourceId: this.sourceId,
       parts: Object.freeze(parts),
       coverage: parts.length > 0 ? this.#projectCoverage() : Object.freeze([]),
       modelCenter,
     });
   }
+}
+
+/** Creates an assembly-owned projector through the engine composition entry. */
+export function createAnnotationProjector<K extends string>(
+  options: AnnotationSensorOptions<K>,
+): OwnedAnnotationProjector<K> {
+  return new AnnotationSensor(options);
 }

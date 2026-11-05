@@ -19,11 +19,11 @@ import type {
   AssemblyManifest,
   HighlightState,
   PartPointerEvent,
-  AnnotationSnapshot,
-  AnnotationObservation,
 } from '../src/engine/contracts.ts';
+import type { AnnotationSnapshot } from '../src/engine/annotations/index.ts';
+import type { AnnotationObservation } from '../src/engine/annotations/contracts.ts';
 import type { PartFocusTarget } from '../src/engine/core/CameraRig.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/contracts.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/annotations/index.ts';
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -103,7 +103,8 @@ class Model {
   annotationView: { world: THREE.Matrix4; projection: THREE.Matrix4 } | null = null;
   readonly annotationSourceId = crypto.randomUUID();
   annotationSnapshot: AnnotationSnapshot<MotoPartKey> = EMPTY_ANNOTATION_SNAPSHOT;
-  readonly annotationSensor = {
+  readonly annotations = {
+    sourceId: this.annotationSourceId,
     project: (timeMs: number) => this.observeAnnotations(timeMs),
     reset: () => this.resetAnnotations(),
   };
@@ -592,22 +593,76 @@ test('annotations follow the rendered view, skip stationary input and recover fr
 
 test('annotation cache preserves failed replacement and observes a new assembly at an identical pose', async (t) => {
   const { viewer, renderer } = setup(t);
+  const snapshots: AnnotationSnapshot<MotoPartKey>[] = [];
+  viewer.onAnnotations((snapshot) => snapshots.push(snapshot));
   const first = viewer.loadAssembly(manifest);
   Loader.requests[0]!.result.resolve(new Compiled('first'));
   await first;
   renderer.loop!();
   const previous = Model.instances[0]!;
+  const published = snapshots.at(-1);
   const failed = assert.rejects(viewer.loadAssembly(manifest), /download/);
   Loader.requests[1]!.result.reject(new Error('download'));
   await failed;
+  assert.equal(snapshots.at(-1), published, 'failed loading must retain the active source');
   renderer.loop!();
   assert.equal(previous.annotationPoses.length, 1);
   const replacement = viewer.loadAssembly(manifest);
   Loader.requests[2]!.result.resolve(new Compiled('second'));
   await replacement;
+  assert.equal(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT, 'commit retires old labels before rAF');
   renderer.loop!();
+  assert.notEqual(snapshots.at(-1)!.sourceId, published!.sourceId);
   assert.equal(previous.annotationPoses.length, 1);
   assert.equal(Model.instances[1]!.annotationPoses.length, 1);
+});
+
+test('a hidden viewport commits a replacement without publishing its labels until restoration', async (t) => {
+  const { viewer, renderer, container } = setup(t);
+  const snapshots: AnnotationSnapshot<MotoPartKey>[] = [];
+  viewer.onAnnotations((snapshot) => snapshots.push(snapshot));
+  const first = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('first'));
+  await first;
+  renderer.loop!(0);
+  const oldId = snapshots.at(-1)!.sourceId;
+  Object.assign(container, { clientWidth: 0 });
+  Observer.instances[0]!.notify();
+  const replacement = viewer.loadAssembly(manifest);
+  Loader.requests[1]!.result.resolve(new Compiled('second'));
+  await replacement;
+  renderer.loop!(50);
+  assert.equal(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
+  assert.equal(Model.instances[1]!.observationTimes.length, 0);
+  Object.assign(container, { clientWidth: 900 });
+  Observer.instances[0]!.notify();
+  renderer.loop!(100);
+  assert.notEqual(snapshots.at(-1)!.sourceId, oldId);
+  assert.notEqual(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
+});
+
+test('a failed old assembly release cannot dispose the newly committed annotation source', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const { viewer, renderer } = setup(t);
+  const first = viewer.loadAssembly(manifest);
+  Loader.requests[0]!.result.resolve(new Compiled('first'));
+  await first;
+  renderer.loop!(0);
+  const previous = Model.instances[0]!;
+  const dispose = previous.dispose.bind(previous);
+  t.mock.method(previous, 'dispose', () => {
+    dispose();
+    throw new Error('old release failed');
+  });
+  const replacement = viewer.loadAssembly(manifest);
+  Loader.requests[1]!.result.resolve(new Compiled('second'));
+  await replacement;
+  const current = Model.instances[1]!;
+  assert.equal(current.disposals, 0);
+  assert.equal(errors.mock.callCount(), 1);
+  renderer.loop!(50);
+  assert.deepEqual(renderer.frames.at(-1), [current.object]);
+  assert.equal(current.annotationPoses.length, 1);
 });
 
 test('continuous diagnostics do not repeat annotation queries or snapshots without a changed view', async (t) => {
