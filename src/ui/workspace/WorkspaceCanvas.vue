@@ -7,12 +7,8 @@ import type {
   PartPointerEvent,
 } from '@/engine/index.ts';
 import type { CanvasViewerFactory, ViewerDiagnostics } from '@/workspace/index.ts';
-import {
-  AnnotationsOverlay,
-  AnnotationControls,
-  AnnotationSettings,
-} from '../annotations/index.ts';
-import { OutlineControls } from '../outline/index.ts';
+import { AnnotationsOverlay, AnnotationSettings } from '../annotations/index.ts';
+import { bindSettingsInspector } from './settingsInspectorActivation.ts';
 import { useCanvasViewer } from './useCanvasViewer.ts';
 import { usePartInteraction } from './usePartInteraction.ts';
 import { useHudViewport } from './useHudViewport.ts';
@@ -26,7 +22,7 @@ const props = defineProps<{
 }>();
 const container = useTemplateRef<HTMLElement>('container');
 const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
-const outlinePanel = useTemplateRef<HTMLElement>('outlinePanel');
+const annotationSettings = new AnnotationSettings();
 const host = useCanvasViewer<K>({
   container: () => container.value,
   createViewer: props.createViewer,
@@ -35,19 +31,19 @@ const host = useCanvasViewer<K>({
   onPartPointerEvent,
   navigationLimits: props.navigationLimits,
   diagnostics: props.diagnostics,
+  mountTools: (outlines) => bindSettingsInspector(outlines, annotationSettings),
 });
 const interaction = usePartInteraction<K>(host.focusPart);
 const { highlights, setHover, activatePart } = interaction;
-const { frame, outlines, loadError } = host;
+const { frame, loadError } = host;
 const viewport = useHudViewport(
   () => container.value,
-  () => [partsPanel.value, outlinePanel.value],
+  () => [partsPanel.value],
 );
 const interactiveParts = computed(() => props.manifest.parts.filter((part) => part.interactive));
 const annotationParts = computed(() =>
   interactiveParts.value.map((part) => ({ key: part.key, label: props.labels[part.key] })),
 );
-const annotationSettings = new AnnotationSettings();
 
 function onPartPointerEvent(event: PartPointerEvent<K>): void {
   if (event.type === 'hover') {
@@ -78,10 +74,6 @@ function onPartPointerEvent(event: PartPointerEvent<K>): void {
         @activate="activatePart"
         @hover-change="setHover('annotation', $event)"
       />
-    </div>
-    <div ref="outlinePanel" class="outline-panel">
-      <AnnotationControls :settings="annotationSettings" />
-      <OutlineControls v-if="outlines" :controls="outlines" />
     </div>
     <nav ref="partsPanel" class="parts" aria-label="Motorcycle parts">
       <button
@@ -120,18 +112,6 @@ function onPartPointerEvent(event: PartPointerEvent<K>): void {
   overflow: auto;
 }
 
-.outline-panel {
-  display: grid;
-  gap: 8px;
-  position: absolute;
-  bottom: 12px;
-  right: 12px;
-  z-index: 3;
-  width: 224px;
-  max-height: calc(100% - 24px);
-  overflow: auto;
-}
-
 .parts button {
   padding: 6px 10px;
   border: 1px solid var(--border);
@@ -154,10 +134,6 @@ function onPartPointerEvent(event: PartPointerEvent<K>): void {
 }
 
 @media (max-width: 600px) {
-  .outline-panel {
-    width: min(224px, calc(100% - 24px));
-    max-height: calc(50% - 18px);
-  }
   .parts {
     max-height: calc(50% - 18px);
   }

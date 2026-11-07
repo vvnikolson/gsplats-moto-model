@@ -24,6 +24,8 @@ export interface CanvasViewerBinding<K extends string> {
   readonly onPartPointerEvent: (event: PartPointerEvent<K>) => void;
   readonly navigationLimits?: CameraNavigationLimits;
   readonly diagnostics?: ViewerDiagnostics;
+  /** Attaches workspace tools to the viewer and returns their teardown. */
+  readonly mountTools: (outlines: OutlineControls) => UnsubscribeFn;
 }
 
 /** Owns the mounted host, its subscriptions and the synchronous highlight bridge. */
@@ -31,7 +33,6 @@ export function useCanvasViewer<K extends string>(options: CanvasViewerBinding<K
   const frame = shallowRef<AnnotationFrame<K>>(
     Object.freeze({ timeMs: 0, snapshot: EMPTY_ANNOTATION_SNAPSHOT }),
   );
-  const outlines = shallowRef<OutlineControls | null>(null);
   const loadError = shallowRef<Error | null>(null);
   const subscriptions: UnsubscribeFn[] = [];
   const watches: WatchStopHandle[] = [];
@@ -47,7 +48,7 @@ export function useCanvasViewer<K extends string>(options: CanvasViewerBinding<K
       diagnostics: options.diagnostics,
     });
     viewer = instance;
-    outlines.value = instance.outlines;
+    subscriptions.push(options.mountTools(instance.outlines));
     subscriptions.push(instance.onPartPointerEvent(options.onPartPointerEvent));
     subscriptions.push(
       instance.onAnnotations((value) => {
@@ -95,5 +96,5 @@ export function useCanvasViewer<K extends string>(options: CanvasViewerBinding<K
     void viewer?.dispose().catch(console.error);
     viewer = null;
   });
-  return { frame, outlines, loadError, focusPart: (key: K) => viewer?.focusPart(key) };
+  return { frame, loadError, focusPart: (key: K) => viewer?.focusPart(key) };
 }

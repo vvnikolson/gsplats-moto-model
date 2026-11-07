@@ -84,6 +84,7 @@ export function checkImports(root: string, sources: Sources): string[] {
   for (const [file, text] of sources) {
     const relative = absolute(file).slice(src.length);
     const owner = domain(relative);
+    let inspectorImports = 0;
     const report = (message: string): void => {
       errors.push(`${relative}: ${message}`);
     };
@@ -112,12 +113,18 @@ export function checkImports(root: string, sources: Sources): string[] {
         true,
         file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
       );
-      const dependency = (node: ts.Node | undefined): void => {
+      const dependency = (node: ts.Node | undefined, dynamic = false): void => {
         if (!node || !ts.isStringLiteralLike(node)) {
           report('Module specifiers must be static string literals.');
           return;
         }
         const name = node.text;
+        if (name === 'tweakpane') {
+          if (!relative.startsWith('ui/workspace/settingsInspector/')) {
+            report('Tweakpane is private to the settings inspector.');
+          }
+          return;
+        }
         if (name.startsWith('three')) {
           const allowed =
             (owner === 'engine' &&
@@ -153,6 +160,20 @@ export function checkImports(root: string, sources: Sources): string[] {
           return;
         }
         const destination = target.slice(src.length);
+        if (
+          destination.startsWith('ui/workspace/settingsInspector/') &&
+          !relative.startsWith('ui/workspace/settingsInspector/')
+        ) {
+          if (
+            dynamic &&
+            relative === 'ui/workspace/settingsInspectorActivation.ts' &&
+            destination === 'ui/workspace/settingsInspector/index.ts'
+          ) {
+            inspectorImports++;
+          } else {
+            report('The settings inspector is available only through its dynamic activation.');
+          }
+        }
         const next = domain(destination);
         const insideAnnotations = relative.startsWith('engine/annotations/');
         if (destination.startsWith('engine/annotations/')) {
@@ -252,7 +273,7 @@ export function checkImports(root: string, sources: Sources): string[] {
         }
         if (ts.isCallExpression(node)) {
           if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-            dependency(node.arguments[0]);
+            dependency(node.arguments[0], true);
           }
           if (
             ts.isIdentifier(node.expression) &&
@@ -294,6 +315,9 @@ export function checkImports(root: string, sources: Sources): string[] {
         ts.forEachChild(node, visit);
       };
       visit(ast);
+    }
+    if (relative === 'ui/workspace/settingsInspectorActivation.ts' && inspectorImports !== 1) {
+      report('The settings inspector requires exactly one dynamic import.');
     }
   }
   const visitDomain = (current: string, trail: readonly string[]): void => {

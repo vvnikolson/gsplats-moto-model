@@ -34,6 +34,30 @@ test('allowed imports work with aliases, relative paths and both Vue script bloc
 
 for (const [name, file, code, reason] of [
   [
+    'Tweakpane outside inspector',
+    'ui/workspace/Bad.ts',
+    `import { Pane } from 'tweakpane';`,
+    /Tweakpane is private/,
+  ],
+  [
+    'static settings inspector import',
+    'ui/workspace/settingsInspectorActivation.ts',
+    `import { mountSettingsInspector } from './settingsInspector/index.ts';`,
+    /only through its dynamic activation/,
+  ],
+  [
+    'second inspector entry',
+    'ui/workspace/Bad.ts',
+    `const panel = import('./settingsInspector/index.ts');`,
+    /only through its dynamic activation/,
+  ],
+  [
+    'duplicate inspector import',
+    'ui/workspace/settingsInspectorActivation.ts',
+    `const a = import('./settingsInspector/index.ts'); const b = import('./settingsInspector/index.ts');`,
+    /exactly one dynamic import/,
+  ],
+  [
     'annotation sensor alias bypass',
     'engine/Bad.ts',
     `import { AnnotationSensor } from '@/engine/annotations/AnnotationSensor';`,
@@ -222,7 +246,7 @@ for (const [name, file, code, reason] of [
   [
     'private UI sibling',
     'ui/annotations/Bad.ts',
-    `import { createOutlineSelections } from '../outline/catalog.ts';`,
+    `import { useCanvasViewer } from '../workspace/useCanvasViewer.ts';`,
     /UI slice is private/,
   ],
   [

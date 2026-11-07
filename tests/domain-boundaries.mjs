@@ -60,24 +60,7 @@ try {
     host.dataset.selectedPart === pin.dataset.part && fake.focused.at(-1) === pin.dataset.part,
     'Annotation activation diverged.',
   );
-  const select = document.querySelector('#outline-filter');
-  const threshold = document.querySelector('#outline-threshold');
-  check(
-    threshold.min === '0.1' && threshold.max === '0.9' && threshold.step === '0.025',
-    'Threshold slider ignored the host descriptors.',
-  );
-  select.value = 'dilation';
-  select.dispatchEvent(new Event('change'));
-  await nextTick();
-  check(
-    document.querySelector('#outline-radius'),
-    'Configuration-only outline editor did not switch.',
-  );
-  const radius = document.querySelector('#outline-radius');
-  check(
-    radius.min === '2' && radius.max === '6' && radius.step === '2',
-    'Radius slider ignored the host descriptors.',
-  );
+  check(!document.querySelector('[data-settings-inspector]'), 'Normal UI mounted the inspector.');
   check(
     !performance
       .getEntriesByType('resource')

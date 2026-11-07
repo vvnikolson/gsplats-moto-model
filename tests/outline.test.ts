@@ -7,8 +7,6 @@ import { SeparableDilationOutline } from '../src/engine/outline/filters/Separabl
 import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
 import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
 import { createChangeSignal } from '../src/shared/changeSignal.ts';
-import { effectScope, shallowRef, watch } from 'vue';
-import { useOutlineParameters } from '../src/ui/outline/useOutlineParameters.ts';
 
 test('filter configuration validates the full snapshot before one notification', () => {
   const filter = new SeparableDilationOutline();
@@ -121,41 +119,6 @@ test('step does not quantize configuration and DoG limits include sub-step gaps'
   assert.equal(filter.parameterDescriptors.thresholdLow.max, 0.99);
   assert.equal(filter.parameterDescriptors.thresholdHigh.min, 0.91);
   assert.equal(descriptors.thresholdLow.max, 0.7, 'old snapshots must not change');
-});
-
-test('one editor subscription refreshes parameters and descriptors and detaches on replacement', () => {
-  const first = new PyramidDoGOutline();
-  const second = new PyramidDoGOutline({
-    ...first.parameters,
-    thresholdLow: 0.2,
-    thresholdHigh: 0.8,
-  });
-  const selected = shallowRef(first);
-  const scope = effectScope();
-  const snapshots: unknown[] = [];
-  const editor = scope.run(() => {
-    const editor = useOutlineParameters(() => selected.value);
-    watch(editor.parameterDescriptors, (value) => snapshots.push(value), { flush: 'sync' });
-    return editor;
-  })!;
-  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.59);
-  editor.parameters.value = { ...editor.parameters.value, thresholdHigh: 0.5 };
-  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.49);
-  first.configure({ ...first.parameters, thresholdLow: 0.1 });
-  assert.equal(editor.parameterDescriptors.value.thresholdHigh.min, 0.11);
-  selected.value = second;
-  assert.equal(editor.parameters.value.thresholdHigh, 0.8);
-  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.79);
-  const count = snapshots.length;
-  first.configure({ ...first.parameters, thresholdHigh: 0.9 });
-  assert.equal(snapshots.length, count);
-  second.configure({ ...second.parameters, thresholdHigh: 0.6 });
-  assert.equal(snapshots.length, count + 1);
-  assert.equal(editor.parameters.value.thresholdHigh, 0.6);
-  assert.equal(editor.parameterDescriptors.value.thresholdLow.max, 0.59);
-  scope.stop();
-  second.configure({ ...second.parameters, thresholdHigh: 0.7 });
-  assert.equal(snapshots.length, count + 1);
 });
 
 test('DoG graphs own five sized targets and release partial construction on failure', (t) => {
@@ -334,29 +297,4 @@ test('change signals isolate listener failures and keep unsubscribe idempotent',
   changes.emit();
   assert.equal(notifications, 1);
   assert.deepEqual(errors, [failure, failure]);
-});
-
-test('editor settings read canonical parameters and detach from replaced filters and scopes', () => {
-  const first = new Cross4Outline();
-  const second = new Cross4Outline({ threshold: 0.4 });
-  const selected = shallowRef(first);
-  const snapshots: unknown[] = [];
-  const scope = effectScope();
-  scope.run(() => {
-    const { parameters } = useOutlineParameters(() => selected.value);
-    watch(parameters, (value) => snapshots.push(value), { immediate: true, flush: 'sync' });
-    parameters.value = { threshold: 0.7 };
-    assert.deepEqual(first.parameters, { threshold: 0.7 });
-    assert.deepEqual(parameters.value, first.parameters);
-    selected.value = second;
-    assert.deepEqual(parameters.value, second.parameters);
-  });
-  const count = snapshots.length;
-  first.configure({ threshold: 0.2 });
-  assert.equal(snapshots.length, count, 'old filters must not trigger editor updates');
-  second.configure({ threshold: 0.3 });
-  assert.equal(snapshots.length, count + 1);
-  scope.stop();
-  second.configure({ threshold: 0.6 });
-  assert.equal(snapshots.length, count + 1);
 });

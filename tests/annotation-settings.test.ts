@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { effectScope, shallowRef } from 'vue';
-import {
-  AnnotationSettings,
-  ANNOTATION_CONTROLS,
-} from '../src/ui/annotations/AnnotationSettings.ts';
-import { useAnnotationParameters } from '../src/ui/annotations/useAnnotationParameters.ts';
+import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
 
 test('descriptors contain accepted fractions, tight gaps, equal stems and boundary values', () => {
   const settings = new AnnotationSettings();
@@ -16,8 +11,9 @@ test('descriptors contain accepted fractions, tight gaps, equal stems and bounda
     { distanceNear: 10, distanceFar: 15, stemLength: 120, maxStemLength: 150 },
   ]) {
     settings.configure({ ...settings.parameters, ...patch });
-    for (const { key } of ANNOTATION_CONTROLS) {
-      const d = settings.parameterDescriptors[key];
+    const descriptors = settings.parameterDescriptors;
+    for (const key of Object.keys(descriptors) as (keyof typeof descriptors)[]) {
+      const d = descriptors[key];
       assert.ok(d.min <= settings.parameters[key] && settings.parameters[key] <= d.max, key);
       assert.ok(Object.isFrozen(d));
     }
@@ -25,7 +21,7 @@ test('descriptors contain accepted fractions, tight gaps, equal stems and bounda
     assert.ok(settings.parameterDescriptors.distanceFar.min >= 0.5);
   }
   settings.configure({ ...settings.parameters, distanceNear: 2.05, distanceFar: 2.1 });
-  assert.equal(settings.parameterDescriptors.distanceNear.step, 'any');
+  assert.equal(settings.parameterDescriptors.distanceNear.step, 0.1);
 });
 
 test('base validation rejects invalid snapshots without changing descriptors or notifying', () => {
@@ -47,30 +43,4 @@ test('base validation rejects invalid snapshots without changing descriptors or 
     assert.deepEqual(settings.parameterDescriptors, descriptors);
   }
   assert.equal(changes, 0);
-});
-
-test('one scoped subscription follows owner replacement and reset without storing parameter copies', () => {
-  const first = new AnnotationSettings(),
-    second = new AnnotationSettings();
-  const owner = shallowRef(first),
-    scope = effectScope();
-  const binding = scope.run(() => useAnnotationParameters(() => owner.value))!;
-  first.configure({ ...first.parameters, distanceNear: 2.05, distanceFar: 2.1 });
-  assert.equal(binding.parameters.value, first.parameters);
-  assert.equal(binding.parameterDescriptors.value.distanceNear.max, 2.05);
-  owner.value = second;
-  first.reset();
-  assert.equal(binding.parameters.value, second.parameters);
-  binding.parameters.value = { ...second.parameters, distanceFar: 12 };
-  assert.equal(second.parameters.distanceFar, 12);
-  second.reset();
-  assert.equal(binding.parameters.value.distanceFar, 6);
-  const descriptors = binding.parameterDescriptors.value;
-  scope.stop();
-  second.configure({ ...second.parameters, distanceFar: 15 });
-  assert.equal(
-    binding.parameterDescriptors.value,
-    descriptors,
-    'disposed subscription must not invalidate',
-  );
 });

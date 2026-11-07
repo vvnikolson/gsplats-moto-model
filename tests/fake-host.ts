@@ -13,7 +13,7 @@ import type { CanvasViewerFactory, CanvasViewerPort } from '../src/workspace/ind
 function control<K extends OutlineKind, P extends object>(
   kind: K,
   initial: P,
-  descriptors: ParameterDescriptors<P>,
+  descriptors: ParameterDescriptors<P> | ((parameters: Readonly<P>) => ParameterDescriptors<P>),
 ): OutlineControl<K, P> {
   let parameters = Object.freeze({ ...initial });
   const listeners = new Set<() => void>();
@@ -23,7 +23,7 @@ function control<K extends OutlineKind, P extends object>(
       return parameters;
     },
     get parameterDescriptors() {
-      return descriptors;
+      return typeof descriptors === 'function' ? descriptors(parameters) : descriptors;
     },
     configure(value) {
       parameters = Object.freeze({ ...value });
@@ -58,13 +58,12 @@ export function fakeHost() {
         return selected;
       },
       // Deliberately differ from production limits so browser checks catch UI hardcoding.
-      cross4: control(
-        'cross4',
-        { threshold: 0.55 },
-        {
-          threshold: { min: 0.1, max: 0.9, step: 0.025, default: 0.55 },
-        },
-      ),
+      cross4: control('cross4', { threshold: 0.55 }, ({ threshold }) => ({
+        threshold:
+          threshold > 1
+            ? { min: 2, max: 3, step: 0.025, default: 2.5 }
+            : { min: 0.1, max: 0.9, step: 0.025, default: 0.55 },
+      })),
       dilation: control(
         'dilation',
         { threshold: 0.55, radius: 3 },

@@ -24,18 +24,11 @@ export interface AnnotationParameters extends PinSolverParameters {
 /** Numeric annotation parameters; quorum remains a discrete select. */
 export type AnnotationNumericParameter = Exclude<keyof AnnotationParameters, 'quorumThreshold'>;
 
-/** Labels and grouping do not own numeric constraints. */
-export interface AnnotationParameterControl {
-  readonly key: AnnotationNumericParameter;
-  readonly label: string;
-  readonly group: 'Placement' | 'Stability' | 'Optics';
-}
-
-/** Native range limits. "any" avoids step rounding; the browser still limits numeric precision. */
+/** Current input limits. Step guides keyboard input; configure accepts fractions. */
 export interface AnnotationParameterDescriptor {
   readonly min: number;
   readonly max: number;
-  readonly step: number | 'any';
+  readonly step: number;
 }
 
 /** Current limits for every numeric parameter, derived from one settings snapshot. */
@@ -57,21 +50,6 @@ const baseDescriptors = Object.freeze({
   distanceNear: { min: 0.5, max: 20, step: 0.1 },
   distanceFar: { min: 0.5, max: 20, step: 0.1 },
 });
-
-export const ANNOTATION_CONTROLS: readonly AnnotationParameterControl[] = Object.freeze([
-  { key: 'stemLength', label: 'Preferred line', group: 'Placement' },
-  { key: 'maxStemLength', label: 'Maximum line', group: 'Placement' },
-  { key: 'coveragePadding', label: 'Model clearance', group: 'Placement' },
-  { key: 'stickiness', label: 'Position hold', group: 'Stability' },
-  { key: 'radialBias', label: 'Outward bias', group: 'Stability' },
-  { key: 'transitionDuration', label: 'Transition (ms)', group: 'Stability' },
-  { key: 'depthBlur', label: 'Depth blur', group: 'Optics' },
-  { key: 'occlusionBlur', label: 'Occlusion blur', group: 'Optics' },
-  { key: 'minOpacity', label: 'Far opacity', group: 'Optics' },
-  { key: 'depthScaleStrength', label: 'Depth shrink', group: 'Optics' },
-  { key: 'distanceNear', label: 'Distance start (radii)', group: 'Optics' },
-  { key: 'distanceFar', label: 'Distance end (radii)', group: 'Optics' },
-]);
 
 export const DEFAULT_ANNOTATION_PARAMETERS: Readonly<AnnotationParameters> = Object.freeze({
   stemLength: 64,
@@ -127,18 +105,10 @@ export class AnnotationSettings {
         ),
       },
     };
-    return Object.freeze(
-      Object.fromEntries(
-        Object.entries(descriptors).map(([key, descriptor]) => {
-          // A valid min/max is not enough: native ranges otherwise round off-grid values on assignment.
-          const steps = (p[key as AnnotationNumericParameter] - descriptor.min) / descriptor.step;
-          const onGrid =
-            Math.abs(steps - Math.round(steps)) <=
-            Number.EPSILON * Math.max(1, Math.abs(steps)) * 4;
-          return [key, Object.freeze({ ...descriptor, step: onGrid ? descriptor.step : 'any' })];
-        }),
-      ),
-    ) as AnnotationParameterDescriptors;
+    for (const descriptor of Object.values(descriptors)) {
+      Object.freeze(descriptor);
+    }
+    return Object.freeze(descriptors);
   }
 
   configure(parameters: Readonly<AnnotationParameters>): void {

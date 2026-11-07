@@ -417,16 +417,32 @@ async function run() {
         quietUiSince = performance.now();
       }
     }
-    const slider = document.querySelector('#annotation-stemLength');
     const beforeSettings = observations;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'KeyD',
+        ctrlKey: true,
+        shiftKey: true,
+      }),
+    );
+    const inspector = () => document.querySelector('[data-settings-inspector]');
+    await waitFor(inspector, 'The settings inspector did not open.');
+    [...inspector().querySelectorAll('button')]
+      .find((button) => button.textContent === 'Annotations')
+      .click();
+    const field = (label) =>
+      [...inspector().querySelectorAll('.tp-lblv_l')]
+        .find((element) => element.textContent === label)
+        .closest('.tp-lblv');
+    const slider = field('Preferred line').querySelector('input');
     slider.value = '80';
-    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    slider.dispatchEvent(new Event('change', { bubbles: true }));
     for (let i = 0; i < 20; i++) {
       await frame();
     }
     check(observations === beforeSettings, 'Annotation slider woke the observation loop.');
-    const quorum = document.querySelector('#annotation-quorum');
-    quorum.value = '0.75';
+    const quorum = field('Visibility quorum').querySelector('select');
+    quorum.selectedIndex = 2;
     quorum.dispatchEvent(new Event('change', { bubbles: true }));
     for (let i = 0; i < 20; i++) {
       await frame();
