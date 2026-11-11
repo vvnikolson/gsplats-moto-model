@@ -1,9 +1,15 @@
-import type { AnnotationPresentation, PresentedAnnotation } from './AnnotationPresentation.ts';
+import {
+  EMPTY_ANNOTATION_PRESENTATION,
+  type AnnotationPresentation,
+  type AnnotationPresentationResult,
+} from './AnnotationPresentation.ts';
 
 /** Browser clock capabilities, injectable so callback order and cleanup can be tested. */
 export interface AnnotationClock {
+  /** A monotonic document-frame time shared by immediate updates and queued callbacks. */
   readonly now: () => number;
-  readonly request: (callback: (timeMs: number) => void) => number;
+  /** Queues a callback; it must not run synchronously inside request(). */
+  readonly request: (callback: () => void) => number;
   readonly cancel: (id: number) => void;
 }
 
@@ -11,15 +17,14 @@ export interface AnnotationClock {
 export class AnnotationDriver<K extends string> {
   readonly #presentation: AnnotationPresentation<K>;
   readonly #clock: AnnotationClock;
-  readonly #publish: (pins: readonly PresentedAnnotation<K>[]) => void;
+  readonly #publish: (result: AnnotationPresentationResult<K>) => void;
   #requestId: number | null = null;
-  #lastTimeMs = 0;
   #state: 'ready' | 'suspended' | 'disposed' = 'ready';
 
   constructor(
     presentation: AnnotationPresentation<K>,
     clock: AnnotationClock,
-    publish: (pins: readonly PresentedAnnotation<K>[]) => void,
+    publish: (result: AnnotationPresentationResult<K>) => void,
   ) {
     this.#presentation = presentation;
     this.#clock = clock;
@@ -27,24 +32,24 @@ export class AnnotationDriver<K extends string> {
   }
 
   /** Fresh observations are applied now, not deferred to a newly requested next-frame callback. */
-  update(timeMs = this.#clock.now()): void {
+  update(): void {
     if (this.#state === 'ready') {
-      this.#advance(timeMs);
+      this.#advance();
     }
   }
 
   suspend(): void {
-    if (this.#state === 'disposed') {
+    if (this.#state !== 'ready') {
       return;
     }
     this.#state = 'suspended';
     this.#cancel();
     this.#presentation.reset();
-    this.#publish([]);
+    this.#publish(EMPTY_ANNOTATION_PRESENTATION);
   }
 
   resume(): void {
-    if (this.#state === 'disposed') {
+    if (this.#state !== 'suspended') {
       return;
     }
     this.#state = 'ready';
@@ -52,17 +57,17 @@ export class AnnotationDriver<K extends string> {
   }
 
   dispose(): void {
+    if (this.#state === 'disposed') {
+      return;
+    }
     this.#state = 'disposed';
     this.#cancel();
     this.#presentation.reset();
   }
 
-  #advance(timeMs: number): void {
-    // Replayed observations and UI callbacks may arrive in either order. Never rewind time.
-    timeMs = Math.max(timeMs, this.#lastTimeMs);
-    this.#lastTimeMs = timeMs;
-    const result = this.#presentation.advance(timeMs);
-    this.#publish(result.pins);
+  #advance(): void {
+    const result = this.#presentation.advance(this.#clock.now());
+    // Commit scheduling before calling subscribers. A nested update or disposal owns the last word.
     if (result.animating) {
       if (this.#requestId === null) {
         this.#requestId = this.#clock.request(this.#tick);
@@ -70,12 +75,13 @@ export class AnnotationDriver<K extends string> {
     } else {
       this.#cancel();
     }
+    this.#publish(result);
   }
 
-  #tick = (timeMs: number): void => {
+  #tick = (): void => {
     this.#requestId = null;
     if (this.#state === 'ready') {
-      this.#advance(timeMs);
+      this.#advance();
     }
   };
 

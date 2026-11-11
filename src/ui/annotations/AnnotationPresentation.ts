@@ -1,6 +1,6 @@
 import type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from '../../engine/index.ts';
 import type { Point2 } from '../../math/index.ts';
-import { AnnotationSettings, type AnnotationParameters } from './AnnotationSettings.ts';
+import type { AnnotationSettings, AnnotationParameters } from './AnnotationSettings.ts';
 import {
   SpatialPinLayout,
   type SpatialPinGeometry,
@@ -40,23 +40,69 @@ export interface PresentedAnnotation<K extends string> extends SpatialPinGeometr
 
 /** A display update and whether the local driver needs another animation frame. */
 export interface AnnotationPresentationResult<K extends string> {
+  readonly sourceId: string | null;
   readonly pins: readonly PresentedAnnotation<K>[];
   readonly animating: boolean;
 }
 
-/** Region and motion history share one lifecycle per part, never a second desired-region store. */
-interface PinState {
-  regionId: number | null;
-  offset: Point2 | null;
-  presence: number;
-  visibility: number;
-  updatedAt: number;
-  phase: 'hidden' | 'entering' | 'visible' | 'region-out' | 'relocate-out';
+/** A held region may have no room for a label. Hidden pins have no slot or fade history. */
+interface HiddenPinState {
+  readonly phase: 'hidden';
+  readonly regionId: number | null;
 }
+
+/** Placed phases always have a region and slot; visible presence is exactly one. */
+interface PlacedPinState {
+  readonly phase: 'entering' | 'visible' | 'region-out' | 'relocate-out';
+  readonly regionId: number;
+  readonly offset: Point2;
+  readonly presence: number;
+  readonly visibility: number;
+}
+
+type PinState = HiddenPinState | PlacedPinState;
+
+/** Writable only while building this pass; never retained after publication. */
+type PinDraft<K extends string> = {
+  -readonly [P in keyof PresentedAnnotation<K>]: PresentedAnnotation<K>[P];
+};
+
+export const EMPTY_ANNOTATION_PRESENTATION: AnnotationPresentationResult<never> = Object.freeze({
+  sourceId: null,
+  pins: Object.freeze([]),
+  animating: false,
+});
 
 function smoothstep(min: number, max: number, value: number): number {
   const t = Math.max(0, Math.min(1, (value - min) / (max - min)));
   return t * t * (3 - 2 * t);
+}
+
+/** Keep an eligible anchor. Only choose a replacement once the caller has retired the old one. */
+function chooseRegion<K extends string>(
+  part: AnnotationPart<K>,
+  heldRegionId: number | null,
+  quorum: number,
+): RegionAnnotation | null {
+  let best: RegionAnnotation | null = null;
+  for (const region of part.regions) {
+    if (region.visibility < quorum) {
+      continue;
+    }
+    if (region.regionId === heldRegionId) {
+      return region;
+    }
+    if (
+      !best ||
+      region.visibility > best.visibility ||
+      (region.visibility === best.visibility &&
+        (region.depth < best.depth ||
+          (region.depth === best.depth && region.regionId < best.regionId)))
+    ) {
+      best = region;
+    }
+  }
+  return best;
 }
 
 /** Chooses regions, retains local positions and owns every visible transition. */
@@ -65,6 +111,7 @@ export class AnnotationPresentation<K extends string> {
   #states = new Map<K, PinState>();
   #sourceId: string | null = null;
   #parameters: Readonly<AnnotationParameters> | null = null;
+  #timeMs: number | null = null;
 
   constructor(options: AnnotationPresentationOptions<K>) {
     this.#options = options;
@@ -75,19 +122,20 @@ export class AnnotationPresentation<K extends string> {
     this.#states.clear();
     this.#sourceId = null;
     this.#parameters = null;
+    this.#timeMs = null;
   }
 
-  /** Repeated timestamps apply fresh projections but never integrate motion twice. */
+  /** Idle time is not animation time. Repeated timestamps still apply fresh projections. */
   advance(timeMs: number): AnnotationPresentationResult<K> {
-    const snapshot = this.#options.snapshot(),
-      viewport = this.#options.viewport();
+    const snapshot = this.#options.snapshot();
+    const viewport = this.#options.viewport();
     if (snapshot.sourceId !== this.#sourceId) {
       this.reset();
       this.#sourceId = snapshot.sourceId;
     }
     if (viewport.width <= 0 || viewport.height <= 0 || snapshot.sourceId === null) {
       this.reset();
-      return { pins: [], animating: false };
+      return EMPTY_ANNOTATION_PRESENTATION;
     }
     const p = this.#options.settings.parameters;
     const previous = this.#parameters;
@@ -99,216 +147,227 @@ export class AnnotationPresentation<K extends string> {
       previous.radialBias !== p.radialBias;
     this.#parameters = p;
     const duration = this.#options.reducedMotion() ? 0 : p.transitionDuration;
+    const now = this.#timeMs === null ? timeMs : Math.max(timeMs, this.#timeMs);
+    const dt = this.#timeMs === null ? 0 : now - this.#timeMs;
+    const amount = duration === 0 ? 1 : 1 - Math.exp(-dt / (duration / 3));
+    const fadeStep = duration === 0 ? 1 : (2 * dt) / duration;
     const layout = new SpatialPinLayout(viewport, snapshot.coverage, p);
     const selected = this.#options.selected();
     const sizes = this.#options.sizes();
     const parts = new Map(snapshot.parts.map((part) => [part.partKey, part]));
+    const admittedKeys = new Set(sizes.map((size) => size.partKey));
     for (const key of this.#states.keys()) {
-      if (!parts.has(key) || !sizes.some((size) => size.partKey === key)) {
+      if (!parts.has(key) || !admittedKeys.has(key)) {
         this.#states.delete(key);
       }
     }
-    const ordered = [...sizes].sort(
-      (a, b) => Number(b.partKey === selected) - Number(a.partKey === selected),
-    );
-    const pins: (PresentedAnnotation<K> & { depth: number })[] = [];
+    const drafts: (PinDraft<K> | undefined)[] = [];
+    const depths: number[] = [];
+    const depthOrder: number[] = [];
     let animating = false;
-    for (const size of ordered) {
+
+    // Selected priority changes traversal, not the placement path or output order.
+    const place = (index: number): void => {
+      const size = sizes[index]!;
       const part = parts.get(size.partKey);
       if (!part) {
-        continue;
+        return;
       }
-      let state = this.#states.get(size.partKey);
-      if (!state) {
-        state = {
-          regionId: null,
-          offset: null,
-          presence: 0,
-          visibility: 0,
-          updatedAt: timeMs,
-          phase: 'hidden',
-        };
-        this.#states.set(size.partKey, state);
-      }
-      const region = this.#region(state, part, timeMs, duration, p.quorumThreshold);
-      if (!region) {
-        state.updatedAt = timeMs;
-        continue;
-      }
-      let dt = Math.max(0, timeMs - state.updatedAt);
-      state.updatedAt = timeMs;
-      const amount = duration === 0 ? 1 : 1 - Math.exp(-dt / (duration / 3));
-      state.visibility += (region.visibility - state.visibility) * amount;
-      if (Math.abs(region.visibility - state.visibility) < 0.001) {
-        state.visibility = region.visibility;
-      }
-      const effect = Math.max(
-        region.depth,
-        smoothstep(p.distanceNear, p.distanceFar, region.cameraDistance),
-      );
-      const scale = (1 - p.depthScaleStrength * effect) * (0.9 + 0.1 * state.visibility);
-      const geometry: SpatialPinGeometry = {
-        anchorX: region.u * viewport.width,
-        anchorY: region.v * viewport.height,
-        width: size.width,
-        height: size.height,
-        scale,
+      let state: PinState = this.#states.get(size.partKey) ?? {
+        phase: 'hidden',
+        regionId: null,
       };
-      const eligible = region.visibility >= p.quorumThreshold;
-      let target = eligible
-        ? layout.find(geometry, snapshot.modelCenter, geometryChanged ? null : state.offset)
-        : state.offset;
-      if (state.offset && !layout.isValid(geometry, state.offset)) {
-        // A shorter cap is applied immediately, not by repeatedly fading a live slider drag.
-        const shortened = layout.shorten(geometry, state.offset);
-        if (shortened) {
-          state.offset = shortened;
-        } else if (target && layout.canMove(geometry, state.offset, target)) {
-          state.offset = target;
-        } else {
-          state.presence = 0;
-          state.offset = null;
-          state.phase = eligible ? 'entering' : 'hidden';
-        }
+      const current = part.regions.find((region) => region.regionId === state.regionId);
+      let region =
+        current && state.phase !== 'hidden' && duration > 0
+          ? current
+          : chooseRegion(part, state.regionId, p.quorumThreshold);
+      if (!region || region.regionId !== state.regionId) {
+        state = { phase: 'hidden', regionId: region?.regionId ?? null };
       }
-      if (!eligible) {
-        target = state.offset;
-      }
-      if (!target) {
-        state.presence = 0;
-        state.offset = null;
-        state.phase = 'hidden';
-        continue;
-      }
-      if (!state.offset) {
-        state.offset = target;
-        state.presence = 0;
-        state.phase = 'entering';
-        // This slot did not exist during the elapsed interval; start at zero presence.
-        dt = 0;
-      }
-      const distance = Math.hypot(target.x - state.offset.x, target.y - state.offset.y);
-      if (eligible && state.phase !== 'region-out') {
-        if (layout.canMove(geometry, state.offset, target)) {
-          if (state.phase === 'relocate-out' || state.phase === 'hidden') {
-            state.phase = 'entering';
-          }
-          state.offset =
-            distance <= 0.1
-              ? target
-              : {
-                  x: state.offset.x + (target.x - state.offset.x) * amount,
-                  y: state.offset.y + (target.y - state.offset.y) * amount,
-                };
-          animating ||= amount < 1 && distance > 0.1;
-        } else {
-          state.phase = 'relocate-out';
-        }
-      }
-      const fadeStep = duration === 0 ? 1 : (2 * dt) / duration;
-      if (duration === 0) {
-        state.offset = target;
-        state.presence = 1;
-        state.phase = 'visible';
-      } else if (state.phase === 'relocate-out') {
-        state.presence = Math.max(0, state.presence - fadeStep);
-        if (state.presence === 0) {
-          state.offset = target;
-          state.phase = 'entering';
-        }
-      } else if (state.phase === 'entering') {
-        state.presence = Math.min(1, state.presence + fadeStep);
-        if (state.presence === 1) {
-          state.phase = 'visible';
-        }
-      }
-      if (!layout.isValid(geometry, state.offset)) {
-        state.presence = 0;
-        state.offset = null;
-        state.phase = 'hidden';
-        continue;
-      }
-      const leader = layout.leader(geometry, state.offset);
-      layout.reserve(geometry, state.offset);
-      const active = size.partKey === selected;
-      pins.push({
-        ...geometry,
-        partKey: size.partKey,
-        regionId: region.regionId,
-        offsetX: state.offset.x,
-        offsetY: state.offset.y,
-        leaderX: leader.x,
-        leaderY: leader.y,
-        opacity:
-          state.presence * (active ? 1 : (1 - (1 - p.minOpacity) * effect) * state.visibility),
-        blur: active
-          ? 0
-          : Math.max(p.depthBlur * effect ** 2, p.occlusionBlur * (1 - state.visibility) ** 2),
-        zIndex: 0,
-        depth: region.depth,
-        interactive:
-          eligible &&
-          state.presence > 0.01 &&
-          state.phase !== 'relocate-out' &&
-          state.phase !== 'region-out',
-      });
-      animating ||= state.phase !== 'visible' || state.visibility !== region.visibility;
-    }
-    const ranks = new Map(
-      [...pins].sort((a, b) => b.depth - a.depth).map((pin, index) => [pin.partKey, index + 1]),
-    );
-    const order = new Map(sizes.map((size, index) => [size.partKey, index]));
-    return {
-      pins: pins
-        .sort((a, b) => order.get(a.partKey)! - order.get(b.partKey)!)
-        .map((pin) => Object.freeze({ ...pin, zIndex: ranks.get(pin.partKey)! })),
-      animating,
-    };
-  }
 
-  #region(
-    state: PinState,
-    part: AnnotationPart<K>,
-    timeMs: number,
-    duration: number,
-    quorum: number,
-  ): RegionAnnotation | null {
-    const current = part.regions.find((region) => region.regionId === state.regionId);
-    if (current && current.visibility >= quorum) {
-      // Better neighbouring scores are irrelevant while this anchor remains eligible.
-      if (state.phase === 'region-out') {
-        state.phase = 'entering';
+      // A region-out completion may re-enter here once, with a fresh unplaced region.
+      // Admission below consumes that step: the outgoing interval never fades the new slot in.
+      while (region) {
+        let visibility =
+          state.phase === 'hidden'
+            ? region.visibility
+            : state.visibility + (region.visibility - state.visibility) * amount;
+        if (Math.abs(region.visibility - visibility) < 0.001) {
+          visibility = region.visibility;
+        }
+        const effect = Math.max(
+          region.depth,
+          smoothstep(p.distanceNear, p.distanceFar, region.cameraDistance),
+        );
+        const geometry: SpatialPinGeometry = {
+          anchorX: region.u * viewport.width,
+          anchorY: region.v * viewport.height,
+          width: size.width,
+          height: size.height,
+          scale: (1 - p.depthScaleStrength * effect) * (0.9 + 0.1 * visibility),
+        };
+        const eligible = region.visibility >= p.quorumThreshold;
+        let target = eligible
+          ? layout.find(
+              geometry,
+              snapshot.modelCenter,
+              geometryChanged || state.phase === 'hidden' ? null : state.offset,
+            )
+          : state.phase === 'hidden'
+            ? null
+            : state.offset;
+
+        if (state.phase !== 'hidden' && !layout.isValid(geometry, state.offset)) {
+          // Live cap edits shorten a safe slot immediately instead of repeatedly fading it out.
+          const shortened = layout.shorten(geometry, state.offset);
+          if (shortened) {
+            state = { ...state, offset: shortened };
+          } else if (target && layout.canMove(geometry, state.offset, target)) {
+            state = { ...state, offset: target };
+          } else {
+            state = { phase: 'hidden', regionId: region.regionId };
+          }
+        }
+        if (!eligible) {
+          target = state.phase === 'hidden' ? null : state.offset;
+        }
+        if (!target) {
+          state = { phase: 'hidden', regionId: region.regionId };
+          if (!eligible) {
+            region = chooseRegion(part, null, p.quorumThreshold);
+            state = { phase: 'hidden', regionId: region?.regionId ?? null };
+            continue;
+          }
+          break;
+        }
+
+        if (state.phase === 'hidden') {
+          // This slot did not exist during dt, even if other pins were already animating.
+          state = {
+            phase: duration === 0 ? 'visible' : 'entering',
+            regionId: region.regionId,
+            offset: target,
+            presence: duration === 0 ? 1 : 0,
+            visibility,
+          };
+        } else {
+          let phase: PlacedPinState['phase'] = eligible
+            ? state.phase === 'region-out'
+              ? 'entering'
+              : state.phase
+            : 'region-out';
+          let offset = state.offset;
+          let presence = state.presence;
+          if (eligible) {
+            if (layout.canMove(geometry, offset, target)) {
+              if (phase === 'relocate-out') {
+                phase = 'entering';
+              }
+              const distance = Math.hypot(target.x - offset.x, target.y - offset.y);
+              offset =
+                distance <= 0.1
+                  ? target
+                  : {
+                      x: offset.x + (target.x - offset.x) * amount,
+                      y: offset.y + (target.y - offset.y) * amount,
+                    };
+            } else {
+              phase = 'relocate-out';
+            }
+          }
+          if (duration === 0) {
+            phase = 'visible';
+            presence = 1;
+            offset = target;
+          } else {
+            switch (phase) {
+              case 'region-out':
+                presence = Math.max(0, presence - fadeStep);
+                break;
+              case 'relocate-out':
+                presence = Math.max(0, presence - fadeStep);
+                if (presence === 0) {
+                  offset = target;
+                  phase = 'entering';
+                }
+                break;
+              case 'entering':
+                presence = Math.min(1, presence + fadeStep);
+                if (presence === 1) {
+                  phase = 'visible';
+                }
+                break;
+              case 'visible':
+                presence = 1;
+                break;
+              default:
+                phase satisfies never;
+            }
+          }
+          if (phase === 'region-out' && presence === 0) {
+            region = chooseRegion(part, null, p.quorumThreshold);
+            state = { phase: 'hidden', regionId: region?.regionId ?? null };
+            continue;
+          }
+          state = { phase, regionId: region.regionId, offset, presence, visibility };
+        }
+        if (!layout.isValid(geometry, state.offset)) {
+          state = { phase: 'hidden', regionId: region.regionId };
+          break;
+        }
+        const leader = layout.leader(geometry, state.offset);
+        layout.reserve(geometry, state.offset);
+        const active = size.partKey === selected;
+        drafts[index] = {
+          ...geometry,
+          partKey: size.partKey,
+          regionId: region.regionId,
+          offsetX: state.offset.x,
+          offsetY: state.offset.y,
+          leaderX: leader.x,
+          leaderY: leader.y,
+          opacity: state.presence * (active ? 1 : (1 - (1 - p.minOpacity) * effect) * visibility),
+          blur: active
+            ? 0
+            : Math.max(p.depthBlur * effect ** 2, p.occlusionBlur * (1 - visibility) ** 2),
+          zIndex: 0,
+          interactive:
+            eligible &&
+            state.presence > 0.01 &&
+            state.phase !== 'relocate-out' &&
+            state.phase !== 'region-out',
+        };
+        depths[index] = region.depth;
+        depthOrder.push(index);
+        animating ||=
+          state.phase !== 'visible' ||
+          visibility !== region.visibility ||
+          (eligible && Math.hypot(target.x - state.offset.x, target.y - state.offset.y) > 0.1);
+        break;
       }
-      return current;
+      this.#states.set(size.partKey, state);
+    };
+
+    const selectedIndex = sizes.findIndex((size) => size.partKey === selected);
+    if (selectedIndex !== -1) {
+      place(selectedIndex);
     }
-    if (current && state.presence > 0) {
-      state.phase = 'region-out';
-      const dt = Math.max(0, timeMs - state.updatedAt);
-      state.presence = Math.max(0, state.presence - (duration === 0 ? 1 : (2 * dt) / duration));
-      if (state.presence > 0) {
-        return current;
+    for (let index = 0; index < sizes.length; index++) {
+      if (index !== selectedIndex) {
+        place(index);
       }
     }
-    let best: RegionAnnotation | null = null;
-    for (const region of part.regions) {
-      if (
-        region.visibility >= quorum &&
-        (!best ||
-          region.visibility > best.visibility ||
-          (region.visibility === best.visibility &&
-            (region.depth < best.depth ||
-              (region.depth === best.depth && region.regionId < best.regionId))))
-      ) {
-        best = region;
-      }
+    // The stable depth tie-break is the placement order: selected first, then manifest order.
+    depthOrder.sort((a, b) => depths[b]! - depths[a]!);
+    for (let rank = 0; rank < depthOrder.length; rank++) {
+      const pin = drafts[depthOrder[rank]!]!;
+      pin.zIndex = rank + 1;
+      Object.freeze(pin);
     }
-    // Resolve the latest candidate only at zero presence; no stale pending-region queue.
-    state.regionId = best?.regionId ?? null;
-    state.offset = null;
-    state.presence = 0;
-    state.visibility = best?.visibility ?? 0;
-    state.updatedAt = timeMs;
-    state.phase = best ? 'entering' : 'hidden';
-    return best;
+    const pins = Object.freeze(drafts.filter((pin) => pin !== undefined));
+    // Ending the interval drops the idle gap without keeping a second animating flag.
+    this.#timeMs = animating ? now : null;
+    return Object.freeze({ sourceId: snapshot.sourceId, pins, animating });
   }
 }

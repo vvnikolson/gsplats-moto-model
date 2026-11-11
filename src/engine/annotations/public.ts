@@ -32,12 +32,6 @@ export interface AnnotationSnapshot<K extends string> {
   readonly modelCenter: Point2 | null;
 }
 
-/** A complete sensor snapshot and the animation timestamp of its committed view. */
-export interface AnnotationFrame<K extends string> {
-  readonly timeMs: number;
-  readonly snapshot: AnnotationSnapshot<K>;
-}
-
 /** No active projection: initial state, a hidden viewport, or a source awaiting its first draw. */
 export const EMPTY_ANNOTATION_SNAPSHOT: AnnotationSnapshot<never> = Object.freeze({
   sourceId: null,

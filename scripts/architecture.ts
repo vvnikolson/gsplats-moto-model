@@ -13,6 +13,11 @@ const publicEntries = new Set(['engine/index.ts', 'workspace/index.ts', 'math/in
 // Outline has separate configuration and GPU entries; neither is a new domain-level gateway.
 const outlineEntries = new Set(['engine/outline/index.ts', 'engine/outline/runtime.ts']);
 const annotationEntries = new Set(['engine/annotations/index.ts', 'engine/annotations/runtime.ts']);
+const annotationModels = new Set([
+  'ui/annotations/AnnotationPresentation.ts',
+  'ui/annotations/AnnotationDriver.ts',
+  'ui/annotations/AnnotationSettings.ts',
+]);
 const annotationHosts = new Set([
   'engine/core/SplatViewer.ts',
   'engine/splats/SplatAssembly.ts',
@@ -139,6 +144,9 @@ export function checkImports(root: string, sources: Sources): string[] {
           return;
         }
         if (name === 'vue') {
+          if (annotationModels.has(relative)) {
+            report('Annotation models cannot depend on Vue.');
+          }
           if (owner !== 'ui' && !['App.vue', 'main.ts'].includes(relative)) {
             report('Vue is allowed only in UI/bootstrap.');
           }
@@ -160,6 +168,13 @@ export function checkImports(root: string, sources: Sources): string[] {
           return;
         }
         const destination = target.slice(src.length);
+        if (
+          annotationModels.has(relative) &&
+          destination.startsWith('ui/') &&
+          !annotationModels.has(destination)
+        ) {
+          report('Annotation models cannot depend on UI adapters.');
+        }
         if (
           destination.startsWith('ui/workspace/settingsInspector/') &&
           !relative.startsWith('ui/workspace/settingsInspector/')
@@ -263,6 +278,7 @@ export function checkImports(root: string, sources: Sources): string[] {
           !node.exportClause &&
           (publicEntries.has(relative) ||
             relative === 'engine/runtime.ts' ||
+            relative === 'ui/annotations/index.ts' ||
             outlineEntries.has(relative) ||
             annotationEntries.has(relative))
         ) {
@@ -291,19 +307,19 @@ export function checkImports(root: string, sources: Sources): string[] {
         }
         if (
           ts.isIdentifier(node) &&
-          ['math', 'engine'].includes(owner) &&
+          (['math', 'engine'].includes(owner) || annotationModels.has(relative)) &&
           (browserTypes.has(node.text) || /^HTML\w*Element$/.test(node.text))
         ) {
           report(`Browser API is outside this domain: ${node.text}`);
         }
         if (
           ts.isIdentifier(node) &&
-          owner === 'math' &&
+          (owner === 'math' || annotationModels.has(relative)) &&
           ['fetch', 'performance', 'crypto', 'Date', 'setTimeout', 'setInterval'].includes(
             node.text,
           )
         ) {
-          report(`Numerical kernels cannot access platform state: ${node.text}`);
+          report(`Pure models cannot access platform state: ${node.text}`);
         }
         if (
           ts.isElementAccessExpression(node) &&

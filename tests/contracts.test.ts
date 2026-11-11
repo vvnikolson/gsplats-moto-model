@@ -120,7 +120,7 @@ test('constructing and disposing an unused viewer never creates a runtime', asyn
     assert.equal(Object.isFrozen(frame), true);
     observations.push(frame);
   });
-  assert.deepEqual(observations, [{ timeMs: 0, snapshot: EMPTY_ANNOTATION_SNAPSHOT }]);
+  assert.deepEqual(observations, [EMPTY_ANNOTATION_SNAPSHOT]);
   const disposal = viewer.dispose();
   assert.equal(viewer.dispose(), disposal);
   await disposal;

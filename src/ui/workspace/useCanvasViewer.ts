@@ -1,7 +1,7 @@
 import { onMounted, onScopeDispose, shallowRef, watch, type WatchStopHandle } from 'vue';
 import { EMPTY_ANNOTATION_SNAPSHOT } from '@/engine/index.ts';
 import type {
-  AnnotationFrame,
+  AnnotationSnapshot,
   AssemblyManifest,
   CameraNavigationLimits,
   HighlightState,
@@ -30,9 +30,7 @@ export interface CanvasViewerBinding<K extends string> {
 
 /** Owns the mounted host, its subscriptions and the synchronous highlight bridge. */
 export function useCanvasViewer<K extends string>(options: CanvasViewerBinding<K>) {
-  const frame = shallowRef<AnnotationFrame<K>>(
-    Object.freeze({ timeMs: 0, snapshot: EMPTY_ANNOTATION_SNAPSHOT }),
-  );
+  const snapshot = shallowRef<AnnotationSnapshot<K>>(EMPTY_ANNOTATION_SNAPSHOT);
   const loadError = shallowRef<Error | null>(null);
   const subscriptions: UnsubscribeFn[] = [];
   const watches: WatchStopHandle[] = [];
@@ -52,7 +50,7 @@ export function useCanvasViewer<K extends string>(options: CanvasViewerBinding<K
     subscriptions.push(instance.onPartPointerEvent(options.onPartPointerEvent));
     subscriptions.push(
       instance.onAnnotations((value) => {
-        frame.value = value;
+        snapshot.value = value;
       }),
     );
     // Picking subscribers must update both channels before the current draw continues.
@@ -96,5 +94,5 @@ export function useCanvasViewer<K extends string>(options: CanvasViewerBinding<K
     void viewer?.dispose().catch(console.error);
     viewer = null;
   });
-  return { frame, loadError, focusPart: (key: K) => viewer?.focusPart(key) };
+  return { snapshot, loadError, focusPart: (key: K) => viewer?.focusPart(key) };
 }

@@ -35,7 +35,7 @@ const host = useCanvasViewer<K>({
 });
 const interaction = usePartInteraction<K>(host.focusPart);
 const { highlights, setHover, activatePart } = interaction;
-const { frame, loadError } = host;
+const { snapshot, loadError } = host;
 const viewport = useHudViewport(
   () => container.value,
   () => [partsPanel.value],
@@ -65,7 +65,7 @@ function onPartPointerEvent(event: PartPointerEvent<K>): void {
     >
       <p v-if="loadError" class="viewer-error" role="alert">could not load the model</p>
       <AnnotationsOverlay
-        :frame="frame"
+        :snapshot="snapshot"
         :settings="annotationSettings"
         :viewport="viewport"
         :parts="annotationParts"

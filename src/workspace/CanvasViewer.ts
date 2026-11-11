@@ -1,7 +1,7 @@
 import { createSplatViewer, SPZGeometrySource, type HostEngine } from '../engine/runtime.ts';
 import { createBrowserGraphicsRuntime } from './BrowserGraphicsRuntime.ts';
 import type {
-  AnnotationFrame,
+  AnnotationSnapshot,
   AssemblyManifest,
   HighlightState,
   OutlineControls,
@@ -120,7 +120,7 @@ export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
   get outlines(): OutlineControls {
     return this.#engine.outlines;
   }
-  onAnnotations(callback: (frame: AnnotationFrame<K>) => void): UnsubscribeFn {
+  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn {
     return this.#engine.onAnnotations(callback);
   }
 

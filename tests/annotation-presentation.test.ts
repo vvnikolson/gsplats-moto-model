@@ -62,8 +62,186 @@ function setup() {
   };
 }
 
-for (const mode of ['reduced-motion', 'zero-duration'] as const) {
-  test(`unreachable relocation settles in the same tick with ${mode}`, () => {
+test('waking after idle starts a region fade instead of spending the idle interval', () => {
+  const { presentation, input } = setup();
+  const before = presentation.advance(100).pins[0]!;
+  input([region(0, 0.25), region(1, 1, 0.7)]);
+  const wake = presentation.advance(10_100);
+  assert.equal(wake.pins[0]!.regionId, 0);
+  assert.equal(wake.pins[0]!.opacity, before.opacity);
+  assert.equal(wake.pins[0]!.interactive, false);
+  assert.equal(wake.animating, true);
+  assert.ok(presentation.advance(10_116).pins[0]!.opacity < before.opacity);
+  const replacement = presentation.advance(10_150).pins[0]!;
+  assert.equal(replacement.regionId, 1);
+  assert.equal(replacement.opacity, 0);
+  assert.ok(presentation.advance(10_166).pins[0]!.opacity > 0);
+});
+
+test('waking after idle starts visibility smoothing from the displayed value', () => {
+  const { presentation, input } = setup();
+  const before = presentation.advance(100).pins[0]!;
+  input([region(0, 0.5)]);
+  const wake = presentation.advance(10_100);
+  assert.equal(wake.pins[0]!.opacity, before.opacity);
+  assert.equal(wake.animating, true);
+  const next = presentation.advance(10_116).pins[0]!;
+  assert.ok(next.opacity < before.opacity && next.opacity > before.opacity / 2);
+});
+
+test("newly measured and returning pins never spend another pin's elapsed time", () => {
+  const settings = new AnnotationSettings();
+  const a = { partKey: 'a', width: 140, height: 32 };
+  const b = { partKey: 'b', width: 140, height: 32 };
+  let sizes = [a];
+  const presentation = new AnnotationPresentation({
+    settings,
+    snapshot: () => ({
+      sourceId: 'source',
+      coverage: [],
+      modelCenter: null,
+      parts: [
+        { partKey: 'a', regions: [region(0, 1, 0.3)] },
+        { partKey: 'b', regions: [region(0, 1, 0.7)] },
+      ],
+    }),
+    viewport: () => ({ width: 1000, height: 800, obstacles: [] }),
+    sizes: () => sizes,
+    selected: () => null,
+    reducedMotion: () => false,
+  });
+  presentation.advance(0);
+  sizes = [a, b];
+  const active = presentation.advance(40);
+  assert.ok(active.pins[0]!.opacity > 0);
+  assert.equal(active.pins[1]!.opacity, 0);
+  assert.equal(active.pins[1]!.interactive, false);
+  assert.equal(presentation.advance(90).animating, false);
+  sizes = [a];
+  presentation.advance(100);
+  sizes = [a, b];
+  assert.equal(presentation.advance(10_100).pins[1]!.opacity, 0);
+  assert.ok(presentation.advance(10_116).pins[1]!.opacity > 0);
+});
+
+test('a blocked layout sleeps and admits a fresh slot at zero presence when room returns', () => {
+  const { presentation, viewport } = setup();
+  viewport({
+    width: 1000,
+    height: 800,
+    obstacles: [{ left: 0, right: 1000, top: 0, bottom: 800 }],
+  });
+  const blocked = presentation.advance(120);
+  assert.deepEqual(blocked.pins, []);
+  assert.equal(blocked.animating, false);
+  viewport({ width: 1000, height: 800, obstacles: [] });
+  const admitted = presentation.advance(10_120);
+  assert.equal(admitted.pins[0]!.opacity, 0);
+  assert.equal(admitted.animating, true);
+  assert.ok(presentation.advance(10_136).pins[0]!.opacity > 0);
+});
+
+test('placement priority is independent of manifest output order and preserves depth ties', () => {
+  let selected: string | null = null;
+  const sizes = ['a', 'b', 'c'].map((partKey) => ({ partKey, width: 140, height: 32 }));
+  const presentation = new AnnotationPresentation({
+    settings: new AnnotationSettings(),
+    snapshot: () => ({
+      sourceId: 'source',
+      coverage: [],
+      modelCenter: null,
+      parts: sizes.map(({ partKey }) => ({ partKey, regions: [region()] })),
+    }),
+    viewport: () => ({ width: 200, height: 112, obstacles: [] }),
+    sizes: () => sizes,
+    selected: () => selected,
+    reducedMotion: () => true,
+  });
+  assert.deepEqual(
+    presentation.advance(0).pins.map((pin) => pin.partKey),
+    ['a', 'b'],
+  );
+  selected = 'c';
+  const result = presentation.advance(0);
+  assert.deepEqual(
+    result.pins.map((pin) => pin.partKey),
+    ['a', 'c'],
+  );
+  assert.equal(result.pins[1]!.zIndex, 1);
+  assert.equal(result.pins[0]!.zIndex, 2);
+});
+
+test('published geometry and source identity stay frozen after later updates', () => {
+  const { presentation, input } = setup();
+  const result = presentation.advance(110);
+  const before = JSON.stringify(result);
+  assert.ok(Object.isFrozen(result));
+  assert.ok(Object.isFrozen(result.pins));
+  assert.ok(result.pins.every(Object.isFrozen));
+  assert.ok(result.pins.every((pin) => !('depth' in pin)));
+  input([region(0, 0.5, 0.6)]);
+  presentation.advance(120);
+  presentation.advance(136);
+  assert.equal(JSON.stringify(result), before);
+});
+
+for (const action of ['suspend', 'dispose'] as const) {
+  test(`${action} during publication cannot schedule another callback`, () => {
+    const { presentation } = setup();
+    presentation.reset();
+    const pending = new Map<number, () => void>();
+    let sequence = 0;
+    const driver = new AnnotationDriver(
+      presentation,
+      {
+        now: () => 0,
+        request(callback) {
+          pending.set(++sequence, callback);
+          return sequence;
+        },
+        cancel(id) {
+          pending.delete(id);
+        },
+      },
+      () => driver[action](),
+    );
+    driver.update();
+    assert.equal(pending.size, 0);
+    driver.dispose();
+  });
+}
+
+test('a nested publication update cannot be overwritten by the outer scheduling decision', () => {
+  const { presentation, reduced } = setup();
+  presentation.reset();
+  const pending = new Set<number>();
+  let sequence = 0;
+  const driver = new AnnotationDriver(
+    presentation,
+    {
+      now: () => 0,
+      request() {
+        pending.add(++sequence);
+        return sequence;
+      },
+      cancel(id) {
+        pending.delete(id);
+      },
+    },
+    (result) => {
+      if (result.animating) {
+        reduced();
+        driver.update();
+      }
+    },
+  );
+  driver.update();
+  assert.equal(pending.size, 0);
+  driver.dispose();
+});
+
+for (const mode of ['idle-wake', 'reduced-motion', 'zero-duration'] as const) {
+  test(`unreachable relocation respects its animation interval: ${mode}`, () => {
     const settings = new AnnotationSettings();
     settings.configure({ ...settings.parameters, radialBias: 1, stickiness: 0 });
     let modelCenter = { x: 0.7, y: 0.5 };
@@ -94,10 +272,26 @@ for (const mode of ['reduced-motion', 'zero-duration'] as const) {
     modelCenter = { x: 0.3, y: 0.5 };
     if (mode === 'reduced-motion') {
       reducedMotion = true;
-    } else {
+    } else if (mode === 'zero-duration') {
       settings.configure({ ...settings.parameters, transitionDuration: 0 });
     }
     // Both slots are legal, but the straight path between them crosses the panel.
+    if (mode === 'idle-wake') {
+      const wake = presentation.advance(10_100);
+      assert.equal(wake.pins[0]!.offsetX, before.pins[0]!.offsetX);
+      assert.equal(wake.pins[0]!.opacity, 1);
+      assert.equal(wake.pins[0]!.interactive, false);
+      assert.equal(wake.animating, true);
+      const fading = presentation.advance(10_116);
+      assert.ok(fading.pins[0]!.opacity > 0 && fading.pins[0]!.opacity < 1);
+      const moved = presentation.advance(10_150);
+      assert.ok(moved.pins[0]!.offsetX > 0);
+      assert.equal(moved.pins[0]!.opacity, 0);
+      const settled = presentation.advance(10_200);
+      assert.equal(settled.pins[0]!.opacity, 1);
+      assert.equal(settled.animating, false);
+      return;
+    }
     const after = presentation.advance(108);
     assert.ok(after.pins[0]!.offsetX > 0);
     assert.equal(after.pins[0]!.opacity, 1);
@@ -123,10 +317,10 @@ test('handover uses fresh old projection until zero, then chooses the latest can
   assert.ok(old.opacity > 0);
   assert.equal(old.interactive, false);
   input([region(0, 0.25, 0.52), region(1, 0.25, 0.7), region(2, 1, 0.3)]);
-  const next = presentation.advance(160).pins[0]!;
+  const next = presentation.advance(180).pins[0]!;
   assert.equal(next.regionId, 2);
   assert.equal(next.opacity, 0);
-  assert.ok(presentation.advance(210).pins[0]!.opacity > 0);
+  assert.ok(presentation.advance(230).pins[0]!.opacity > 0);
 });
 
 test('current region recovers during fade and cancels replacement', () => {
@@ -191,7 +385,7 @@ test('distance optics react to camera dolly even with constant relative depth', 
 test('missing or replaced sources clear region and motion history', () => {
   const { presentation, source } = setup();
   source(EMPTY_ANNOTATION_SNAPSHOT);
-  assert.deepEqual(presentation.advance(110), { pins: [], animating: false });
+  assert.deepEqual(presentation.advance(110), { sourceId: null, pins: [], animating: false });
   source({
     sourceId: crypto.randomUUID(),
     parts: [{ partKey: 'a', regions: [region(3)] }],
@@ -216,7 +410,9 @@ test('reduced motion settles atomically and blocked geometry never spins the dri
     height: 800,
     obstacles: [{ left: 0, right: 1000, top: 0, bottom: 800 }],
   });
-  assert.deepEqual(presentation.advance(102), { pins: [], animating: false });
+  const blocked = presentation.advance(102);
+  assert.deepEqual(blocked.pins, []);
+  assert.equal(blocked.animating, false);
 });
 
 for (const order of ['viewer-first', 'ui-first']) {
@@ -225,7 +421,7 @@ for (const order of ['viewer-first', 'ui-first']) {
     let now = 100,
       sequence = 0,
       published = 0;
-    const pending = new Map<number, (time: number) => void>();
+    const pending = new Map<number, () => void>();
     const clock: AnnotationClock = {
       now: () => now,
       request: (callback) => {
@@ -237,7 +433,7 @@ for (const order of ['viewer-first', 'ui-first']) {
       },
     };
     let latest: readonly PresentedAnnotation<string>[] = [];
-    const driver = new AnnotationDriver(presentation, clock, (pins) => {
+    const driver = new AnnotationDriver(presentation, clock, ({ pins }) => {
       latest = pins;
       published++;
     });
@@ -248,7 +444,7 @@ for (const order of ['viewer-first', 'ui-first']) {
     const tick = () => {
       const [id, callback] = pending.entries().next().value!;
       pending.delete(id);
-      callback(now);
+      callback();
     };
     const camera = () => {
       input([region(0, 0.5, 0.51)]);
@@ -279,6 +475,12 @@ for (const order of ['viewer-first', 'ui-first']) {
     assert.equal(published, count);
     driver.resume();
     driver.dispose();
+    const disposedCount = published;
+    driver.resume();
+    driver.update();
+    driver.suspend();
+    driver.dispose();
+    assert.equal(published, disposedCount);
     assert.equal(pending.size, 0);
   });
 }
@@ -288,7 +490,7 @@ for (const order of ['viewer-first', 'ui-first'] as const) {
     const { presentation, input } = setup();
     let now = 100,
       id = 0;
-    const pending = new Map<number, (time: number) => void>();
+    const pending = new Map<number, () => void>();
     let latest: readonly PresentedAnnotation<string>[] = [];
     const driver = new AnnotationDriver(
       presentation,
@@ -302,7 +504,7 @@ for (const order of ['viewer-first', 'ui-first'] as const) {
           pending.delete(value);
         },
       },
-      (pins) => {
+      ({ pins }) => {
         latest = pins;
       },
     );
@@ -311,13 +513,13 @@ for (const order of ['viewer-first', 'ui-first'] as const) {
     for (now = 108; now <= 252; now += 8) {
       const update = () => {
         input([region(0, 0, 0.4 + now / 10000), region(1, 1, 0.6 + now / 10000)]);
-        driver.update(now);
+        driver.update();
       };
       const tick = () => {
         const request = pending.entries().next().value;
         if (request) {
           pending.delete(request[0]);
-          request[1](now);
+          request[1]();
         }
       };
       if (order === 'ui-first') {
@@ -338,25 +540,30 @@ for (const order of ['viewer-first', 'ui-first'] as const) {
   });
 }
 
-test('replayed observation timestamps cannot rewind the animation clock', () => {
+test('the injected clock cannot rewind an active animation interval', () => {
+  let now = 200;
   const first = setup(),
     reference = setup();
   let latest: readonly PresentedAnnotation<string>[] = [];
   const driver = new AnnotationDriver(
     first.presentation,
-    { now: () => 200, request: () => 1, cancel() {} },
-    (pins) => {
+    { now: () => now, request: () => 1, cancel() {} },
+    ({ pins }) => {
       latest = pins;
     },
   );
   first.input([region(0, 0.5)]);
   reference.input([region(0, 0.5)]);
-  driver.update(200);
+  now = 200;
+  driver.update();
   reference.presentation.advance(200);
-  driver.update(216);
+  now = 216;
+  driver.update();
   reference.presentation.advance(216);
-  driver.update(100);
-  driver.update(224);
+  now = 100;
+  driver.update();
+  now = 224;
+  driver.update();
   const expected = reference.presentation.advance(224);
   assert.equal(latest[0]!.opacity, expected.pins[0]!.opacity);
   driver.dispose();
@@ -423,10 +630,30 @@ test('clipped current anchors switch at zero instead of retaining stale screen c
   assert.equal(pin.opacity, 0);
 });
 
+test('source replacement starts a fresh time base even when the new clock starts earlier', () => {
+  const { presentation, input, source } = setup();
+  input([region(0, 0.5)]);
+  presentation.advance(10_100);
+  presentation.advance(10_116);
+  source({
+    sourceId: 'replacement',
+    coverage: [],
+    modelCenter: null,
+    parts: [{ partKey: 'a', regions: [region(2)] }],
+  });
+  const first = presentation.advance(1);
+  assert.equal(first.sourceId, 'replacement');
+  assert.equal(first.pins[0]!.regionId, 2);
+  assert.equal(first.pins[0]!.opacity, 0);
+  assert.ok(presentation.advance(17).pins[0]!.opacity > 0);
+});
+
 test('selection does not bypass visibility quorum', () => {
   const { presentation, input, setSelected } = setup();
   setSelected('a');
   input([region(0, 0.25)]);
   assert.equal(presentation.advance(108).pins[0]!.interactive, false);
-  assert.deepEqual(presentation.advance(160), { pins: [], animating: false });
+  const hidden = presentation.advance(160);
+  assert.deepEqual(hidden.pins, []);
+  assert.equal(hidden.animating, false);
 });

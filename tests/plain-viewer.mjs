@@ -5,8 +5,8 @@ const output = document.querySelector('#result');
 const container = document.querySelector('#viewer');
 const viewer = createCanvasViewer({ container });
 const observations = [];
-viewer.onAnnotations((frame) => {
-  observations.push(frame);
+viewer.onAnnotations((snapshot) => {
+  observations.push(snapshot);
 });
 try {
   viewer.outlines.select('pyramid-dog');
@@ -18,7 +18,7 @@ try {
   viewer.outlines.dilation.configure({ threshold: 0.55, radius: 3 });
   viewer.focusPart('case');
   const deadline = performance.now() + 10000;
-  while (!observations.at(-1).snapshot.sourceId) {
+  while (!observations.at(-1).sourceId) {
     if (performance.now() > deadline) {
       throw new Error('No committed annotation observation.');
     }
@@ -31,8 +31,8 @@ try {
   if (!Object.isFrozen(observations.at(-1))) {
     throw new Error('Observation must be immutable.');
   }
-  if (!(observations.at(-1).timeMs > 0)) {
-    throw new Error('Committed observations must carry the engine frame timestamp.');
+  if (!Object.isFrozen(observations.at(-1).parts)) {
+    throw new Error('Published annotation parts must be immutable.');
   }
   await viewer.dispose();
   if (container.querySelector('canvas')) {
@@ -43,7 +43,6 @@ try {
     passed: true,
     noVueApplication: true,
     observations: observations.length,
-    timeMs: observations.at(-1).timeMs,
   });
 } catch (error) {
   await viewer.dispose();

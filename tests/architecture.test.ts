@@ -34,6 +34,36 @@ test('allowed imports work with aliases, relative paths and both Vue script bloc
 
 for (const [name, file, code, reason] of [
   [
+    'Vue in annotation presentation',
+    'ui/annotations/AnnotationPresentation.ts',
+    `import { watch } from 'vue';`,
+    /cannot depend on Vue/,
+  ],
+  [
+    'UI adapter behind annotation model',
+    'ui/annotations/AnnotationPresentation.ts',
+    `import { useAnnotationMeasurements } from './useAnnotationMeasurements.ts';`,
+    /cannot depend on UI adapters/,
+  ],
+  [
+    'browser API in annotation driver',
+    'ui/annotations/AnnotationDriver.ts',
+    `const request = requestAnimationFrame;`,
+    /Browser API/,
+  ],
+  [
+    'platform clock in annotation presentation',
+    'ui/annotations/AnnotationPresentation.ts',
+    `const now = performance.now();`,
+    /platform state/,
+  ],
+  [
+    'annotation UI wildcard facade',
+    'ui/annotations/index.ts',
+    `export * from './AnnotationSettings.ts';`,
+    /must be explicit/,
+  ],
+  [
     'Tweakpane outside inspector',
     'ui/workspace/Bad.ts',
     `import { Pane } from 'tweakpane';`,
@@ -84,7 +114,7 @@ for (const [name, file, code, reason] of [
   [
     'annotation own DTO facade',
     'engine/annotations/Bad.ts',
-    `import type { AnnotationFrame } from './index.ts';`,
+    `import type { AnnotationSnapshot } from './index.ts';`,
     /own facade/,
   ],
   [
@@ -120,7 +150,7 @@ for (const [name, file, code, reason] of [
   [
     'geometry feature dependency',
     'engine/geometry/Bad.ts',
-    `import type { AnnotationFrame } from '../annotations/index.ts';`,
+    `import type { AnnotationSnapshot } from '../annotations/index.ts';`,
     /Geometry cannot depend/,
   ],
   [

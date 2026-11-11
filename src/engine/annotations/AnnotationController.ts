@@ -1,10 +1,10 @@
 import type { UnsubscribeFn } from '../contracts.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationFrame } from './public.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from './public.ts';
 import type { AnnotationObservation, AnnotationProjector } from './contracts.ts';
 
 /** One committed publication. Snapshot and deadline always change together. */
 interface AnnotationPublication<K extends string> {
-  readonly frame: AnnotationFrame<K>;
+  readonly snapshot: AnnotationSnapshot<K>;
   readonly nextUpdateAt: number | null;
 }
 
@@ -13,10 +13,10 @@ export class AnnotationController<K extends string> {
   #source: AnnotationProjector<K> | null = null;
   #disposed = false;
   #publication: AnnotationPublication<K> = Object.freeze({
-    frame: Object.freeze({ timeMs: 0, snapshot: EMPTY_ANNOTATION_SNAPSHOT }),
+    snapshot: EMPTY_ANNOTATION_SNAPSHOT,
     nextUpdateAt: null,
   });
-  readonly #listeners = new Set<(frame: AnnotationFrame<K>) => void>();
+  readonly #listeners = new Set<(snapshot: AnnotationSnapshot<K>) => void>();
   readonly #onError: (error: unknown) => void;
 
   constructor(onError: (error: unknown) => void) {
@@ -40,7 +40,7 @@ export class AnnotationController<K extends string> {
     if (this.#disposed || !this.#source) {
       return;
     }
-    this.#commit(this.#source.project(timeMs), timeMs);
+    this.#commit(this.#source.project(timeMs));
   }
 
   reset(): void {
@@ -51,12 +51,12 @@ export class AnnotationController<K extends string> {
     this.#commit({ snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: null });
   }
 
-  onAnnotations(callback: (frame: AnnotationFrame<K>) => void): UnsubscribeFn {
+  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn {
     if (this.#disposed) {
       throw new Error('Viewer is disposed.');
     }
     this.#listeners.add(callback);
-    this.#notify(callback, this.#publication.frame);
+    this.#notify(callback, this.#publication.snapshot);
     return () => {
       this.#listeners.delete(callback);
     };
@@ -72,26 +72,27 @@ export class AnnotationController<K extends string> {
     this.#commit({ snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: null });
   }
 
-  #commit(observation: AnnotationObservation<K>, timeMs = this.#publication.frame.timeMs): void {
-    const changed = observation.snapshot !== this.#publication.frame.snapshot;
-    const frame = changed
-      ? Object.freeze({ timeMs, snapshot: observation.snapshot })
-      : this.#publication.frame;
-    this.#publication = Object.freeze({ frame, nextUpdateAt: observation.nextUpdateAt });
+  #commit(observation: AnnotationObservation<K>): void {
+    const { snapshot, nextUpdateAt } = observation;
+    const changed = snapshot !== this.#publication.snapshot;
+    this.#publication = Object.freeze({ snapshot, nextUpdateAt });
     if (changed) {
       for (const callback of this.#listeners) {
         // A subscriber may hide the viewport or replace the source during publication.
-        if (this.#publication.frame !== frame) {
+        if (this.#publication.snapshot !== snapshot) {
           break;
         }
-        this.#notify(callback, frame);
+        this.#notify(callback, snapshot);
       }
     }
   }
 
-  #notify(callback: (frame: AnnotationFrame<K>) => void, frame: AnnotationFrame<K>): void {
+  #notify(
+    callback: (snapshot: AnnotationSnapshot<K>) => void,
+    snapshot: AnnotationSnapshot<K>,
+  ): void {
     try {
-      callback(frame);
+      callback(snapshot);
     } catch (error: unknown) {
       this.#onError(error);
     }

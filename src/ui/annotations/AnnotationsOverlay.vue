@@ -1,9 +1,10 @@
 <script setup vapor lang="ts" generic="K extends string">
-import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
 import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/index.ts';
-import { AnnotationSettings } from '@/ui/annotations/AnnotationSettings';
-import { useAnnotationPresentation } from '@/ui/annotations/useAnnotationPresentation';
-import type { AnnotationFrame } from '@/engine/index.ts';
+import { AnnotationSettings } from './AnnotationSettings.ts';
+import { useAnnotationPresentation } from './useAnnotationPresentation.ts';
+import { useAnnotationMeasurements } from './useAnnotationMeasurements.ts';
+import type { AnnotationSnapshot } from '@/engine/index.ts';
 
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;
@@ -15,7 +16,7 @@ interface AnnotationLabel {
 }
 
 const props = defineProps<{
-  frame: AnnotationFrame<K>;
+  snapshot: AnnotationSnapshot<K>;
   /** Fixed settings owner for this overlay lifetime. */
   settings: AnnotationSettings;
   viewport: SpatialPinViewport;
@@ -28,9 +29,7 @@ const emit = defineEmits<{
   hoverChange: [key: K | null];
 }>();
 const overlay = useTemplateRef<HTMLDivElement>('overlay');
-const widths = shallowRef<ReadonlyMap<K, number>>(new Map());
-const measured = new Set<HTMLElement>();
-let observer: ResizeObserver | null = null;
+const { widths, bind: measureLabel } = useAnnotationMeasurements<K>();
 let pointerPart: K | null = null;
 
 const sizes = computed(() =>
@@ -39,25 +38,18 @@ const sizes = computed(() =>
     return width === undefined ? [] : [{ partKey: part.key, width, height: PIN_HEIGHT }];
   }),
 );
-const pins = useAnnotationPresentation({
+const presentation = useAnnotationPresentation({
   settings: props.settings,
-  frame: () => props.frame,
+  snapshot: () => props.snapshot,
   viewport: () => props.viewport,
   sizes: () => sizes.value,
   selected: () => props.selected,
 });
 const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
-const items = computed(() =>
-  pins.value.map((pin) => ({
-    ...pin,
-    sourceId: props.frame.snapshot.sourceId,
-    label: labels.value.get(pin.partKey) ?? pin.partKey,
-  })),
-);
 
 // Source identity ends hover and focus even when the new asset reuses part and region keys.
 watch(
-  () => props.frame.snapshot.sourceId,
+  () => presentation.value.sourceId,
   () => {
     setHovered(null);
     const focused = document.activeElement;
@@ -69,8 +61,8 @@ watch(
 );
 
 watch(
-  pins,
-  (current) => {
+  presentation,
+  ({ pins: current }) => {
     if (
       pointerPart !== null &&
       !current.some((pin) => pin.partKey === pointerPart && pin.interactive)
@@ -89,11 +81,20 @@ watch(
   { flush: 'post' },
 );
 
-/** A queued event from a retired keyed node must consult the current presentation. */
-function isInteractive(sourceId: string | null, key: K, regionId: number): boolean {
+/** The old source's button may still be attached between publication and the keyed DOM patch. */
+function ownsEvent(event: Event): boolean {
   return (
-    sourceId === props.frame.snapshot.sourceId &&
-    pins.value.some((pin) => pin.partKey === key && pin.regionId === regionId && pin.interactive)
+    event.currentTarget instanceof HTMLButtonElement &&
+    overlay.value?.contains(event.currentTarget) === true &&
+    event.currentTarget.dataset.source === presentation.value.sourceId
+  );
+}
+
+/** Frame DTOs are replaceable; part identity and current eligibility decide interaction. */
+function isInteractive(event: Event, key: K): boolean {
+  return (
+    ownsEvent(event) &&
+    presentation.value.pins.some((pin) => pin.partKey === key && pin.interactive)
   );
 }
 
@@ -104,63 +105,13 @@ function setHovered(key: K | null): void {
   }
 }
 
-function leave(sourceId: string | null, key: K): void {
-  if (sourceId === props.frame.snapshot.sourceId && pointerPart === key) {
+function leave(event: PointerEvent, key: K): void {
+  if (ownsEvent(event) && pointerPart === key) {
     setHovered(null);
   }
 }
 
-/** Measure all labels, even those not admitted. Use real buttons: native text defaults can differ from spans. */
-function observeLabels(): void {
-  const current = new Set(
-    overlay.value?.querySelectorAll<HTMLElement>('[data-measure-part]') ?? [],
-  );
-  for (const element of measured) {
-    if (!current.has(element)) {
-      observer?.unobserve(element);
-      measured.delete(element);
-    }
-  }
-  for (const element of current) {
-    if (!measured.has(element)) {
-      measured.add(element);
-      observer?.observe(element, { box: 'border-box' });
-    }
-  }
-  const retained = new Map(
-    [...widths.value].filter(([key]) => props.parts.some((part) => part.key === key)),
-  );
-  if (retained.size !== widths.value.size) {
-    widths.value = retained;
-  }
-}
-
-watch(() => props.parts, observeLabels, { flush: 'post' });
-
-onMounted(() => {
-  observer = new ResizeObserver((entries) => {
-    const next = new Map(widths.value);
-    let changed = false;
-    for (const entry of entries) {
-      if (entry.target instanceof HTMLElement && measured.has(entry.target)) {
-        const key = entry.target.dataset.measurePart as K;
-        const width = entry.borderBoxSize[0]!.inlineSize;
-        if (width !== next.get(key)) {
-          next.set(key, width);
-          changed = true;
-        }
-      }
-    }
-    if (changed) {
-      widths.value = next;
-    }
-  });
-  observeLabels();
-});
-
 onBeforeUnmount(() => {
-  observer?.disconnect();
-  measured.clear();
   setHovered(null);
 });
 </script>
@@ -177,12 +128,14 @@ onBeforeUnmount(() => {
       '--pin-corner-radius': `${PIN_CORNER_RADIUS}px`,
     }"
   >
+    <!-- Real buttons keep text defaults and font metrics identical to the displayed labels. -->
     <div class="pin-measurements" aria-hidden="true" inert>
       <button
         type="button"
         disabled
         v-for="part in parts"
         :key="part.key"
+        :ref="measureLabel(part.key)"
         class="part-annotation"
         :data-measure-part="part.key"
       >
@@ -190,8 +143,8 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <div
-      v-for="item in items"
-      :key="`${item.sourceId}:${item.partKey}:${item.regionId}`"
+      v-for="item in presentation.pins"
+      :key="`${presentation.sourceId}:${item.partKey}`"
       class="spatial-pin"
       :data-part="item.partKey"
       :data-region="item.regionId"
@@ -216,21 +169,17 @@ onBeforeUnmount(() => {
           type="button"
           class="part-annotation"
           :data-part="item.partKey"
+          :data-source="presentation.sourceId"
           :style="{ width: `${item.width}px` }"
           :class="{ 'is-hovered': hovered === item.partKey }"
           :aria-pressed="selected === item.partKey"
           :disabled="!item.interactive"
-          :title="item.label"
-          @pointerenter="
-            isInteractive(item.sourceId, item.partKey, item.regionId) && setHovered(item.partKey)
-          "
-          @pointerleave="leave(item.sourceId, item.partKey)"
-          @click="
-            isInteractive(item.sourceId, item.partKey, item.regionId) &&
-            emit('activate', item.partKey)
-          "
+          :title="labels.get(item.partKey) ?? item.partKey"
+          @pointerenter="isInteractive($event, item.partKey) && setHovered(item.partKey)"
+          @pointerleave="leave($event, item.partKey)"
+          @click="isInteractive($event, item.partKey) && emit('activate', item.partKey)"
         >
-          {{ item.label }}
+          {{ labels.get(item.partKey) ?? item.partKey }}
         </button>
       </div>
     </div>

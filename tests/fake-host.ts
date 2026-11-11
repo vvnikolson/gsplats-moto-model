@@ -1,5 +1,5 @@
 import type {
-  AnnotationFrame,
+  AnnotationSnapshot,
   OutlineControl,
   OutlineControls,
   OutlineKind,
@@ -46,8 +46,8 @@ export function fakeHost() {
   let disposals = 0;
   let send: (event: PartPointerEvent<string>) => void = () => {};
   const createViewer: CanvasViewerFactory = <K extends string>(): CanvasViewerPort<K> => {
-    let frame: AnnotationFrame<K> = { timeMs: 0, snapshot: EMPTY_ANNOTATION_SNAPSHOT };
-    const observations = new Set<(value: AnnotationFrame<K>) => void>();
+    let snapshot: AnnotationSnapshot<K> = EMPTY_ANNOTATION_SNAPSHOT;
+    const observations = new Set<(value: AnnotationSnapshot<K>) => void>();
     const selectionListeners = new Set<() => void>();
     const appearanceListeners = new Set<() => void>();
     let selected: OutlineKind = 'cross4';
@@ -136,35 +136,32 @@ export function fakeHost() {
       outlines,
       async init() {},
       async loadAssembly(manifest) {
-        frame = Object.freeze({
-          timeMs: Number(document.timeline.currentTime ?? performance.now()),
-          snapshot: Object.freeze({
-            sourceId: 'fake',
-            modelCenter: Object.freeze({ x: 0.5, y: 0.5 }),
-            coverage: Object.freeze([]),
-            parts: Object.freeze(
-              manifest.parts
-                .filter((part) => part.interactive)
-                .map((part, index) =>
-                  Object.freeze({
-                    partKey: part.key,
-                    regions: Object.freeze([
-                      Object.freeze({
-                        regionId: 0,
-                        u: 0.4 + index * 0.2,
-                        v: 0.45,
-                        depth: 0.2,
-                        cameraDistance: 2,
-                        visibility: 1,
-                      }),
-                    ]),
-                  }),
-                ),
-            ),
-          }),
+        snapshot = Object.freeze({
+          sourceId: 'fake',
+          modelCenter: Object.freeze({ x: 0.5, y: 0.5 }),
+          coverage: Object.freeze([]),
+          parts: Object.freeze(
+            manifest.parts
+              .filter((part) => part.interactive)
+              .map((part, index) =>
+                Object.freeze({
+                  partKey: part.key,
+                  regions: Object.freeze([
+                    Object.freeze({
+                      regionId: 0,
+                      u: 0.4 + index * 0.2,
+                      v: 0.45,
+                      depth: 0.2,
+                      cameraDistance: 2,
+                      visibility: 1,
+                    }),
+                  ]),
+                }),
+              ),
+          ),
         });
         for (const listener of observations) {
-          listener(frame);
+          listener(snapshot);
         }
       },
       setHighlightedParts() {},
@@ -173,7 +170,7 @@ export function fakeHost() {
       },
       onAnnotations(listener) {
         observations.add(listener);
-        listener(frame);
+        listener(snapshot);
         return () => {
           observations.delete(listener);
         };

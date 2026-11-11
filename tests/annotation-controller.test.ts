@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AnnotationController } from '../src/engine/annotations/AnnotationController.ts';
 import type { AnnotationProjector } from '../src/engine/annotations/contracts.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationFrame } from '../src/engine/index.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from '../src/engine/index.ts';
 
 function source(): AnnotationProjector<string> {
   const snapshot = Object.freeze({ ...EMPTY_ANNOTATION_SNAPSHOT, sourceId: crypto.randomUUID() });
@@ -13,46 +13,45 @@ function source(): AnnotationProjector<string> {
   };
 }
 
-test('a reset from a subscriber cannot deliver an old frame after the empty frame', () => {
+test('a reset from a subscriber cannot deliver an old snapshot after the empty snapshot', () => {
   const controller = new AnnotationController<string>(assert.fail);
-  controller.onAnnotations((frame) => {
-    if (frame.snapshot.sourceId !== null) {
+  controller.onAnnotations((snapshot) => {
+    if (snapshot.sourceId !== null) {
       controller.reset();
     }
   });
-  const delivered: AnnotationFrame<string>[] = [];
-  controller.onAnnotations((frame) => delivered.push(frame));
+  const delivered: AnnotationSnapshot<string>[] = [];
+  controller.onAnnotations((snapshot) => delivered.push(snapshot));
   controller.setSource(source());
   controller.observe(10);
-  assert.ok(delivered.every((frame) => frame.snapshot === EMPTY_ANNOTATION_SNAPSHOT));
+  assert.ok(delivered.every((snapshot) => snapshot === EMPTY_ANNOTATION_SNAPSHOT));
   assert.equal(controller.nextUpdateAt, null);
 });
 
 test('source replacement retires the old snapshot and deadline before any new observation', () => {
   const controller = new AnnotationController<string>(assert.fail);
-  const frames: AnnotationFrame<string>[] = [];
+  const snapshots: AnnotationSnapshot<string>[] = [];
   const deadlines: (number | null)[] = [];
-  controller.onAnnotations((frame) => {
-    frames.push(frame);
+  controller.onAnnotations((snapshot) => {
+    snapshots.push(snapshot);
     deadlines.push(controller.nextUpdateAt);
   });
   const first = source(),
     second = source();
   controller.setSource(first);
   controller.observe(10);
-  assert.equal(frames.at(-1)!.snapshot.sourceId, first.sourceId);
+  assert.equal(snapshots.at(-1)!.sourceId, first.sourceId);
   assert.equal(deadlines.at(-1), 50);
   controller.setSource(first);
-  assert.equal(frames.length, 2);
+  assert.equal(snapshots.length, 2);
   controller.setSource(second);
-  assert.equal(frames.at(-1)!.snapshot, EMPTY_ANNOTATION_SNAPSHOT);
+  assert.equal(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
   assert.equal(deadlines.at(-1), null);
-  const replayed: AnnotationFrame<string>[] = [];
-  controller.onAnnotations((frame) => replayed.push(frame));
-  assert.equal(replayed[0]!.snapshot, EMPTY_ANNOTATION_SNAPSHOT);
+  const replayed: AnnotationSnapshot<string>[] = [];
+  controller.onAnnotations((snapshot) => replayed.push(snapshot));
+  assert.equal(replayed[0], EMPTY_ANNOTATION_SNAPSHOT);
   controller.observe(20);
-  assert.equal(frames.at(-1)!.snapshot.sourceId, second.sourceId);
-  assert.equal(frames.at(-1)!.timeMs, 20);
+  assert.equal(snapshots.at(-1)!.sourceId, second.sourceId);
 });
 
 test('unchanged snapshots update deadlines silently; reset and disposal end publication', () => {
@@ -62,8 +61,8 @@ test('unchanged snapshots update deadlines silently; reset and disposal end publ
   let deadline: number | null = 50,
     resets = 0;
   const observation = projector.project(0);
-  const frames: AnnotationFrame<string>[] = [];
-  const stop = controller.onAnnotations((frame) => frames.push(frame));
+  const snapshots: AnnotationSnapshot<string>[] = [];
+  const stop = controller.onAnnotations((snapshot) => snapshots.push(snapshot));
   controller.onAnnotations(() => {
     throw new Error('subscriber failed');
   });
@@ -77,17 +76,17 @@ test('unchanged snapshots update deadlines silently; reset and disposal end publ
   controller.observe(10);
   deadline = null;
   controller.observe(50);
-  assert.equal(frames.length, 2);
+  assert.equal(snapshots.length, 2);
   assert.equal(controller.nextUpdateAt, null);
   controller.reset();
   assert.equal(resets, 1);
-  assert.equal(frames.at(-1)!.snapshot, EMPTY_ANNOTATION_SNAPSHOT);
+  assert.equal(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
   assert.equal(errors.length, 3);
   stop();
   stop();
   controller.dispose();
   controller.dispose();
   controller.observe(100);
-  assert.equal(frames.length, 3);
+  assert.equal(snapshots.length, 3);
   assert.throws(() => controller.onAnnotations(() => {}), /disposed/);
 });

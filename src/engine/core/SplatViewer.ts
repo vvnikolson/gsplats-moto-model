@@ -6,7 +6,7 @@ import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
 import type { OutlineComposition, OutlineFilter } from '../outline/runtime.ts';
 import type { GraphicsRuntime } from '../graphics.ts';
 import { AnnotationController } from '../annotations/runtime.ts';
-import type { AnnotationFrame } from '../annotations/index.ts';
+import type { AnnotationSnapshot } from '../annotations/index.ts';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
@@ -110,6 +110,7 @@ export class SplatViewer<K extends string> {
 
   /**
    * Loads and prepares a complete replacement before committing it to the scene.
+   * Starts initialization and geometry loading together; a prior init() call is optional.
    * Superseded loads reject with AbortError; failures leave the current assembly intact.
    */
   loadAssembly(manifest: AssemblyManifest<K>): Promise<void> {
@@ -225,7 +226,7 @@ export class SplatViewer<K extends string> {
   }
 
   /** Subscribes to complete canvas-relative snapshots, starting with the current one. */
-  onAnnotations(callback: (frame: AnnotationFrame<K>) => void): UnsubscribeFn {
+  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn {
     return this.#annotations.onAnnotations(callback);
   }
 

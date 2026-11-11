@@ -355,7 +355,7 @@ class SplatViewer<K extends string> {
     this.#engine.replaceOutlineGraph(filter);
   }
   onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void) {
-    return this.#host.onAnnotations((frame) => callback(frame.snapshot));
+    return this.#host.onAnnotations(callback);
   }
   onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void) {
     return this.#host.onPartPointerEvent(callback);
