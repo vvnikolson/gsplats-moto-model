@@ -16,69 +16,65 @@ async function until(condition) {
     await frame();
   }
 }
-const output = document.querySelector('#result');
-const fake = fakeHost();
-const app = createVaporApp(WorkspaceCanvas, {
-  manifest: {
-    parts: [
-      { key: 'a', url: 'unused', interactive: true },
-      { key: 'b', url: 'unused', interactive: true },
-    ],
-    rootTransform: { rotation: [0, 0, 0] },
-  },
-  labels: { a: 'Part A', b: 'Part B' },
-  createViewer: () => fake.createViewer,
-});
-try {
-  app.mount('#app');
-  await until(() => document.querySelector('.spatial-pin button:not(:disabled)'));
-  const host = document.querySelector('.viewer');
-  const list = document.querySelector('.parts button');
-  fake.emit({ type: 'hover', partKey: 'b' });
-  list.dispatchEvent(new PointerEvent('pointerenter'));
-  await nextTick();
-  check(host.dataset.hoveredPart === 'a', 'List hover must override scene hover.');
-  list.dispatchEvent(new PointerEvent('pointerleave'));
-  await nextTick();
-  check(host.dataset.hoveredPart === 'b', 'Leaving the list must restore scene hover.');
-  list.click();
-  await nextTick();
-  check(
-    host.dataset.selectedPart === 'a' && fake.focused.at(-1) === 'a',
-    'List activation did not use the canonical command.',
-  );
-  fake.emit({ type: 'click', partKey: 'b' });
-  await nextTick();
-  check(
-    host.dataset.selectedPart === 'b' && fake.focused.at(-1) === 'b',
-    'Scene activation did not use the canonical command.',
-  );
-  const pin = document.querySelector('.spatial-pin button:not(:disabled)');
-  pin.click();
-  await nextTick();
-  check(
-    host.dataset.selectedPart === pin.dataset.part && fake.focused.at(-1) === pin.dataset.part,
-    'Annotation activation diverged.',
-  );
-  check(!document.querySelector('[data-settings-inspector]'), 'Normal UI mounted the inspector.');
-  check(
-    !performance
-      .getEntriesByType('resource')
-      .some((entry) => /three_webgpu|three_tsl|\/three\//.test(entry.name)),
-    'Isolated UI loaded Three.js.',
-  );
-  app.unmount();
-  check(fake.disposals === 1, 'UI unmount must dispose its host exactly once.');
-  output.dataset.status = 'passed';
-  output.textContent = JSON.stringify({
-    passed: true,
-    noGraphicsImports: true,
-    activationSources: 3,
-    hoverPriority: true,
-    disposal: true,
+export async function runWorkspaceChecks() {
+  const fake = fakeHost();
+  const app = createVaporApp(WorkspaceCanvas, {
+    manifest: {
+      parts: [
+        { key: 'a', url: 'unused', interactive: true },
+        { key: 'b', url: 'unused', interactive: true },
+      ],
+      rootTransform: { rotation: [0, 0, 0] },
+    },
+    labels: { a: 'Part A', b: 'Part B' },
+    createViewer: () => fake.createViewer,
   });
-} catch (error) {
-  app.unmount();
-  output.dataset.status = 'failed';
-  output.textContent = String(error.stack ?? error);
+  try {
+    app.mount('#app');
+    await until(() => document.querySelector('.spatial-pin button:not(:disabled)'));
+    const host = document.querySelector('.viewer');
+    const list = document.querySelector('.parts button');
+    fake.emit({ type: 'hover', partKey: 'b' });
+    check(
+      fake.highlights.at(-1).hovered === 'b',
+      'Scene hover did not reach the real synchronous Vue bridge.',
+    );
+    list.dispatchEvent(new PointerEvent('pointerenter'));
+    await nextTick();
+    check(host.dataset.hoveredPart === 'a', 'List hover must override scene hover.');
+    list.dispatchEvent(new PointerEvent('pointerleave'));
+    await nextTick();
+    check(host.dataset.hoveredPart === 'b', 'Leaving the list must restore scene hover.');
+    list.click();
+    await nextTick();
+    check(
+      host.dataset.selectedPart === 'a' && fake.focused.at(-1) === 'a',
+      'List activation did not use the canonical command.',
+    );
+    fake.emit({ type: 'click', partKey: 'b' });
+    check(fake.highlights.at(-1).selected === 'b', 'Scene selection waited for a Vue render turn.');
+    await nextTick();
+    check(
+      host.dataset.selectedPart === 'b' && fake.focused.at(-1) === 'b',
+      'Scene activation did not use the canonical command.',
+    );
+    const pin = document.querySelector('.spatial-pin button:not(:disabled)');
+    pin.click();
+    await nextTick();
+    check(
+      host.dataset.selectedPart === pin.dataset.part && fake.focused.at(-1) === pin.dataset.part,
+      'Annotation activation diverged.',
+    );
+    check(!document.querySelector('[data-settings-inspector]'), 'Normal UI mounted the inspector.');
+    check(
+      !performance
+        .getEntriesByType('resource')
+        .some((entry) => /three_webgpu|three_tsl|\/three\//.test(entry.name)),
+      'Isolated UI loaded Three.js.',
+    );
+    return { noGraphicsImports: true, activationSources: 3, hoverPriority: true };
+  } finally {
+    app.unmount();
+    check(fake.disposals === 1, 'UI unmount must dispose its host exactly once.');
+  }
 }

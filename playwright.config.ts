@@ -4,11 +4,16 @@ const baseURL = 'http://127.0.0.1:5180';
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: 'browser.spec.ts',
+  projects: [
+    { name: 'ui', testMatch: 'ui.spec.ts' },
+    { name: 'gpu', testMatch: 'gpu.spec.ts' },
+    { name: 'acceptance', testMatch: 'acceptance.spec.ts' },
+  ],
   // Keep GPU acceptance checks from competing for the same device.
   workers: 1,
   timeout: 120000,
-  expect: { timeout: 90000 },
+  expect: { timeout: 10000 },
+  retries: 0,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL,
@@ -18,7 +23,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'npm run dev -- --host 127.0.0.1 --port 5180 --strictPort',
+    command: 'npm run dev -- --mode test --host 127.0.0.1 --port 5180 --strictPort',
     url: baseURL,
   },
 });

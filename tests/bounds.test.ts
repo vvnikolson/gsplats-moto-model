@@ -27,7 +27,7 @@ function splat(
     );
 }
 
-test('one splat has nonzero bounds that contain its covariance extents', async (t) => {
+void test('one splat has nonzero bounds that contain its covariance extents', async (t) => {
   const input = splat([1, 2, 3], [4, 0, 0, 1, 0, 9]);
   const compiled = await new AssemblyLoader({ load: async () => input }).load(
     {
@@ -55,7 +55,7 @@ test('one splat has nonzero bounds that contain its covariance extents', async (
   assert.deepEqual(part, target);
 });
 
-test('part bounds stay separate; whole bounds include occluders and faint splats', async (t) => {
+void test('part bounds stay separate; whole bounds include occluders and faint splats', async (t) => {
   const inputs = new Map([
     ['body.spz', splat([-20, 0, 0], [1, 0, 0, 1, 0, 1])],
     ['part.spz', splat([4, 2, 0], [1, 0, 0, 1, 0, 1], 1)],
@@ -83,6 +83,7 @@ test('part bounds stay separate; whole bounds include occluders and faint splats
   const unchanged = new Sphere(new Vector3(9, 8, 7), 6);
   const before = unchanged.clone();
   assert.equal(compiled.getPartLocalBounds('body', unchanged), null);
+  // @ts-expect-error Unknown keys must also be rejected at runtime.
   assert.equal(compiled.getPartLocalBounds('missing', unchanged), null);
   assert.deepEqual(unchanged, before);
   // Returned spheres are caller-owned; later reads must not inherit their mutations.
@@ -95,7 +96,7 @@ test('part bounds stay separate; whole bounds include occluders and faint splats
   assert.ok(compiled.getLocalBounds(new Sphere()).containsPoint(new Vector3(-22, 0, 0)));
 });
 
-test('whole bounds enclose the union of part boxes rather than the union of part spheres', async (t) => {
+void test('whole bounds enclose the union of part boxes rather than the union of part spheres', async (t) => {
   const inputs = new Map([
     ['body.spz', splat([-10, 0, 0], [4, 0, 0, 0, 0, 0])],
     ['part.spz', splat([10, 3, 0], [0, 0, 0, 1, 0, 0], 0)],
@@ -121,7 +122,7 @@ test('whole bounds enclose the union of part boxes rather than the union of part
   );
 });
 
-test('world bounds apply current root and parent transforms without changing local bounds', async (t) => {
+void test('world bounds apply current root and parent transforms without changing local bounds', async (t) => {
   const compiled = await new AssemblyLoader({
     load: async () => splat([2, 0, 0], [4, 0, 0, 1, 0, 1]),
   }).load(
@@ -154,11 +155,12 @@ test('world bounds apply current root and parent transforms without changing loc
   assert.ok(target.center.distanceTo(new Vector3(-10, 12, 22)) < 1e-12);
   assert.ok(Math.abs(target.radius - local.radius * 6) < 1e-12);
   const unchanged = target.clone();
+  // @ts-expect-error Unknown keys must also be rejected at runtime.
   assert.equal(assembly.getPartWorldBounds('missing', target), null);
   assert.deepEqual(target, unchanged);
 });
 
-test('rotated anisotropic splats fit inside their source bounds', async (t) => {
+void test('rotated anisotropic splats fit inside their source bounds', async (t) => {
   // A long axis rotated 45 degrees in XY: covariance is R * diag(9, 1, 0) * R^T.
   const compiled = await new AssemblyLoader({
     load: async () => splat([0, 0, 0], [5, 4, 0, 5, 0, 0]),
@@ -180,7 +182,7 @@ test('rotated anisotropic splats fit inside their source bounds', async (t) => {
   }
 });
 
-test('all splats of one part contribute to the same bounds', async (t) => {
+void test('all splats of one part contribute to the same bounds', async (t) => {
   const input = splat([0, 0, 0], [1, 0, 0, 1, 0, 1]);
   input.setAttribute('position', new BufferAttribute(new Float32Array([-3, 0, 0, 3, 0, 0]), 3));
   input.setAttribute(
@@ -206,7 +208,7 @@ test('all splats of one part contribute to the same bounds', async (t) => {
 });
 
 for (const invalid of ['position', 'covariance', 'variance', 'count', 'overflow'] as const) {
-  test(`invalid ${invalid} rejects loading and disposes each allocated geometry once`, async (t) => {
+  void test(`invalid ${invalid} rejects loading and disposes each allocated geometry once`, async (t) => {
     const input = splat([0, 0, 0], [1, 0, 0, 1, 0, 1]);
     if (invalid === 'position') {
       input.getAttribute('position').setX(0, Infinity);
@@ -240,7 +242,7 @@ for (const invalid of ['position', 'covariance', 'variance', 'count', 'overflow'
   });
 }
 
-test('source geometry cannot supply its own part IDs', () => {
+void test('source geometry cannot supply its own part IDs', () => {
   const input = splat([0, 0, 0], [1, 0, 0, 1, 0, 1]);
   input.setAttribute('partId', new BufferAttribute(new Uint8Array([2]), 1));
   const registry = new PartRegistry([{ key: 'part', url: 'part.spz', interactive: true }]);

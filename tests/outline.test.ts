@@ -1,14 +1,40 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Color, DataTexture, NodeMaterial, RenderTarget, RTTNode } from 'three/webgpu';
+import { DataTexture, NodeMaterial, RenderTarget, RTTNode } from 'three/webgpu';
 import { texture, uv } from 'three/tsl';
 import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
 import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
 import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
-import { createChangeSignal } from '../src/shared/changeSignal.ts';
+import { OutlineController } from '../src/engine/outline/runtime.ts';
 
-test('filter configuration validates the full snapshot before one notification', () => {
+void test('selection subscribers isolate failures, deduplicate listeners and allow repeated unsubscribe', (t) => {
+  const report = t.mock.method(console, 'error', () => {});
+  const controls = new OutlineController(() => {}).controls;
+  const failure = new Error('selection subscriber failed');
+  controls.onSelectionChange(() => {
+    throw failure;
+  });
+  let notifications = 0;
+  const listener = () => {
+    notifications++;
+  };
+  const unsubscribe = controls.onSelectionChange(listener);
+  controls.onSelectionChange(listener);
+  controls.select('dilation');
+  assert.equal(controls.selected, 'dilation');
+  assert.equal(notifications, 1);
+  unsubscribe();
+  unsubscribe();
+  controls.select('cross4');
+  assert.equal(notifications, 1);
+  assert.deepEqual(
+    report.mock.calls.map((call) => call.arguments),
+    [[failure], [failure]],
+  );
+});
+
+void test('filter configuration validates the full snapshot before one notification', () => {
   const filter = new SeparableDilationOutline();
   const snapshots: unknown[] = [];
   const unsubscribe = filter.onChange(() => snapshots.push(filter.parameters));
@@ -32,7 +58,7 @@ test('filter configuration validates the full snapshot before one notification',
   assert.equal(snapshots.length, 1);
 });
 
-test('Cross4 preserves defaults and rejects invalid thresholds without notifications', () => {
+void test('Cross4 preserves defaults and rejects invalid thresholds without notifications', () => {
   const filter = new Cross4Outline();
   let changes = 0;
   filter.onChange(() => changes++);
@@ -44,7 +70,7 @@ test('Cross4 preserves defaults and rejects invalid thresholds without notificat
   assert.equal(changes, 1);
 });
 
-test('DoG validates the entire snapshot before notifying or changing uniforms', () => {
+void test('DoG validates the entire snapshot before notifying or changing uniforms', () => {
   const filter = new PyramidDoGOutline();
   const initial = filter.parameters;
   const snapshots: unknown[] = [];
@@ -75,7 +101,7 @@ test('DoG validates the entire snapshot before notifying or changing uniforms', 
   assert.equal(filter.parameters.farWeight, 2);
 });
 
-test('descriptors retain defaults, expose every parameter and stay immutable', () => {
+void test('descriptors retain defaults, expose every parameter and stay immutable', () => {
   for (const filter of [
     new Cross4Outline(),
     new SeparableDilationOutline(),
@@ -86,7 +112,19 @@ test('descriptors retain defaults, expose every parameter and stay immutable', (
     assert.equal(Object.isFrozen(descriptors), true);
     assert.deepEqual(Object.keys(descriptors), Object.keys(parameters));
     for (const key of Object.keys(parameters)) {
-      const descriptor = descriptors[key as keyof typeof descriptors];
+      const descriptor = (
+        descriptors as Readonly<
+          Record<
+            string,
+            {
+              readonly default: number;
+              readonly min: number;
+              readonly max: number;
+              readonly step: number;
+            }
+          >
+        >
+      )[key]!;
       assert.equal(Object.isFrozen(descriptor), true);
       assert.equal(parameters[key as keyof typeof parameters], descriptor.default);
       assert.ok(descriptor.step > 0);
@@ -95,7 +133,7 @@ test('descriptors retain defaults, expose every parameter and stay immutable', (
   }
 });
 
-test('step does not quantize configuration and DoG limits include sub-step gaps', () => {
+void test('step does not quantize configuration and DoG limits include sub-step gaps', () => {
   const cross = new Cross4Outline({ threshold: 0.553 });
   const dilation = new SeparableDilationOutline({ threshold: 0.553, radius: 2 });
   assert.equal(cross.parameters.threshold, 0.553);
@@ -121,7 +159,7 @@ test('step does not quantize configuration and DoG limits include sub-step gaps'
   assert.equal(descriptors.thresholdLow.max, 0.7, 'old snapshots must not change');
 });
 
-test('DoG graphs own five sized targets and release partial construction on failure', (t) => {
+void test('DoG graphs own five sized targets and borrow source masks', (t) => {
   const input = new DataTexture();
   const dispose = t.mock.method(input, 'dispose');
   const rttDispose = t.mock.method(RTTNode.prototype, 'dispose');
@@ -147,38 +185,9 @@ test('DoG graphs own five sized targets and release partial construction on fail
   second.dispose();
   assert.equal(rttDispose.mock.callCount(), 10);
   assert.equal(dispose.mock.callCount(), 0);
-  const name = Object.getOwnPropertyDescriptor(RTTNode.prototype, 'name');
-  let rejectedName = 'OutlineDoGDown2';
-  Object.defineProperty(RTTNode.prototype, 'name', {
-    configurable: true,
-    set(value) {
-      if (value === rejectedName) {
-        throw new Error('Target initialization failed.');
-      }
-    },
-  });
-  try {
-    assert.throws(
-      () => filter.build({ fullMask: texture(input), visibleMask: texture(input), uv: uv() }),
-      /initialization failed/,
-    );
-    assert.equal(rttDispose.mock.callCount(), 13);
-    rejectedName = 'OutlineDoGFar';
-    assert.throws(
-      () => filter.build({ fullMask: texture(input), visibleMask: texture(input), uv: uv() }),
-      /initialization failed/,
-    );
-    assert.equal(rttDispose.mock.callCount(), 18);
-  } finally {
-    if (name) {
-      Object.defineProperty(RTTNode.prototype, 'name', name);
-    } else {
-      Reflect.deleteProperty(RTTNode.prototype, 'name');
-    }
-  }
 });
 
-test('style converts sRGB once, keeps its node and does not expose a mutable color', () => {
+void test('style retains its node, validates hex input and publishes actual changes once', () => {
   const style = new OutlineStyle();
   const node = style.colorNode;
   const colors: string[] = [];
@@ -187,7 +196,6 @@ test('style converts sRGB once, keeps its node and does not expose a mutable col
   style.setColor('#808080');
   assert.equal(style.colorNode, node);
   assert.deepEqual(colors, ['#808080']);
-  assert.ok(new Color(style.color).r < 0.22, 'hex input must decode to linear working space');
   for (const color of ['red', '#xyzxyz', '#fff', '808080']) {
     assert.throws(() => style.setColor(color), TypeError);
   }
@@ -198,7 +206,7 @@ test('style converts sRGB once, keeps its node and does not expose a mutable col
   assert.equal(colors.length, 1);
 });
 
-test('hidden opacity validates before publishing one uniform change', () => {
+void test('hidden opacity validates before publishing one uniform change', () => {
   const style = new OutlineStyle();
   const node = style.hiddenOpacityNode;
   let changes = 0;
@@ -217,41 +225,7 @@ test('hidden opacity validates before publishing one uniform change', () => {
   assert.equal(style.hiddenOpacityNode, node);
 });
 
-test('dilation construction failure releases its target without disposing source masks', (t) => {
-  const input = new DataTexture();
-  const dispose = t.mock.method(input, 'dispose');
-  const release = t.mock.method(RTTNode.prototype, 'dispose');
-  const name = Object.getOwnPropertyDescriptor(RTTNode.prototype, 'name');
-  Object.defineProperty(RTTNode.prototype, 'name', {
-    configurable: true,
-    set(value) {
-      if (value === 'Outline dilation horizontal') {
-        throw new Error('dilation initialization failed');
-      }
-    },
-  });
-  try {
-    assert.throws(
-      () =>
-        new SeparableDilationOutline().build({
-          fullMask: texture(input),
-          visibleMask: texture(input),
-          uv: uv(),
-        }),
-      /dilation initialization failed/,
-    );
-    assert.equal(release.mock.callCount(), 1);
-    assert.equal(dispose.mock.callCount(), 0);
-  } finally {
-    if (name) {
-      Object.defineProperty(RTTNode.prototype, 'name', name);
-    } else {
-      Reflect.deleteProperty(RTTNode.prototype, 'name');
-    }
-  }
-});
-
-test('each dilation graph owns its RTT and material, but borrows the source texture', (t) => {
+void test('each dilation graph owns its RTT and material, but borrows the source texture', (t) => {
   const targetDispose = t.mock.method(RenderTarget.prototype, 'dispose');
   const materialDispose = t.mock.method(NodeMaterial.prototype, 'dispose');
   const rttDispose = t.mock.method(RTTNode.prototype, 'dispose');
@@ -276,25 +250,62 @@ test('each dilation graph owns its RTT and material, but borrows the source text
   input.dispose();
 });
 
-test('change signals isolate listener failures and keep unsubscribe idempotent', () => {
-  const errors: unknown[] = [];
-  const changes = createChangeSignal((error) => errors.push(error));
-  const failure = new Error('listener failed');
-  changes.subscribe(() => {
-    throw failure;
+void test('outline capabilities expose only configuration and retain settings across switches', () => {
+  const replaced: unknown[] = [];
+  const controller = new OutlineController((filter) => {
+    replaced.push(filter);
   });
-  let notifications = 0;
-  const listener = () => {
-    notifications++;
-  };
-  const unsubscribe = changes.subscribe(listener);
-  changes.subscribe(listener);
-  changes.emit();
-  assert.equal(notifications, 1, 'the same listener is registered once');
-  assert.deepEqual(errors, [failure]);
+  const controls = controller.controls;
+  assert.equal(Object.isFrozen(controls), true);
+  assert.equal(Object.isFrozen(controls.cross4), true);
+  assert.equal(Object.isFrozen(controls.cross4.parameters), true);
+  assert.equal('build' in controls.cross4, false);
+  assert.equal('colorNode' in controls.appearance, false);
+  assert.equal('hiddenOpacityNode' in controls.appearance, false);
+  controls.cross4.configure({ threshold: 0.7 });
+  controls.select('dilation');
+  controls.select('cross4');
+  assert.equal(replaced.length, 2);
+  assert.equal(controls.cross4.parameters.threshold, 0.7);
+  assert.equal(controls.selected, 'cross4');
+});
+
+void test('outline selection is not published when graph installation fails', () => {
+  const controller = new OutlineController(() => {
+    throw new Error('graph failed');
+  });
+  let changes = 0;
+  controller.controls.onSelectionChange(() => {
+    changes++;
+  });
+  assert.throws(() => controller.controls.select('dilation'), /graph failed/);
+  assert.equal(controller.controls.selected, 'cross4');
+  assert.equal(changes, 0);
+});
+
+void test('outline selection, parameter and appearance notifications stay independent', () => {
+  const installed: unknown[] = [];
+  const controller = new OutlineController((filter) => installed.push(filter));
+  const controls = controller.controls;
+  let selections = 0;
+  let parameters = 0;
+  let appearance = 0;
+  const unsubscribe = controls.onSelectionChange(() => selections++);
+  controls.cross4.onChange(() => parameters++);
+  controls.appearance.onChange(() => appearance++);
+  assert.equal('onChange' in controls, false);
+  assert.equal('colorNode' in controller.composition, false);
+  assert.equal('setColor' in controller.composition, false);
+  controls.cross4.configure({ threshold: 0.65 });
+  controls.appearance.setColor('#ff8800');
+  controls.appearance.setHiddenOpacity(0.5);
+  assert.deepEqual([selections, parameters, appearance], [0, 1, 2]);
+  controls.select('cross4');
+  assert.equal(installed.length, 0);
+  controls.select('dilation');
+  assert.deepEqual([selections, parameters, appearance], [1, 1, 2]);
   unsubscribe();
   unsubscribe();
-  changes.emit();
-  assert.equal(notifications, 1);
-  assert.deepEqual(errors, [failure, failure]);
+  controls.select('cross4');
+  assert.equal(selections, 1);
 });

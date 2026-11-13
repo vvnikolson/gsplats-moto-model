@@ -62,7 +62,7 @@ function setup() {
   };
 }
 
-test('waking after idle starts a region fade instead of spending the idle interval', () => {
+void test('waking after idle starts a region fade instead of spending the idle interval', () => {
   const { presentation, input } = setup();
   const before = presentation.advance(100).pins[0]!;
   input([region(0, 0.25), region(1, 1, 0.7)]);
@@ -78,7 +78,7 @@ test('waking after idle starts a region fade instead of spending the idle interv
   assert.ok(presentation.advance(10_166).pins[0]!.opacity > 0);
 });
 
-test('waking after idle starts visibility smoothing from the displayed value', () => {
+void test('waking after idle starts visibility smoothing from the displayed value', () => {
   const { presentation, input } = setup();
   const before = presentation.advance(100).pins[0]!;
   input([region(0, 0.5)]);
@@ -89,7 +89,7 @@ test('waking after idle starts visibility smoothing from the displayed value', (
   assert.ok(next.opacity < before.opacity && next.opacity > before.opacity / 2);
 });
 
-test("newly measured and returning pins never spend another pin's elapsed time", () => {
+void test("newly measured and returning pins never spend another pin's elapsed time", () => {
   const settings = new AnnotationSettings();
   const a = { partKey: 'a', width: 140, height: 32 };
   const b = { partKey: 'b', width: 140, height: 32 };
@@ -124,7 +124,7 @@ test("newly measured and returning pins never spend another pin's elapsed time",
   assert.ok(presentation.advance(10_116).pins[1]!.opacity > 0);
 });
 
-test('a blocked layout sleeps and admits a fresh slot at zero presence when room returns', () => {
+void test('a blocked layout sleeps and admits a fresh slot at zero presence when room returns', () => {
   const { presentation, viewport } = setup();
   viewport({
     width: 1000,
@@ -141,7 +141,7 @@ test('a blocked layout sleeps and admits a fresh slot at zero presence when room
   assert.ok(presentation.advance(10_136).pins[0]!.opacity > 0);
 });
 
-test('placement priority is independent of manifest output order and preserves depth ties', () => {
+void test('placement priority is independent of manifest output order and preserves depth ties', () => {
   let selected: string | null = null;
   const sizes = ['a', 'b', 'c'].map((partKey) => ({ partKey, width: 140, height: 32 }));
   const presentation = new AnnotationPresentation({
@@ -171,7 +171,7 @@ test('placement priority is independent of manifest output order and preserves d
   assert.equal(result.pins[0]!.zIndex, 2);
 });
 
-test('published geometry and source identity stay frozen after later updates', () => {
+void test('published geometry and source identity stay frozen after later updates', () => {
   const { presentation, input } = setup();
   const result = presentation.advance(110);
   const before = JSON.stringify(result);
@@ -186,7 +186,7 @@ test('published geometry and source identity stay frozen after later updates', (
 });
 
 for (const action of ['suspend', 'dispose'] as const) {
-  test(`${action} during publication cannot schedule another callback`, () => {
+  void test(`${action} during publication cannot schedule another callback`, () => {
     const { presentation } = setup();
     presentation.reset();
     const pending = new Map<number, () => void>();
@@ -211,7 +211,7 @@ for (const action of ['suspend', 'dispose'] as const) {
   });
 }
 
-test('a nested publication update cannot be overwritten by the outer scheduling decision', () => {
+void test('a nested publication update cannot be overwritten by the outer scheduling decision', () => {
   const { presentation, reduced } = setup();
   presentation.reset();
   const pending = new Set<number>();
@@ -241,7 +241,7 @@ test('a nested publication update cannot be overwritten by the outer scheduling 
 });
 
 for (const mode of ['idle-wake', 'reduced-motion', 'zero-duration'] as const) {
-  test(`unreachable relocation respects its animation interval: ${mode}`, () => {
+  void test(`unreachable relocation respects its animation interval: ${mode}`, () => {
     const settings = new AnnotationSettings();
     settings.configure({ ...settings.parameters, radialBias: 1, stickiness: 0 });
     let modelCenter = { x: 0.7, y: 0.5 };
@@ -300,7 +300,7 @@ for (const mode of ['idle-wake', 'reduced-motion', 'zero-duration'] as const) {
   });
 }
 
-test('valid region stays held even when a neighbour scores better', () => {
+void test('valid region stays held even when a neighbour scores better', () => {
   const { presentation, input } = setup();
   input([region(0, 0.5), region(1, 1, 0.7)]);
   const result = presentation.advance(110);
@@ -308,7 +308,7 @@ test('valid region stays held even when a neighbour scores better', () => {
   assert.equal(result.pins[0]!.anchorX, 500);
 });
 
-test('handover uses fresh old projection until zero, then chooses the latest candidate', () => {
+void test('handover uses fresh old projection until zero, then chooses the latest candidate', () => {
   const { presentation, input } = setup();
   input([region(0, 0.25, 0.51), region(1, 1, 0.7)]);
   const old = presentation.advance(120).pins[0]!;
@@ -323,7 +323,7 @@ test('handover uses fresh old projection until zero, then chooses the latest can
   assert.ok(presentation.advance(230).pins[0]!.opacity > 0);
 });
 
-test('current region recovers during fade and cancels replacement', () => {
+void test('current region recovers during fade and cancels replacement', () => {
   const { presentation, input } = setup();
   input([region(0, 0.25), region(1, 1, 0.7)]);
   presentation.advance(120);
@@ -334,7 +334,7 @@ test('current region recovers during fade and cancels replacement', () => {
   assert.equal(recovered.interactive, true);
 });
 
-test('same timestamp applies the newest projection without integrating fade twice', () => {
+void test('same timestamp applies the newest projection without integrating fade twice', () => {
   const { presentation, input } = setup();
   input([region(0, 0.25), region(1, 1, 0.7)]);
   const a = presentation.advance(120).pins[0]!;
@@ -344,7 +344,7 @@ test('same timestamp applies the newest projection without integrating fade twic
   assert.equal(b.anchorX, 500.2);
 });
 
-test('quorum is a presentation setting and can re-evaluate a cached raw snapshot', () => {
+void test('quorum is a presentation setting and can re-evaluate a cached raw snapshot', () => {
   const { presentation, input, settings } = setup();
   input([region(0, 0.5), region(1, 0.75, 0.7)]);
   assert.equal(presentation.advance(110).pins[0]!.regionId, 0);
@@ -353,7 +353,7 @@ test('quorum is a presentation setting and can re-evaluate a cached raw snapshot
   assert.equal(presentation.advance(220).pins[0]!.interactive, true);
 });
 
-test('live geometry changes stay visible and every emitted leader respects the current cap', () => {
+void test('live geometry changes stay visible and every emitted leader respects the current cap', () => {
   const { presentation, settings } = setup();
   let time = 100;
   for (const maxStemLength of [160, 200, 120, 80, 60, 100, 200]) {
@@ -370,7 +370,7 @@ test('live geometry changes stay visible and every emitted leader respects the c
   }
 });
 
-test('distance optics react to camera dolly even with constant relative depth', () => {
+void test('distance optics react to camera dolly even with constant relative depth', () => {
   const { presentation, input, setSelected } = setup();
   const near = presentation.advance(110).pins[0]!;
   input([{ ...region(), cameraDistance: 8 }]);
@@ -382,7 +382,7 @@ test('distance optics react to camera dolly even with constant relative depth', 
   assert.equal(active.opacity, 1);
 });
 
-test('missing or replaced sources clear region and motion history', () => {
+void test('missing or replaced sources clear region and motion history', () => {
   const { presentation, source } = setup();
   source(EMPTY_ANNOTATION_SNAPSHOT);
   assert.deepEqual(presentation.advance(110), { sourceId: null, pins: [], animating: false });
@@ -397,7 +397,7 @@ test('missing or replaced sources clear region and motion history', () => {
   assert.equal(pin.opacity, 0);
 });
 
-test('reduced motion settles atomically and blocked geometry never spins the driver', () => {
+void test('reduced motion settles atomically and blocked geometry never spins the driver', () => {
   const { presentation, input, reduced, viewport } = setup();
   reduced();
   input([region(0, 0.25), region(1, 1, 0.7)]);
@@ -416,7 +416,7 @@ test('reduced motion settles atomically and blocked geometry never spins the dri
 });
 
 for (const order of ['viewer-first', 'ui-first']) {
-  test('driver synchronizes fresh camera data in the same frame: ' + order, () => {
+  void test('driver synchronizes fresh camera data in the same frame: ' + order, () => {
     const { presentation, input } = setup();
     let now = 100,
       sequence = 0,
@@ -486,7 +486,7 @@ for (const order of ['viewer-first', 'ui-first']) {
 }
 
 for (const order of ['viewer-first', 'ui-first'] as const) {
-  test(`moving projections stay current during a region handover: ${order}`, () => {
+  void test(`moving projections stay current during a region handover: ${order}`, () => {
     const { presentation, input } = setup();
     let now = 100,
       id = 0;
@@ -540,7 +540,7 @@ for (const order of ['viewer-first', 'ui-first'] as const) {
   });
 }
 
-test('the injected clock cannot rewind an active animation interval', () => {
+void test('the injected clock cannot rewind an active animation interval', () => {
   let now = 200;
   const first = setup(),
     reference = setup();
@@ -569,7 +569,7 @@ test('the injected clock cannot rewind an active animation interval', () => {
   driver.dispose();
 });
 
-test('settings validate the entire snapshot before one publication and support reset', () => {
+void test('settings validate the entire snapshot before one publication and support reset', () => {
   const settings = new AnnotationSettings();
   let changes = 0;
   const stop = settings.onChange(() => {
@@ -594,7 +594,7 @@ test('settings validate the entire snapshot before one publication and support r
   assert.equal(changes, 2);
 });
 
-test('invalidated slot changes location only at zero presence', () => {
+void test('invalidated slot changes location only at zero presence', () => {
   const { presentation, viewport } = setup();
   const old = presentation.advance(100).pins[0]!;
   const x = old.anchorX + old.offsetX,
@@ -610,7 +610,7 @@ test('invalidated slot changes location only at zero presence', () => {
   assert.equal(next.interactive, false);
 });
 
-test('initial region ties use depth then region identity, independent of input order', () => {
+void test('initial region ties use depth then region identity, independent of input order', () => {
   const { presentation, source } = setup();
   source({
     sourceId: crypto.randomUUID(),
@@ -621,7 +621,7 @@ test('initial region ties use depth then region identity, independent of input o
   assert.equal(presentation.advance(101).pins[0]!.regionId, 1);
 });
 
-test('clipped current anchors switch at zero instead of retaining stale screen coordinates', () => {
+void test('clipped current anchors switch at zero instead of retaining stale screen coordinates', () => {
   const { presentation, input } = setup();
   input([region(1, 1, 0.7)]);
   const pin = presentation.advance(108).pins[0]!;
@@ -630,7 +630,7 @@ test('clipped current anchors switch at zero instead of retaining stale screen c
   assert.equal(pin.opacity, 0);
 });
 
-test('source replacement starts a fresh time base even when the new clock starts earlier', () => {
+void test('source replacement starts a fresh time base even when the new clock starts earlier', () => {
   const { presentation, input, source } = setup();
   input([region(0, 0.5)]);
   presentation.advance(10_100);
@@ -648,7 +648,7 @@ test('source replacement starts a fresh time base even when the new clock starts
   assert.ok(presentation.advance(17).pins[0]!.opacity > 0);
 });
 
-test('selection does not bypass visibility quorum', () => {
+void test('selection does not bypass visibility quorum', () => {
   const { presentation, input, setSelected } = setup();
   setSelected('a');
   input([region(0, 0.25)]);

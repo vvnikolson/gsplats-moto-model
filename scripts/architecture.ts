@@ -435,8 +435,11 @@ export function checkTypes(root: string, overrides: Sources = new Map()): string
               value = value.expression;
             }
             if (graphicsValue(checker.getTypeAtLocation(value))) {
+              const { line, character } = source.getLineAndCharacterOfPosition(
+                node.getStart(source),
+              );
               errors.add(
-                `${slash(path.relative(root, source.fileName))}: Three.js instances cannot be passed into numerical kernels.`,
+                `${slash(path.relative(root, source.fileName))}:${line + 1}:${character + 1}: Three.js instances cannot be passed into numerical kernels.`,
               );
             }
           }
@@ -661,6 +664,8 @@ export function checkTypes(root: string, overrides: Sources = new Map()): string
         symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias)
           ? checker.getDeclaredTypeOfSymbol(symbol)
           : checker.getTypeOfSymbolAtLocation(symbol, at);
+      visited.clear();
+      dtoVisited.clear();
       inspect(type, symbol.name);
       if (!capabilities.has(symbol.name)) {
         inspectDTO(type, symbol.name);

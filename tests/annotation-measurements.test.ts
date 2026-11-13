@@ -67,11 +67,23 @@ function setup(t: TestContext, count: number) {
     return node;
   });
   mount();
-  const entry = (target: Element, width = 100) =>
-    ({
-      target,
-      borderBoxSize: [{ inlineSize: width, blockSize: 32 }],
-    }) as ResizeObserverEntry;
+  const entry = (target: Element, width = 100): ResizeObserverEntry => ({
+    target,
+    borderBoxSize: [{ inlineSize: width, blockSize: 32 }],
+    contentBoxSize: [],
+    devicePixelContentBoxSize: [],
+    contentRect: {
+      x: 0,
+      y: 0,
+      width,
+      height: 32,
+      top: 0,
+      left: 0,
+      right: width,
+      bottom: 32,
+      toJSON: () => ({ width, height: 32 }),
+    },
+  });
   return {
     measurement,
     observer: observers[0]!,
@@ -84,7 +96,7 @@ function setup(t: TestContext, count: number) {
   };
 }
 
-test('partial removal and measurements publish once without a new resize delivery for each removal', async (t) => {
+void test('partial removal and measurements publish once without a new resize delivery for each removal', async (t) => {
   const { measurement, observer, keys, refs, nodes, entry } = setup(t, 50);
   observer.deliver(nodes.map((node) => entry(node)));
   await Promise.resolve();
@@ -113,7 +125,7 @@ test('partial removal and measurements publish once without a new resize deliver
   assert.equal(observer.nodes.size, 10);
 });
 
-test('removing all labels clears widths even when the observer never delivers again', async (t) => {
+void test('removing all labels clears widths even when the observer never delivers again', async (t) => {
   const { measurement, observer, refs, nodes, entry } = setup(t, 3);
   observer.deliver(nodes.map((node) => entry(node)));
   await Promise.resolve();
@@ -125,7 +137,7 @@ test('removing all labels clears widths even when the observer never delivers ag
   assert.equal(observer.nodes.size, 0);
 });
 
-test('reinserted keys reject old callbacks and wait for their own measurement', async (t) => {
+void test('reinserted keys reject old callbacks and wait for their own measurement', async (t) => {
   const { measurement, observer, refs, nodes, entry, node } = setup(t, 1);
   observer.deliver([entry(nodes[0]!, 100)]);
   await Promise.resolve();
@@ -142,7 +154,7 @@ test('reinserted keys reject old callbacks and wait for their own measurement', 
   assert.equal(measurement.widths.value.get('0'), 80);
 });
 
-test('unmount cancels pending width publication and ignores late observer callbacks', async (t) => {
+void test('unmount cancels pending width publication and ignores late observer callbacks', async (t) => {
   const { measurement, observer, nodes, entry, teardown } = setup(t, 1);
   const previous = measurement.widths.value;
   observer.deliver([entry(nodes[0]!, 100)]);

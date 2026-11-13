@@ -15,7 +15,7 @@ import { sampleSpatialRegions } from '../src/math/spatial-sampling.ts';
 import { includeSplatBounds } from '../src/math/splat-bounds.ts';
 import { SplatBVH } from '../src/math/splat-bvh.ts';
 
-test('copied math runs in Node without the application or installed packages', (t) => {
+void test('copied math runs in Node without the application or installed packages', (t) => {
   const scratch = mkdtempSync(path.join(tmpdir(), 'splat-math-'));
   t.after(() => {
     // Remove only this test's own directory, never an unchecked computed path.
@@ -42,7 +42,7 @@ test('copied math runs in Node without the application or installed packages', (
   });
 });
 
-test('convex hull removes duplicates, interior points and collinear vertices without mutating input', () => {
+void test('convex hull removes duplicates, interior points and collinear vertices without mutating input', () => {
   const points = [
     { x: 1, y: 1 },
     { x: 0, y: 0 },
@@ -74,7 +74,7 @@ test('convex hull removes duplicates, interior points and collinear vertices wit
   );
 });
 
-test('polygon clipping preserves winding and computes intersections with each rectangle side', () => {
+void test('polygon clipping preserves winding and computes intersections with each rectangle side', () => {
   const polygon = [
     { x: -1, y: -1 },
     { x: 2, y: -1 },
@@ -97,7 +97,7 @@ test('polygon clipping preserves winding and computes intersections with each re
   assert.deepEqual(clipPolygon([], rect), []);
 });
 
-test('spatial partitioning owns only the index permutation and breaks coordinate ties by source index', () => {
+void test('spatial partitioning owns only the index permutation and breaks coordinate ties by source index', () => {
   const positions = new Float64Array([0, 0, 0, 0, 0, 0, 10, 0, 0, 10, 0, 0]);
   const saved = positions.slice();
   assert.deepEqual(partitionSplatIndices(positions, [3, 1, 2, 0], 1), [
@@ -108,7 +108,7 @@ test('spatial partitioning owns only the index permutation and breaks coordinate
   assert.deepEqual(partitionSplatIndices(new Float64Array(12), [0, 1, 2, 3], 8), [[0, 1, 2, 3]]);
 });
 
-test('spatial sampling keeps bounded real representatives, includes anchors and applies source offsets', () => {
+void test('spatial sampling keeps bounded real representatives, includes anchors and applies source offsets', () => {
   const positions = Float64Array.from(
     Array.from({ length: 101 }, (_, index) => [index, index % 7, 0]).flat(),
   );
@@ -129,7 +129,7 @@ test('spatial sampling keeps bounded real representatives, includes anchors and 
   assert.equal(sampleSpatialRegions([], [], 0), null);
 });
 
-test('Gaussian bounds include two standard deviations on every axis and union into the same box', () => {
+void test('Gaussian bounds include two standard deviations on every axis and union into the same box', () => {
   const box: Bounds3 = {
     min: { x: Infinity, y: Infinity, z: Infinity },
     max: { x: -Infinity, y: -Infinity, z: -Infinity },
@@ -142,7 +142,7 @@ test('Gaussian bounds include two standard deviations on every axis and union in
 
 const ray: Ray3 = { origin: { x: 0, y: 0, z: 5 }, direction: { x: 0, y: 0, z: -1 } };
 
-test('ray slabs handle parallel boundaries, inside origins, reversed rays and finite distance limits', () => {
+void test('ray slabs handle parallel boundaries, inside origins, reversed rays and finite distance limits', () => {
   const bounds = new Float64Array([-1, -1, -1, 1, 1, 1]);
   assert.equal(rayBoxEntry(ray, bounds, 0, Infinity), 4);
   assert.equal(rayBoxEntry({ ...ray, origin: { x: 1, y: 0, z: 5 } }, bounds, 0, Infinity), 4);
@@ -158,7 +158,7 @@ test('ray slabs handle parallel boundaries, inside origins, reversed rays and fi
   assert.equal(rayBoxEntry(ray, bounds, 0, 3.9), Infinity);
 });
 
-test('ellipsoid intersections preserve regularization, exit hits from inside and singular rejection', () => {
+void test('ellipsoid intersections preserve regularization, exit hits from inside and singular rejection', () => {
   const covariance = [1, 0, 0, 1, 0, 1];
   const radius = 2 * Math.sqrt(1.0001);
   assert.ok(Math.abs(raySplatDistance(ray, [0, 0, 0], covariance, 0) - (5 - radius)) < 1e-12);
@@ -173,7 +173,7 @@ test('ellipsoid intersections preserve regularization, exit hits from inside and
   assert.ok(Number.isFinite(raySplatDistance(ray, [0, 0, 0], [1, 0, 0, 1, 0, 0], 0)));
 });
 
-test('numeric BVH agrees with exhaustive hits, preserves source buffers and resolves ties by source index', () => {
+void test('numeric BVH agrees with exhaustive hits, preserves source buffers and resolves ties by source index', () => {
   const count = 257;
   const positions = new Float64Array(count * 3);
   const covariances = new Float64Array(count * 6);
@@ -227,7 +227,7 @@ test('numeric BVH agrees with exhaustive hits, preserves source buffers and reso
   );
 });
 
-test('numeric box projection includes clipping-plane crossings and rejects boxes behind the view', () => {
+void test('numeric box projection includes clipping-plane crossings and rejects boxes behind the view', () => {
   const projector = new BoxCoverageProjector();
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const projection = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -2, 0];
@@ -258,7 +258,7 @@ test('numeric box projection includes clipping-plane crossings and rejects boxes
   );
 });
 
-test('level sizes use integer division and stay positive for small and odd viewports', () => {
+void test('level sizes use integer division and stay positive for small and odd viewports', () => {
   assert.deepEqual(pyramidLevelSize(65, 33, 0), [65, 33]);
   assert.deepEqual(pyramidLevelSize(65, 33, 1), [32, 16]);
   assert.deepEqual(pyramidLevelSize(65, 33, 2), [16, 8]);

@@ -70,7 +70,7 @@ function geometry(
     .setAttribute('color', new BufferAttribute(colors, 4, true));
 }
 
-test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clipping', () => {
+void test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clipping', () => {
   let seed = 123456;
   const random = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -141,7 +141,7 @@ test('BVH matches native ellipsoid hits for seeded rays, flat splats, and clippi
   source.dispose();
 });
 
-test('parallel rays, tangent hits, inside origins, and stable ties survive partitioning', () => {
+void test('parallel rays, tangent hits, inside origins, and stable ties survive partitioning', () => {
   const source = geometry(new Float32Array(300 * 3));
   const indexAssembly = compileSource(source);
   const index = indexAssembly.pickIndex;
@@ -167,7 +167,7 @@ test('parallel rays, tangent hits, inside origins, and stable ties survive parti
   source.dispose();
 });
 
-test('faint and zero-size splats never enter the acceleration structure', () => {
+void test('faint and zero-size splats never enter the acceleration structure', () => {
   const dense = geometry(new Float32Array([0, 0, 2, 0, 0, 1, 0, 0, 0]), undefined, [50, 51, 255]);
   const denseIndexAssembly = compileSource(dense);
   const denseIndex = denseIndexAssembly.pickIndex;
@@ -188,7 +188,7 @@ test('faint and zero-size splats never enter the acceleration structure', () => 
   source.dispose();
 });
 
-test('a localized query tests a bounded set of candidates instead of scanning every splat', (t) => {
+void test('a localized query tests a bounded set of candidates instead of scanning every splat', (t) => {
   const positions = new Float32Array(4096 * 3);
   for (let index = 0; index < 4096; index++) {
     positions.set([index % 64, Math.floor(index / 64), 0], index * 3);
@@ -205,7 +205,7 @@ test('a localized query tests a bounded set of candidates instead of scanning ev
   source.dispose();
 });
 
-test('normalized source attributes retain native ellipsoid hits at the numeric boundary', (t) => {
+void test('normalized source attributes retain native ellipsoid hits at the numeric boundary', (t) => {
   const source = new BufferGeometry()
     .setAttribute(
       'position',

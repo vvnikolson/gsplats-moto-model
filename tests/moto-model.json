@@ -1,0 +1,44 @@
+{
+  "files": [
+    {
+      "name": "body.spz",
+      "bytes": 11107657,
+      "sha256": "23ca9fb2a5726ecccbc4071ee87544f9299d12f375df9cc6395545eb20aa4e83"
+    },
+    {
+      "name": "Case.spz",
+      "bytes": 800850,
+      "sha256": "56a2a800d8ba126ccbfc82ebae9a0d61052eca0b92d87d3f76e976346d4d7091"
+    },
+    {
+      "name": "Crash_bars.spz",
+      "bytes": 508671,
+      "sha256": "2a613104ca43ce4df68c48699e043ee2a815a3c3bb426baff728543021810dc1"
+    },
+    {
+      "name": "Exhaust_pipe.spz",
+      "bytes": 357509,
+      "sha256": "02ac712ca0af3bad919bfbc482ed2da518171e24a0c20aafe075f3308fcc46d2"
+    },
+    {
+      "name": "Rear_brake_pedal.spz",
+      "bytes": 62486,
+      "sha256": "08a34e3b3ca53681aca21f9974a08e37f02f05016d1777c09ea888222ddaf796"
+    },
+    {
+      "name": "Right_footpeg.spz",
+      "bytes": 113636,
+      "sha256": "ddbb2eef05727d10f58ccef33121365955c5e9e1105bb6615f84734d082082c3"
+    },
+    {
+      "name": "Right_mirror.spz",
+      "bytes": 94518,
+      "sha256": "d0aa118198d9ca456b7de967f31a5528fd8164a09cd6191e5d57a9da4738d3f9"
+    },
+    {
+      "name": "Right_pass_footpeg.spz",
+      "bytes": 56476,
+      "sha256": "1ee4c71a2069c109f64e7a5ac226bb8596cadfd377d2b9f139617892a49017cc"
+    }
+  ]
+}

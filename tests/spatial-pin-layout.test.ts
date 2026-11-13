@@ -25,7 +25,7 @@ function setup() {
   return { layout: createLayout(), viewport, pin, createLayout };
 }
 
-test('valid slots require eight visible pixels beyond the scaled button edge', () => {
+void test('valid slots require eight visible pixels beyond the scaled button edge', () => {
   const { layout, pin } = setup();
   for (const scale of [0.5, 0.8, 1]) {
     const geometry = { ...pin, scale };
@@ -39,7 +39,7 @@ test('valid slots require eight visible pixels beyond the scaled button edge', (
   }
 });
 
-test('boundary candidates cannot place a button over its own anchor', () => {
+void test('boundary candidates cannot place a button over its own anchor', () => {
   const { pin, createLayout } = setup();
   // Only the anchor fits the full slot; a coverage edge also passes through it.
   const layout = createLayout({ width: 164, height: 56, obstacles: [] }, [
@@ -55,7 +55,7 @@ test('boundary candidates cannot place a button over its own anchor', () => {
   assert.equal(layout.shorten(geometry, { x: 0, y: 0 }), null);
 });
 
-test('local search respects actual scaled-edge reach and reserves unscaled label slots', () => {
+void test('local search respects actual scaled-edge reach and reserves unscaled label slots', () => {
   const { layout, pin } = setup();
   const a = layout.find(pin, { x: 0.5, y: 0.5 }, null)!;
   assert.ok(layout.isValid(pin, a));
@@ -67,7 +67,7 @@ test('local search respects actual scaled-edge reach and reserves unscaled label
   );
 });
 
-test('model coverage is soft, including when it fills the entire screen', () => {
+void test('model coverage is soft, including when it fills the entire screen', () => {
   const { viewport, pin, createLayout } = setup();
   const layout = createLayout(viewport, [
     [
@@ -80,7 +80,7 @@ test('model coverage is soft, including when it fills the entire screen', () => 
   assert.ok(layout.find(pin, null, null));
 });
 
-test('separate coverage polygons preserve the open gap between model blocks', () => {
+void test('separate coverage polygons preserve the open gap between model blocks', () => {
   const { viewport, pin, createLayout } = setup();
   const layout = createLayout(
     viewport,
@@ -104,14 +104,14 @@ test('separate coverage polygons preserve the open gap between model blocks', ()
   assert.ok(Math.abs(offset.x) < 1e-6);
 });
 
-test('a 0.2px model-center move retains the valid local offset', () => {
+void test('a 0.2px model-center move retains the valid local offset', () => {
   const { layout, pin, createLayout } = setup();
   const first = layout.find(pin, { x: 0.4998, y: 0.5 }, null)!;
   const second = createLayout().find({ ...pin, anchorX: 500.2 }, { x: 0.5, y: 0.5 }, first)!;
   assert.deepEqual(second, first);
 });
 
-test('shrinking the cap safely clamps the same ray without exceeding the edge limit', () => {
+void test('shrinking the cap safely clamps the same ray without exceeding the edge limit', () => {
   const { viewport, pin, createLayout } = setup();
   const first = createLayout(viewport, [], { stemLength: 140, maxStemLength: 200 }).find(
     pin,
@@ -125,7 +125,7 @@ test('shrinking the cap safely clamps the same ray without exceeding the edge li
   assert.ok(Math.hypot(...Object.values(layout.leader(pin, next))) <= 60 + 1e-6);
 });
 
-test('a legal destination across a panel is not a legal straight transition', () => {
+void test('a legal destination across a panel is not a legal straight transition', () => {
   const { viewport, pin, createLayout } = setup();
   const layout = createLayout(
     { ...viewport, obstacles: [{ left: 480, right: 520, top: 350, bottom: 450 }] },
@@ -138,7 +138,7 @@ test('a legal destination across a panel is not a legal straight transition', ()
   assert.equal(layout.canMove(pin, from, to), false);
 });
 
-test('panel coverage and a tiny viewport reject impossible slots', () => {
+void test('panel coverage and a tiny viewport reject impossible slots', () => {
   const { viewport, pin, createLayout } = setup();
   const covered = createLayout(
     { ...viewport, obstacles: [{ left: 0, right: 1000, top: 0, bottom: 800 }] },
@@ -149,7 +149,7 @@ test('panel coverage and a tiny viewport reject impossible slots', () => {
   assert.equal(tiny.find({ ...pin, anchorX: 50, anchorY: 20 }, null, null), null);
 });
 
-test('validation, shortening and leader geometry work immediately after construction', () => {
+void test('validation, shortening and leader geometry work immediately after construction', () => {
   const { layout, pin } = setup();
   const offset = { x: 100, y: 0 };
   assert.equal(layout.isValid(pin, offset), true);
@@ -165,7 +165,7 @@ test('validation, shortening and leader geometry work immediately after construc
   assert.deepEqual(layout.shorten(pin, { x: 250, y: 0 }), shortened);
 });
 
-test('placement passes keep reservations and policies independent', () => {
+void test('placement passes keep reservations and policies independent', () => {
   const { layout, viewport, pin, createLayout } = setup();
   const first = layout.find(pin, null, null)!;
   layout.reserve(pin, first);
@@ -181,7 +181,7 @@ test('placement passes keep reservations and policies independent', () => {
   assert.equal(fresh.isValid(pin, long), true);
 });
 
-test('leader meets the rounded button edge for every direction and optical scale', () => {
+void test('leader meets the rounded button edge for every direction and optical scale', () => {
   const { layout, pin } = setup();
   for (const width of [20, 70, 160]) {
     for (const scale of [0.5, 0.8, 1]) {

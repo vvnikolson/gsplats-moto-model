@@ -3,7 +3,7 @@
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "target": "es2023",
     "lib": ["ES2023", "DOM"],
-    "types": ["node"],
+    "types": ["node", "vite-plus/client"],
     "skipLibCheck": true,
 
     /* Bundler mode */
@@ -24,6 +24,8 @@
     "playwright.config.ts",
     "playwright.preview.config.ts",
     "scripts/architecture.ts",
-    "tests/*.spec.ts"
+    "tests/*.spec.ts",
+    "tests/*.test.ts",
+    "src/types/**/*.d.ts"
   ]
 }

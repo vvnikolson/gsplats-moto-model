@@ -55,7 +55,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-test('merge order preserves source IDs despite reversed download completion', async () => {
+void test('merge order preserves source IDs despite reversed download completion', async () => {
   const downloads = manifest.parts.map(() => deferred<BufferGeometry>());
   const inputs = [geometry(0), geometry(1), geometry(2)];
   const disposed = [0, 0, 0];
@@ -73,7 +73,7 @@ test('merge order preserves source IDs despite reversed download completion', as
   );
   assert.equal(compiled.mergedGeometry.hasAttribute('partId'), false);
   assert.ok(inputs.every((input) => !input.hasAttribute('partId')));
-  assert.deepEqual([...compiled.partIdLookup.image.data], [0, 1, 2, 0]);
+  assert.deepEqual([...compiled.partIdLookup.image.data!], [0, 1, 2, 0]);
   assert.deepEqual(
     [compiled.partKeyAt(0), compiled.partKeyAt(1), compiled.partKeyAt(2)],
     [null, 'case', 'exhaust_pipe'],
@@ -94,7 +94,7 @@ test('merge order preserves source IDs despite reversed download completion', as
   assert.equal(mergedDisposals, 1);
 });
 
-test('compilation aligns unequal part ranges across texture rows in registry order', (t) => {
+void test('compilation aligns unequal part ranges across texture rows in registry order', (t) => {
   const inputs = new Map<MotoPartKey, BufferGeometry>([
     ['exhaust_pipe', geometry(20, 0, 3)],
     ['case', geometry(10, 0, 5)],
@@ -110,7 +110,7 @@ test('compilation aligns unequal part ranges across texture rows in registry ord
   assert.equal(compiled.splatCount, 10);
   assert.equal(compiled.partIdLookup.image.width, 4);
   assert.equal(compiled.partIdLookup.image.height, 3);
-  assert.deepEqual([...compiled.partIdLookup.image.data], [0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 0, 0]);
+  assert.deepEqual([...compiled.partIdLookup.image.data!], [0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 0, 0]);
   assert.deepEqual(
     Array.from({ length: 12 }, (_, index) => compiled.partKeyAt(index)),
     [
@@ -148,7 +148,7 @@ test('compilation aligns unequal part ranges across texture rows in registry ord
 });
 
 for (const invalid of ['missing', 'extra'] as const) {
-  test(`compilation rejects ${invalid} source keys without taking ownership`, () => {
+  void test(`compilation rejects ${invalid} source keys without taking ownership`, () => {
     const input = geometry(0);
     let disposals = 0;
     input.addEventListener('dispose', () => disposals++);
@@ -172,7 +172,7 @@ for (const invalid of ['missing', 'extra'] as const) {
   });
 }
 
-test('mismatched per-part covariance counts cannot hide behind a matching merged total', async () => {
+void test('mismatched per-part covariance counts cannot hide behind a matching merged total', async () => {
   const inputs = [geometry(0), geometry(1)];
   inputs[0]!.setAttribute('covariance', new BufferAttribute(new Float32Array(12), 6));
   inputs[1]!.setAttribute('covariance', new BufferAttribute(new Float32Array(0), 6));
@@ -189,7 +189,7 @@ test('mismatched per-part covariance counts cannot hide behind a matching merged
   assert.deepEqual(disposals, [1, 1]);
 });
 
-test('factory failure releases the merged geometry, texture, and pick index exactly once', async (t) => {
+void test('factory failure releases the merged geometry, texture, and pick index exactly once', async (t) => {
   const input = geometry(0);
   const failure = new Error('texture setup failed');
   const geometryDisposals = t.mock.method(BufferGeometry.prototype, 'dispose');
@@ -213,7 +213,7 @@ test('factory failure releases the merged geometry, texture, and pick index exac
   assert.equal(indexDisposals.mock.callCount(), 1);
 });
 
-test('failure waits for late geometries and disposes every successful sibling', async () => {
+void test('failure waits for late geometries and disposes every successful sibling', async () => {
   const late = deferred<BufferGeometry>();
   const first = geometry(0);
   const last = geometry(2);
@@ -238,7 +238,7 @@ test('failure waits for late geometries and disposes every successful sibling', 
   assert.equal(disposalCount, 2);
 });
 
-test('cancellation also disposes a decoder result that arrives after abort', async () => {
+void test('cancellation also disposes a decoder result that arrives after abort', async () => {
   const pending = deferred<BufferGeometry>();
   const input = geometry(0);
   let disposed = 0;
@@ -258,7 +258,7 @@ test('cancellation also disposes a decoder result that arrives after abort', asy
   assert.equal(disposed, 1);
 });
 
-test('manifest and root transform are snapshotted before awaiting I/O', async () => {
+void test('manifest and root transform are snapshotted before awaiting I/O', async () => {
   const pending = deferred<BufferGeometry>();
   const mutable: {
     parts: [{ key: MotoPartKey; url: string; interactive: boolean }];
@@ -287,7 +287,7 @@ test('manifest and root transform are snapshotted before awaiting I/O', async ()
   compiled.dispose();
 });
 
-test('invalid manifests fail before any network request', async () => {
+void test('invalid manifests fail before any network request', async () => {
   let loads = 0;
   const loader = new AssemblyLoader({
     async load() {
@@ -315,7 +315,7 @@ test('invalid manifests fail before any network request', async () => {
   assert.equal(loads, 0);
 });
 
-test('view presets are optional, validated before I/O, and snapshotted with part identity', async () => {
+void test('view presets are optional, validated before I/O, and snapshotted with part identity', async () => {
   let loads = 0;
   const pending = deferred<BufferGeometry>();
   const loader = new AssemblyLoader({
@@ -363,6 +363,7 @@ test('view presets are optional, validated before I/O, and snapshotted with part
     assert.equal(focus.distanceFactor, 1.5);
     assert.ok(focus.direction!.distanceTo(new Vector3(0, 0, -1)) < 1e-12);
     assert.ok(focus.bounds.center.distanceTo(new Vector3(2, 3, 4)) < 1e-12);
+    // @ts-expect-error Unknown keys must also be rejected at runtime.
     assert.equal(model.getPartFocusTarget('missing'), null);
     focus.direction!.set(0, 1, 0);
     focus.bounds.center.set(100, 100, 100);
@@ -386,7 +387,7 @@ test('view presets are optional, validated before I/O, and snapshotted with part
   automaticModel.dispose();
 });
 
-test('255 interactive parts retain byte IDs with additional noninteractive parts', async (t) => {
+void test('255 interactive parts retain byte IDs with additional noninteractive parts', async (t) => {
   const compiled = await new AssemblyLoader({ load: async () => geometry(0) }).load(
     {
       parts: [
@@ -403,7 +404,7 @@ test('255 interactive parts retain byte IDs with additional noninteractive parts
     new AbortController().signal,
   );
   t.after(() => compiled.dispose());
-  const ids = compiled.partIdLookup.image.data;
+  const ids = compiled.partIdLookup.image.data!;
   assert.ok(ids instanceof Uint8Array);
   assert.equal(compiled.partIdLookup.type, UnsignedByteType);
   assert.equal(compiled.partIdLookup.format, RedFormat);
@@ -416,7 +417,7 @@ test('255 interactive parts retain byte IDs with additional noninteractive parts
   assert.equal(compiled.partKeyAt(256), null);
 });
 
-test('the 256th interactive part is rejected before any network request', async () => {
+void test('the 256th interactive part is rejected before any network request', async () => {
   let loads = 0;
   const loader = new AssemblyLoader({
     async load() {
@@ -444,7 +445,7 @@ test('the 256th interactive part is rejected before any network request', async 
   assert.equal(loads, 0);
 });
 
-test('caller cancellation reaches all parts with the original reason', async () => {
+void test('caller cancellation reaches all parts with the original reason', async () => {
   const controller = new AbortController();
   const signals: AbortSignal[] = [];
   const loader = new AssemblyLoader({
@@ -470,7 +471,7 @@ test('caller cancellation reaches all parts with the original reason', async () 
   }
 });
 
-test('a failed part cancels its siblings without aborting the caller', async () => {
+void test('a failed part cancels its siblings without aborting the caller', async () => {
   const controller = new AbortController();
   const signals: AbortSignal[] = [];
   const failure = new Error('broken SPZ');
@@ -494,7 +495,7 @@ test('a failed part cancels its siblings without aborting the caller', async () 
   }
 });
 
-test('part names and interactivity belong to the manifest, including an interactive body', async () => {
+void test('part names and interactivity belong to the manifest, including an interactive body', async () => {
   const compiled = await new AssemblyLoader({ load: async () => geometry(0) }).load(
     {
       parts: [
@@ -519,7 +520,7 @@ test('part names and interactivity belong to the manifest, including an interact
   model.dispose();
 });
 
-test('body blocks a rear part; root transforms apply equally to rendering and picking', async () => {
+void test('body blocks a rear part; root transforms apply equally to rendering and picking', async () => {
   const compiled = await new AssemblyLoader({
     async load(url) {
       return url === 'body.spz' ? geometry(0, 2) : geometry(0);
@@ -552,7 +553,7 @@ test('body blocks a rear part; root transforms apply equally to rendering and pi
   model.dispose();
 });
 
-test('hover and selection have independent uniforms and never rewrite geometry', async () => {
+void test('hover and selection have independent uniforms and never rewrite geometry', async () => {
   const compiled = await new AssemblyLoader({
     async load() {
       return geometry(0);
@@ -564,7 +565,7 @@ test('hover and selection have independent uniforms and never rewrite geometry',
   const geometryBefore = compiled.mergedGeometry;
   const positions = geometryBefore.getAttribute('position');
   const lookup = compiled.partIdLookup;
-  const ids = lookup.image.data;
+  const ids = lookup.image.data!;
   const bytesBefore = Uint8Array.from(ids);
   assert.ok(positions instanceof BufferAttribute);
   const versions = [positions.version, lookup.version];
@@ -592,7 +593,7 @@ test('hover and selection have independent uniforms and never rewrite geometry',
   assert.deepEqual(disposals, [1, 1, 1, 1]);
 });
 
-test('same-URL requests use separate fetch signals and retain the SPZ decoder', async (t) => {
+void test('same-URL requests use separate fetch signals and retain the SPZ decoder', async (t) => {
   const first = new AbortController();
   const second = new AbortController();
   const signals: AbortSignal[] = [];

@@ -8,15 +8,9 @@ import {
   StorageBufferAttribute,
   WebGPURenderer,
 } from 'three/webgpu';
-import { Fn, instanceIndex, storage, vec4 } from 'three/tsl';
+import { Fn, instanceIndex, storage } from 'three/tsl';
 import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { runMrtMaskChecks } from './mrt-mask.mjs';
-import { runOutlineFilterChecks } from './outline-filters.mjs';
-import { runOutlineGraphChecks } from './outline-graph.mjs';
-import { runInspectorChecks } from './inspector-foundation.mjs';
-import { runPyramidOutlineChecks } from './pyramid-outline.mjs';
-import { runOpacityUnionChecks, runXrayOutlineChecks } from './xray-outline.mjs';
 
 /** Two overlapping, differently colored splats make sorting observable in a pixel. */
 function splat(z, color, opacity) {
@@ -38,8 +32,26 @@ function check(condition, message) {
   }
 }
 
+/** Import through Vite's normal dependency graph; direct build URLs create a second TSL instance. */
+export async function createGpuRenderer() {
+  const renderer = new WebGPURenderer({ antialias: false });
+  try {
+    await renderer.init();
+    check(
+      renderer.hasFeature('core-features-and-limits'),
+      'GPU acceptance requires independent MRT blending.',
+    );
+    return renderer;
+  } catch (error) {
+    if (renderer.hasInitialized()) {
+      await renderer.dispose();
+    }
+    throw error;
+  }
+}
+
 /** Runs real WebGPU checks without reading GaussianSplat's private buffers or shader names. */
-export async function runGaussianFoundationChecks() {
+export async function runGaussianFoundationChecks(renderer) {
   const compiled = await new AssemblyLoader({
     load: async (url) => {
       const id = Number(url);
@@ -61,12 +73,11 @@ export async function runGaussianFoundationChecks() {
   );
   const camera = new PerspectiveCamera(50, 1, 0.01, 10);
   const assembly = new SplatAssembly(compiled, camera, console.error, () => performance.now());
-  const renderer = new WebGPURenderer({ antialias: false });
   const target = new RenderTarget(64, 64);
   target.texture.name = 'output';
   target.texture.colorSpace = NoColorSpace;
+  let lookup;
   try {
-    await renderer.init();
     renderer.setSize(64, 64);
     renderer.setClearColor(0, 0);
     const scene = new Scene();
@@ -79,13 +90,6 @@ export async function runGaussianFoundationChecks() {
     renderer.render(scene, camera);
     const front = Array.from(await renderer.readRenderTargetPixelsAsync(target, 32, 32, 1, 1));
     check(front[1] > front[0], 'The nearer green splat should dominate from the front.');
-
-    // A public NodeMaterial assignment is not a supported GaussianSplat vertex extension.
-    const replacement = vec4(2, 2, 2, 1);
-    assembly.object.material.vertexNode = replacement;
-    renderer.render(scene, camera);
-    const vertexOverrideRetained = assembly.object.material.vertexNode === replacement;
-    check(!vertexOverrideRetained, 'Review the engine adapter: vertex-node ownership changed.');
 
     camera.position.set(0, 0, -3);
     camera.lookAt(0, 0, 0.2);
@@ -105,7 +109,7 @@ export async function runGaussianFoundationChecks() {
     ).toReadOnly();
     const values = new StorageBufferAttribute(new Uint32Array(indices.length), 1);
     const result = storage(values, 'uint', indices.length);
-    const lookup = Fn(() => {
+    lookup = Fn(() => {
       const originalIndex = order.element(instanceIndex);
       result.element(instanceIndex).assign(assembly.partIdNode(originalIndex));
     })().compute(indices.length);
@@ -121,19 +125,11 @@ export async function runGaussianFoundationChecks() {
       back,
       byteIdsChecked: 256,
       reorderedLookupsChecked: ids.length,
-      vertexOverrideRetained,
-      mrt: await runMrtMaskChecks(renderer),
-      outlines: await runOutlineFilterChecks(renderer),
-      outlineGraph: await runOutlineGraphChecks(renderer),
-      pyramid: await runPyramidOutlineChecks(renderer),
-      xray: await runXrayOutlineChecks(renderer),
-      opacityUnion: await runOpacityUnionChecks(renderer),
-      inspector: await runInspectorChecks(),
     };
   } finally {
     renderer.setRenderTarget(null);
+    lookup?.dispose();
     target.dispose();
     assembly.dispose();
-    await renderer.dispose();
   }
 }

@@ -56,8 +56,8 @@ function settingsInspectorIsolation(): Pick<Plugin, 'name' | 'generateBundle'> {
 }
 
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [vue(), vueDevTools()],
+export default defineConfig(({ mode }) => ({
+  plugins: mode === 'test' ? [vue()] : [vue(), vueDevTools()],
   build: { manifest: true, rolldownOptions: { plugins: [settingsInspectorIsolation()] } },
   lint: {
     plugins: ['typescript', 'unicorn', 'oxc', 'vue'],
@@ -92,4 +92,4 @@ export default defineConfig({
     },
   },
   server: { host: true },
-});
+}));

@@ -54,7 +54,7 @@ function close(actual: number, expected: number, tolerance = 1e-9): void {
   assert.ok(Math.abs(actual - expected) < tolerance, `${actual} != ${expected}`);
 }
 
-test('one flight reaches the same exact resting pose at every playback rate', () => {
+void test('one flight reaches the same exact resting pose at every playback rate', () => {
   const to = { target: point(1, 0.2, -1), orbit: orbitCoordinates(0.5, 1.2, 2) };
   const flight = new CameraFlight({ from: still(), to, durationMs: 1200, arcHeight: 1, limits });
   for (const fps of [30, 60, 144]) {
@@ -72,7 +72,7 @@ test('one flight reaches the same exact resting pose at every playback rate', ()
   }
 });
 
-test('retargeting preserves look-at speed and camera speed, including the radial arc', () => {
+void test('retargeting preserves look-at speed and camera speed, including the radial arc', () => {
   const first = new CameraFlight({
     from: still(),
     to: { target: point(1, 0, 2), orbit: orbitCoordinates(0.3, 1.1, 2.8) },
@@ -105,7 +105,7 @@ test('retargeting preserves look-at speed and camera speed, including the radial
   }
 });
 
-test('large incoming speeds remain inside the polar band with a positive radius', () => {
+void test('large incoming speeds remain inside the polar band with a positive radius', () => {
   for (const sign of [-1, 1]) {
     const from = { ...still(), polarVelocity: sign * 100, radialVelocity: -100 };
     const flight = new CameraFlight({
@@ -126,7 +126,7 @@ test('large incoming speeds remain inside the polar band with a positive radius'
   }
 });
 
-test('azimuth crosses the wrap by the short route and chooses positive at a half turn', () => {
+void test('azimuth crosses the wrap by the short route and chooses positive at a half turn', () => {
   const from = still((179 * Math.PI) / 180);
   const flight = new CameraFlight({
     from,
@@ -146,7 +146,7 @@ test('azimuth crosses the wrap by the short route and chooses positive at a half
   close(opposite.sample(600, createFlightSample()).orbit.theta, Math.PI / 2);
 });
 
-test('sampling reuses caller-owned vectors and leaves other output buffers untouched', () => {
+void test('sampling reuses caller-owned vectors and leaves other output buffers untouched', () => {
   const from = still();
   const flight = new CameraFlight({
     from,

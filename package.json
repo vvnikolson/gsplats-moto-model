@@ -5,10 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --experimental-test-module-mocks --test tests/*.test.ts",
-    "test:math": "tsc -p tsconfig.math.json && node --test tests/math.test.ts tests/flight.test.ts tests/spatial-pin-layout.test.ts",
-    "test:browser": "playwright test",
-    "test:browser:preview": "playwright test --config=playwright.preview.config.ts",
-    "test:contracts": "tsc -p tsconfig.contracts.json",
+    "test:browser": "playwright test --project=ui --project=gpu",
     "dev": "vp dev",
     "build": "npm run check:boundaries && vue-tsc -b && vp build",
     "preview": "vp preview",
@@ -16,7 +13,10 @@
     "check:boundaries": "node scripts/architecture.ts",
     "lint:fix": "vp lint --fix",
     "fmt": "vp fmt",
-    "fmt:check": "vp fmt --check"
+    "fmt:check": "vp fmt --check",
+    "test:types": "vue-tsc -b",
+    "test:acceptance": "playwright test --project=acceptance && playwright test --config=playwright.preview.config.ts",
+    "test:all": "npm run test:types && npm test && npm run lint && npm run test:browser && npm run test:acceptance"
   },
   "dependencies": {
     "@types/three": "0.186.0",

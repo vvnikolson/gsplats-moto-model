@@ -43,6 +43,7 @@ function control<K extends OutlineKind, P extends object>(
 /** A host double implementing only public contracts, suitable for isolated UI layout. */
 export function fakeHost() {
   const focused: string[] = [];
+  const highlights: { readonly hovered: string | null; readonly selected: string | null }[] = [];
   let disposals = 0;
   let send: (event: PartPointerEvent<string>) => void = () => {};
   const createViewer: CanvasViewerFactory = <K extends string>(): CanvasViewerPort<K> => {
@@ -164,7 +165,9 @@ export function fakeHost() {
           listener(snapshot);
         }
       },
-      setHighlightedParts() {},
+      setHighlightedParts(value) {
+        highlights.push(value);
+      },
       focusPart(key) {
         focused.push(key);
       },
@@ -190,6 +193,7 @@ export function fakeHost() {
   return {
     createViewer,
     focused,
+    highlights,
     emit: (event: PartPointerEvent<string>) => send(event),
     get disposals() {
       return disposals;

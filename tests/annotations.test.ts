@@ -29,7 +29,7 @@ import type { AnnotationSourceData } from '../src/engine/annotations/contracts.t
 import { CameraSplatPickQuery } from '../src/engine/splats/CameraSplatPickQuery.ts';
 import { isSplatCenterDepthVisible } from '../src/engine/geometry/splatEligibility.ts';
 
-test('source data compiles independently of assembly classes and never lends owned geometry', (t) => {
+void test('source data compiles independently of assembly classes and never lends owned geometry', (t) => {
   const geometrySource = geometry([1, 2, 3, 4, 5, 6]);
   t.after(() => geometrySource.dispose());
   const source = compileAnnotationSource(
@@ -53,12 +53,13 @@ test('source data compiles independently of assembly classes and never lends own
   bounds.radius = 100;
   assert.equal(source.copyLocalBounds(bounds).radius, 5);
   const target = new Vector3(7, 8, 9);
+  // @ts-expect-error Unknown keys must also be rejected at runtime.
   assert.equal(source.copyAnchor('missing', 0, target), null);
   assert.deepEqual(target.toArray(), [7, 8, 9]);
 });
 
 for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
-  test(`picking and annotations share exact center clipping boundaries (${coordinateSystem})`, () => {
+  void test(`picking and annotations share exact center clipping boundaries (${coordinateSystem})`, () => {
     const view = new PerspectiveCamera(50, 1, 0.001, 1);
     view.coordinateSystem = coordinateSystem;
     view.updateProjectionMatrix();
@@ -88,7 +89,7 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
         camera: view,
         pick: () => 'part',
         now: () => 0,
-        onError: assert.fail,
+        onError: (error) => assert.fail(String(error)),
       });
       assert.equal(isSplatCenterDepthVisible(depth, view.near, view.far), expected);
       assert.equal(query.containsCenter(0, 0, -depth), expected);
@@ -161,7 +162,7 @@ function observer(
   return { annotations, compiled, view: options.camera, object: options.object, errors };
 }
 
-test('compilation trims anchor outliers but samples the full cloud without modifying attributes', (t) => {
+void test('compilation trims anchor outliers but samples the full cloud without modifying attributes', (t) => {
   const points = Array.from({ length: 100 }, (_, i) => [
     (i % 10) / 10,
     Math.floor(i / 10) / 10,
@@ -190,7 +191,7 @@ test('compilation trims anchor outliers but samples the full cloud without modif
   assert.ok(positions.some((point) => point.x < 0.2));
 });
 
-test('empty, faint, zero-size and coincident clouds have bounded annotation geometry', (t) => {
+void test('empty, faint, zero-size and coincident clouds have bounded annotation geometry', (t) => {
   const empty = geometry([]),
     faint = geometry([0, 0, 0], 50),
     zero = geometry([0, 0, 0]),
@@ -223,7 +224,7 @@ for (const [name, points] of [
   ],
   ['long', Array.from({ length: 128 }, (_, i) => [i / 10, 0, 0]).flat()],
 ] as const) {
-  test(`${name} anchors are real, deterministic source splats`, (t) => {
+  void test(`${name} anchors are real, deterministic source splats`, (t) => {
     const source = geometry(points);
     t.after(() => source.dispose());
     const result = compileAnnotationProbes(source, 0)!;
@@ -239,7 +240,7 @@ for (const [name, points] of [
   });
 }
 
-test('sensor publishes all regional scores and projects anchors between sampling ticks', (t) => {
+void test('sensor publishes all regional scores and projects anchors between sampling ticks', (t) => {
   const source = geometry(Array.from({ length: 64 }, (_, i) => [i / 32 - 1, 0, 0]).flat());
   let calls = 0;
   let mode = 0;
@@ -275,7 +276,7 @@ test('sensor publishes all regional scores and projects anchors between sampling
   assert.ok(Object.isFrozen(final.snapshot.parts) && Object.isFrozen(final.snapshot));
 });
 
-test('round-robin caps two complete parts, catches up after stopping and then sleeps', (t) => {
+void test('round-robin caps two complete parts, catches up after stopping and then sleeps', (t) => {
   const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
   const rays: string[] = [];
   const sources = new Map(keys.map((key, index) => [key, geometry([index / 10, 0, 0])]));
@@ -308,7 +309,7 @@ test('round-robin caps two complete parts, catches up after stopping and then sl
   assert.equal(rays.length, 16, 'restoration starts a new epoch immediately');
 });
 
-test('a slow part completes atomically and stops the tick before the next part', (t) => {
+void test('a slow part completes atomically and stops the tick before the next part', (t) => {
   let elapsed = 0;
   let rays = 0;
   const { annotations } = observer(
@@ -339,7 +340,7 @@ test('a slow part completes atomically and stops the tick before the next part',
   assert.equal(result.nextUpdateAt, 0);
 });
 
-test('a failed query preserves the whole previous measurement and respects retry cooldown', (t) => {
+void test('a failed query preserves the whole previous measurement and respects retry cooldown', (t) => {
   let fail = false,
     calls = 0;
   const { annotations, compiled, view, errors } = observer(
@@ -374,7 +375,7 @@ test('a failed query preserves the whole previous measurement and respects retry
 });
 
 for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
-  test(`body occlusion removes annotations and reopening restores them (${coordinateSystem})`, (t) => {
+  void test(`body occlusion removes annotations and reopening restores them (${coordinateSystem})`, (t) => {
     const body = geometry([0, 0, 1]),
       part = geometry([0, 0, 0]);
     const compiled = compileSplatAssembly(
@@ -423,7 +424,7 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
     ['part center beyond far', null, 3.1, null],
     ['part exit beyond far', null, 2.9, 'part'],
   ] as const) {
-    test(`${name}, convention ${coordinateSystem}`, (t) => {
+    void test(`${name}, convention ${coordinateSystem}`, (t) => {
       const point = (depth: number) => [0.4 * depth, 0, -depth];
       const part = geometry(point(partDepth)),
         body = geometry(bodyDepth === null ? [10, 0, -2] : point(bodyDepth));
@@ -463,7 +464,7 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
   }
 }
 
-test('world transforms, depth and off-screen coordinates follow the rendered geometry', (t) => {
+void test('world transforms, depth and off-screen coordinates follow the rendered geometry', (t) => {
   const { annotations, compiled, object, view } = observer(
     t,
     new Map([['part', geometry([1, 2, 0])]]),
@@ -500,7 +501,7 @@ test('world transforms, depth and off-screen coordinates follow the rendered geo
   );
 });
 
-test('the renderer minimum center depth applies even when near is smaller', (t) => {
+void test('the renderer minimum center depth applies even when near is smaller', (t) => {
   const view = new PerspectiveCamera(50, 1, 0.001, 1);
   view.updateMatrixWorld();
   const { annotations } = observer(t, new Map([['part', geometry([0, 0, -0.005])]]), {
@@ -513,7 +514,7 @@ test('the renderer minimum center depth applies even when near is smaller', (t) 
   assert.equal(regions(annotations.project(50).snapshot)[0]!.partKey, 'part');
 });
 
-test('center clipping stays in camera space under a nonuniform parent transform', (t) => {
+void test('center clipping stays in camera space under a nonuniform parent transform', (t) => {
   const body = geometry([0, 0, -1.1]),
     part = geometry([0, 0, -2]);
   const compiled = compileSplatAssembly(
@@ -557,7 +558,7 @@ test('center clipping stays in camera space under a nonuniform parent transform'
   assert.equal(regions(assembly.annotations.project(50).snapshot)[0]!.partKey, 'part');
 });
 
-test('lateral distance and camera dolly do not distort normalized depth', (t) => {
+void test('lateral distance and camera dolly do not distort normalized depth', (t) => {
   const { annotations, view } = observer(
     t,
     new Map([
@@ -577,7 +578,7 @@ test('lateral distance and camera dolly do not distort normalized depth', (t) =>
   assert.ok(second.every((region, index) => region.cameraDistance > first[index]!.cameraDistance));
 });
 
-test('three open neighbours keep a region visible while its fixed anchor is blocked', (t) => {
+void test('three open neighbours keep a region visible while its fixed anchor is blocked', (t) => {
   const open = new Set<string>();
   const { annotations, compiled, view } = observer(
     t,
@@ -598,7 +599,7 @@ test('three open neighbours keep a region visible while its fixed anchor is bloc
   assert.equal(observed[0]!.u, (anchor.x + 1) / 2);
 });
 
-test('raw scores change without UI selection, and every projected region stays available', (t) => {
+void test('raw scores change without UI selection, and every projected region stays available', (t) => {
   let scores = [0.75, 0.5, 0, 0],
     calls = 0;
   const { annotations, view } = observer(
@@ -631,7 +632,7 @@ test('raw scores change without UI selection, and every projected region stays a
   assert.ok(Object.isFrozen(next.parts[0]!.regions));
 });
 
-test('closed parts keep fresh projections and coverage for presentation fading', (t) => {
+void test('closed parts keep fresh projections and coverage for presentation fading', (t) => {
   const { annotations, view } = observer(t, new Map([['part', geometry([0, 0, 0])]]));
   const first = annotations.project(0).snapshot;
   view.position.x += 0.1;
@@ -643,7 +644,7 @@ test('closed parts keep fresh projections and coverage for presentation fading',
   assert.equal(annotations.project(20).snapshot, next);
 });
 
-test('coverage includes faint splats and body, copies its boxes, and is capped at sixteen', (t) => {
+void test('coverage includes faint splats and body, copies its boxes, and is capped at sixteen', (t) => {
   const body = geometry([-10, 0, 0]);
   const faint = geometry(Array.from({ length: 64 }, (_, i) => [i / 8, i % 3, 0]).flat(), 1);
   const compiled = compileSplatAssembly(
@@ -677,7 +678,7 @@ test('coverage includes faint splats and body, copies its boxes, and is capped a
 });
 
 for (const convention of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
-  test(`envelope includes box edges crossing both clipping planes (${convention})`, (t) => {
+  void test(`envelope includes box edges crossing both clipping planes (${convention})`, (t) => {
     const source = geometry([0, 0, -0.2]);
     source.getAttribute('covariance').array.set([0.25, 0, 0, 0.25, 0, 0.25]);
     const view = new PerspectiveCamera(50, 1, 0.1, 0.5);

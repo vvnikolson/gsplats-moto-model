@@ -63,7 +63,7 @@ function wheel(surface: Surface, deltaY: number): void {
 }
 
 for (const aspect of [0.25, 4 / 3, 4]) {
-  test(`framing contains the full sphere at aspect ${aspect}`, (t) => {
+  void test(`framing contains the full sphere at aspect ${aspect}`, (t) => {
     const surface = new Surface();
     const rig = createRig({
       element: surface as unknown as HTMLElement,
@@ -74,7 +74,7 @@ for (const aspect of [0.25, 4 / 3, 4]) {
     rig.resize(aspect * 1000, 1000);
     const sphere = new Sphere(new Vector3(10, -3, 2), 2);
     rig.fitToSphere(sphere);
-    rig.update();
+    rig.update(0);
     const camera = rig.camera;
     const distance = camera.position.distanceTo(sphere.center);
     const vertical = MathUtils.degToRad(camera.fov / 2);
@@ -90,14 +90,14 @@ for (const aspect of [0.25, 4 / 3, 4]) {
     assert.equal(rig.isInteractive, true);
     const position = camera.position.clone();
     for (let frame = 0; frame < 10; frame++) {
-      assert.equal(rig.update(), false);
+      assert.equal(rig.update(0), false);
     }
     assert.deepEqual(camera.position, position);
   });
 }
 
 for (const button of [0, 1, 2]) {
-  test(`framing cancels active input and residual inertia for mouse button ${button}`, (t) => {
+  void test(`framing cancels active input and residual inertia for mouse button ${button}`, (t) => {
     const surface = new Surface();
     let changes = 0;
     const rig = createRig({
@@ -145,8 +145,8 @@ for (const button of [0, 1, 2]) {
       pointer(element.ownerDocument, 'pointerup', 110);
     }
     for (let frame = 0; frame < 400; frame++) {
-      rig.update();
-      fresh.update();
+      rig.update(0);
+      fresh.update(0);
     }
     assert.equal(rig.isInteractive, true);
     assert.ok(rig.camera.position.distanceTo(fresh.camera.position) < 1e-12);
@@ -156,12 +156,12 @@ for (const button of [0, 1, 2]) {
     pointer(surface, 'pointerdown', 100);
     pointer(surface.ownerDocument, 'pointermove', 300);
     assert.equal(changes, disposedChanges);
-    assert.equal(rig.update(), false);
+    assert.equal(rig.update(0), false);
     assert.deepEqual(rig.camera.position, position);
   });
 }
 
-test('drag redraws are separate from interactivity changes', (t) => {
+void test('drag redraws are separate from interactivity changes', (t) => {
   const surface = new Surface();
   let invalidations = 0;
   const interactivity: boolean[] = [];
@@ -185,12 +185,12 @@ test('drag redraws are separate from interactivity changes', (t) => {
   pointer(surface.ownerDocument, 'pointerup', 130);
   assert.deepEqual(interactivity, [false], 'input ending does not end inertia');
   for (let frame = 0; frame < 400; frame++) {
-    rig.update();
+    rig.update(0);
   }
   assert.deepEqual(interactivity, [false, true]);
 });
 
-test('framing publishes one redraw after the final camera pose is ready', (t) => {
+void test('framing publishes one redraw after the final camera pose is ready', (t) => {
   const surface = new Surface();
   const freshSurface = new Surface();
   const fresh = createRig({
@@ -261,7 +261,7 @@ function flightSetup(t: TestContext) {
 
 for (const radius of [0.02, 0.5]) {
   for (const elapsed of [400, 1200]) {
-    test(`manual zoom keeps the assembly inside the depth range after focus radius ${radius} at ${elapsed}ms`, (t) => {
+    void test(`manual zoom keeps the assembly inside the depth range after focus radius ${radius} at ${elapsed}ms`, (t) => {
       const { rig, surface } = flightSetup(t);
       const goal = focusTarget();
       goal.bounds.radius = radius;
@@ -285,7 +285,7 @@ for (const radius of [0.02, 0.5]) {
 
 for (const aspect of [0.25, 4 / 3]) {
   for (const focusTime of [null, 400, 1200]) {
-    test(`zoom stops at visible bounds at aspect ${aspect} after focus ${focusTime}`, (t) => {
+    void test(`zoom stops at visible bounds at aspect ${aspect} after focus ${focusTime}`, (t) => {
       const { rig, surface } = flightSetup(t);
       rig.resize(aspect * 600, 600);
       const overview = new Sphere(new Vector3(), 2);
@@ -335,7 +335,7 @@ for (const aspect of [0.25, 4 / 3]) {
   }
 }
 
-test('framing commits clipping to the projection before the first update', (t) => {
+void test('framing commits clipping to the projection before the first update', (t) => {
   const { rig } = flightSetup(t);
   const bounds = new Sphere(new Vector3(10, -3, 2), 200);
   rig.fitToSphere(bounds);
@@ -346,7 +346,7 @@ test('framing commits clipping to the projection before the first update', (t) =
   }
 });
 
-test('focus is deferred to update, fits a small part, and stops without damping drift', (t) => {
+void test('focus is deferred to update, fits a small part, and stops without damping drift', (t) => {
   const { rig, changes } = flightSetup(t);
   const before = rig.camera.position.clone();
   const goal = focusTarget();
@@ -381,7 +381,7 @@ test('focus is deferred to update, fits a small part, and stops without damping 
   assert.equal(rig.isInteractive, true, 'repeating an attained view needs no excursion');
 });
 
-test('resize continues the flight to a fitted portrait view without extending its deadline', (t) => {
+void test('resize continues the flight to a fitted portrait view without extending its deadline', (t) => {
   const { rig } = flightSetup(t);
   const goal = focusTarget();
   rig.focus(goal);
@@ -404,7 +404,7 @@ test('resize continues the flight to a fitted portrait view without extending it
   assert.equal(rig.isInteractive, true);
 });
 
-test('a hidden viewport pauses elapsed time rather than jumping to the endpoint', (t) => {
+void test('a hidden viewport pauses elapsed time rather than jumping to the endpoint', (t) => {
   const { rig } = flightSetup(t);
   rig.focus(focusTarget());
   rig.update(0);
@@ -418,7 +418,7 @@ test('a hidden viewport pauses elapsed time rather than jumping to the endpoint'
 });
 
 for (const input of ['mouse', 'touch', 'wheel']) {
-  test(`${input} interrupts a flight at its displayed pose and cannot resume it`, (t) => {
+  void test(`${input} interrupts a flight at its displayed pose and cannot resume it`, (t) => {
     const { rig, surface } = flightSetup(t);
     rig.focus(focusTarget());
     rig.update(0);
@@ -458,7 +458,7 @@ for (const input of ['mouse', 'touch', 'wheel']) {
   });
 }
 
-test('an interrupted flight preserves speed on its next frame instead of freezing for a tick', (t) => {
+void test('an interrupted flight preserves speed on its next frame instead of freezing for a tick', (t) => {
   const { rig } = flightSetup(t);
   rig.focus(focusTarget());
   rig.update(0);
@@ -474,7 +474,7 @@ test('an interrupted flight preserves speed on its next frame instead of freezin
   assert.ok(incoming.distanceTo(outgoing) < 0.01);
 });
 
-test('reframing and disposal cancel active flights; central fallback remains finite', (t) => {
+void test('reframing and disposal cancel active flights; central fallback remains finite', (t) => {
   const { rig } = flightSetup(t);
   rig.focus(focusTarget(new Vector3(), null));
   rig.update(0);
@@ -496,7 +496,7 @@ test('reframing and disposal cancel active flights; central fallback remains fin
 });
 
 for (const scale of [1e-4, 15, 1e8]) {
-  test(`repeated focus stays idle at scale ${scale} without hiding an actual view change`, (t) => {
+  void test(`repeated focus stays idle at scale ${scale} without hiding an actual view change`, (t) => {
     const { rig } = flightSetup(t);
     rig.fitToSphere(new Sphere(new Vector3(), scale));
     let seed = 12345;
@@ -526,7 +526,7 @@ for (const scale of [1e-4, 15, 1e8]) {
   });
 }
 
-test('repeated focus tolerates rounding of a small model far from the world origin', (t) => {
+void test('repeated focus tolerates rounding of a small model far from the world origin', (t) => {
   const { rig } = flightSetup(t);
   const center = new Vector3(1e12, -1e12, 1e12);
   rig.fitToSphere(new Sphere(center, 1));
@@ -541,7 +541,7 @@ test('repeated focus tolerates rounding of a small model far from the world orig
 });
 
 for (const scale of [1e-4, 1, 1e8]) {
-  test(`linear speed is judged against view size at scale ${scale}`, (t) => {
+  void test(`linear speed is judged against view size at scale ${scale}`, (t) => {
     const { rig } = flightSetup(t);
     rig.fitToSphere(new Sphere(new Vector3(), scale));
     rig.focus({
@@ -564,7 +564,7 @@ for (const scale of [1e-4, 1, 1e8]) {
     );
   });
 
-  test(`angular rest tolerance does not change with model scale ${scale}`, (t) => {
+  void test(`angular rest tolerance does not change with model scale ${scale}`, (t) => {
     const { rig } = flightSetup(t);
     rig.fitToSphere(new Sphere(new Vector3(), scale));
     const orbit = new Spherical().setFromVector3(rig.camera.position);
@@ -586,3 +586,24 @@ for (const scale of [1e-4, 1, 1e8]) {
     );
   });
 }
+
+void test('numeric navigation never moves the camera between frame updates', () => {
+  const rig = new CameraRig({ invalidate() {}, onInteractivityChange() {} });
+  rig.resize(800, 600);
+  rig.fitToSphere(new Sphere(new Vector3(), 1));
+  const before = rig.camera.position.clone();
+  rig.navigate({ type: 'start' });
+  rig.navigate({ type: 'orbit', x: 0.1, y: 0.05 });
+  rig.navigate({ type: 'end' });
+  assert.deepEqual(rig.camera.position, before);
+  assert.equal(rig.update(0), true);
+  assert.ok(rig.camera.position.distanceTo(before) > 0.01);
+  for (let frame = 1; frame < 500; frame++) {
+    rig.update(frame * 16);
+  }
+  assert.equal(rig.isInteractive, true);
+  const settled = rig.camera.position.clone();
+  assert.equal(rig.update(9000), false);
+  assert.deepEqual(rig.camera.position, settled);
+  rig.dispose();
+});

@@ -9,7 +9,7 @@ import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts'
 
 // Optional local-model check: the SPZ files are deliberately not part of the unit suite.
 const recorded = JSON.parse(
-  await readFile(new URL('../diagnostics/picking/models.json', import.meta.url), 'utf8'),
+  await readFile(new URL('../tests/moto-model.json', import.meta.url), 'utf8'),
 );
 const manifest = {
   parts: recorded.files.map(({ name }) => ({

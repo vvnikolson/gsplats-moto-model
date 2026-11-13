@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
 
-test('descriptors contain accepted fractions, tight gaps, equal stems and boundary values', () => {
+void test('descriptors contain accepted fractions, tight gaps, equal stems and boundary values', () => {
   const settings = new AnnotationSettings();
   for (const patch of [
     { distanceNear: 2.05, distanceFar: 2.1, stemLength: 64.5, maxStemLength: 64.6 },
@@ -24,7 +24,7 @@ test('descriptors contain accepted fractions, tight gaps, equal stems and bounda
   assert.equal(settings.parameterDescriptors.distanceNear.step, 0.1);
 });
 
-test('base validation rejects invalid snapshots without changing descriptors or notifying', () => {
+void test('base validation rejects invalid snapshots without changing descriptors or notifying', () => {
   const settings = new AnnotationSettings();
   const before = settings.parameters,
     descriptors = settings.parameterDescriptors;

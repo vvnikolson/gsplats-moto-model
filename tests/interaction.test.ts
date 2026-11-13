@@ -17,7 +17,7 @@ function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
   element.dispatchEvent(event);
 }
 
-test('pointer moves coalesce into one hover hit per frame; view changes refresh hover', () => {
+void test('pointer moves coalesce into one hover hit per frame; view changes refresh hover', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];
   let calls = 0;
@@ -52,7 +52,7 @@ test('pointer moves coalesce into one hover hit per frame; view changes refresh 
   controller.dispose();
 });
 
-test('leaving clears hover before another surface takes over, without a deferred reset', () => {
+void test('leaving clears hover before another surface takes over, without a deferred reset', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];
   let hovered: MotoPartKey | null = null;
@@ -82,7 +82,7 @@ test('leaving clears hover before another surface takes over, without a deferred
   controller.dispose();
 });
 
-test('click uses its own coordinates and dragging back to the origin is not a click', () => {
+void test('click uses its own coordinates and dragging back to the origin is not a click', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];
   const controller = new InteractionController({
@@ -114,7 +114,7 @@ test('click uses its own coordinates and dragging back to the origin is not a cl
   controller.dispose();
 });
 
-test('cancel, assembly replacement, and disposal discard pending input', () => {
+void test('cancel, assembly replacement, and disposal discard pending input', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];
   let invalidations = 0;
@@ -144,7 +144,7 @@ test('cancel, assembly replacement, and disposal discard pending input', () => {
   assert.deepEqual(events, []);
 });
 
-test('navigation clears hover and defers pointer and viewport queries until the view is stable', () => {
+void test('navigation clears hover and defers pointer and viewport queries until the view is stable', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];
   const positions: number[] = [];
@@ -190,7 +190,7 @@ test('navigation clears hover and defers pointer and viewport queries until the 
   controller.dispose();
 });
 
-test('clicks query their own position even when hover is stale or suspended', () => {
+void test('clicks query their own position even when hover is stale or suspended', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];
   let stable = true;
@@ -230,7 +230,7 @@ test('clicks query their own position even when hover is stale or suspended', ()
 });
 
 for (const part of ['case', null] as const) {
-  test(`hover and click share a fresh ${part ?? 'miss'} only within the current frame`, () => {
+  void test(`hover and click share a fresh ${part ?? 'miss'} only within the current frame`, () => {
     const element = new EventTarget();
     const events: PartPointerEvent<MotoPartKey>[] = [];
     let current: MotoPartKey | null = part;
@@ -262,7 +262,7 @@ for (const part of ['case', null] as const) {
   });
 }
 
-test('suspended pointer input keeps the latest position without requesting render frames', () => {
+void test('suspended pointer input keeps the latest position without requesting render frames', () => {
   const element = new EventTarget();
   let canHover = false;
   let invalidations = 0;
@@ -290,7 +290,7 @@ test('suspended pointer input keeps the latest position without requesting rende
   controller.dispose();
 });
 
-test('disposal from a click subscriber stops the remaining queued queries', () => {
+void test('disposal from a click subscriber stops the remaining queued queries', () => {
   const element = new EventTarget();
   let calls = 0;
   const controller = new InteractionController({

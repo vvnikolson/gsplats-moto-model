@@ -13,8 +13,8 @@ function source(): AnnotationProjector<string> {
   };
 }
 
-test('a reset from a subscriber cannot deliver an old snapshot after the empty snapshot', () => {
-  const controller = new AnnotationController<string>(assert.fail);
+void test('a reset from a subscriber cannot deliver an old snapshot after the empty snapshot', () => {
+  const controller = new AnnotationController<string>((error) => assert.fail(String(error)));
   controller.onAnnotations((snapshot) => {
     if (snapshot.sourceId !== null) {
       controller.reset();
@@ -28,8 +28,8 @@ test('a reset from a subscriber cannot deliver an old snapshot after the empty s
   assert.equal(controller.nextUpdateAt, null);
 });
 
-test('source replacement retires the old snapshot and deadline before any new observation', () => {
-  const controller = new AnnotationController<string>(assert.fail);
+void test('source replacement retires the old snapshot and deadline before any new observation', () => {
+  const controller = new AnnotationController<string>((error) => assert.fail(String(error)));
   const snapshots: AnnotationSnapshot<string>[] = [];
   const deadlines: (number | null)[] = [];
   controller.onAnnotations((snapshot) => {
@@ -54,7 +54,7 @@ test('source replacement retires the old snapshot and deadline before any new ob
   assert.equal(snapshots.at(-1)!.sourceId, second.sourceId);
 });
 
-test('unchanged snapshots update deadlines silently; reset and disposal end publication', () => {
+void test('unchanged snapshots update deadlines silently; reset and disposal end publication', () => {
   const errors: unknown[] = [];
   const controller = new AnnotationController<string>((error) => errors.push(error));
   const projector = source();

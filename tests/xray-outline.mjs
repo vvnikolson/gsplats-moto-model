@@ -26,7 +26,7 @@ import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
 import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
 import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
-import { checkComposite } from './mrt-mask.mjs';
+import { checkComposite } from './composite-reference.mjs';
 import { readRgba16 } from './pyramid-reference.mjs';
 
 function check(condition, message) {

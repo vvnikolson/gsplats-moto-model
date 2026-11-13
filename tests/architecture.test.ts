@@ -13,11 +13,11 @@ const sources = (entries: Record<string, string>) =>
     ]),
   );
 
-test('production sources obey domain, gateway and public-type boundaries', () => {
+void test('production sources obey domain, gateway and public-type boundaries', () => {
   assert.deepEqual(checkArchitecture(root), []);
 });
 
-test('allowed imports work with aliases, relative paths and both Vue script blocks', () => {
+void test('allowed imports work with aliases, relative paths and both Vue script blocks', () => {
   const files = sources({
     'ui/workspace/Positive.vue': `<script lang="ts">import type { ViewerPort } from '@/engine';</script><script setup lang="ts">import { AnnotationSettings } from '../annotations/index.ts';</script>`,
     'engine/positive.ts': `import { CameraFlight } from '../math/index.ts';`,
@@ -317,12 +317,12 @@ for (const [name, file, code, reason] of [
     /must be explicit/,
   ],
 ] as const) {
-  test(`architecture rejects ${name}`, () => {
+  void test(`architecture rejects ${name}`, () => {
     assert.match(checkImports(root, sources({ [file]: code })).join('\n'), reason);
   });
 }
 
-test('a type-only dependency cycle is rejected', () => {
+void test('a type-only dependency cycle is rejected', () => {
   const result = checkImports(
     root,
     sources({
@@ -333,82 +333,71 @@ test('a type-only dependency cycle is rejected', () => {
   assert.ok(result.some((message) => message.includes('Domain cycle')));
 });
 
-test('outline public declarations are allowed but private graph types remain closed', () => {
-  assert.deepEqual(checkTypes(root), []);
+void test('public type policy identifies each violation in one compilation', async (t) => {
   const api = fs.readFileSync('src/engine/index.ts', 'utf8');
-  const files = sources({
-    'engine/index.ts': api + `\nexport type { OutlineGraph } from './outline/contracts.ts';`,
-  });
-  assert.match(checkTypes(root, files).join('\n'), /private type|external type/);
-});
-
-test('annotation DTOs stay public while source and projector capabilities remain private', () => {
-  const api = fs.readFileSync('src/engine/index.ts', 'utf8');
-  const files = sources({
-    'engine/index.ts':
-      api +
-      `\nexport type { AnnotationSourceData, AnnotationProjector } from './annotations/contracts.ts';`,
-  });
-  assert.match(checkTypes(root, files).join('\n'), /private type|external type/);
-});
-
-for (const [name, declaration, reason] of [
-  [
-    'nested graphics alias',
-    `import type { PerspectiveCamera } from 'three/webgpu'; export type Leak = Readonly<{ nested: readonly PerspectiveCamera[] }>;`,
-    /external type/,
-  ],
-  [
-    'inherited graphics type',
-    `import type { PerspectiveCamera } from 'three/webgpu'; export interface Leak extends PerspectiveCamera {}`,
-    /external type|private type|browser types/,
-  ],
-  ['browser alias', `export type Leak = { container: HTMLElement };`, /browser types/],
-  ['any payload', `export interface Leak { payload: any }`, /any is forbidden/],
-  ['unknown payload', `export interface Leak { payload: unknown }`, /unknown is only allowed/],
-  [
-    'generic graphics constraint',
-    `import type { PerspectiveCamera } from 'three/webgpu'; export interface Leak<T extends PerspectiveCamera> { readonly value: T }`,
-    /external type/,
-  ],
-  ['Date in DTO', `export interface Leak { readonly value: Date }`, /plain data/],
-  [
-    'callback in DTO',
-    `export interface Leak { readonly callback: () => void }`,
-    /DTOs cannot contain functions/,
-  ],
-  [
-    'mutable DTO array',
-    `export interface Leak { readonly values: number[] }`,
-    /DTO arrays must be readonly/,
-  ],
-] as const) {
-  test(`public type closure rejects ${name}`, () => {
-    const files = sources({ 'engine/index.ts': declaration });
-    assert.match(checkTypes(root, files).join('\n'), reason);
-  });
-}
-
-test('structural typing cannot smuggle a Three instance into a numerical kernel', () => {
   const bridge = fs.readFileSync('src/engine/runtime.ts', 'utf8');
-  const files = sources({
-    'engine/runtime.ts':
-      bridge +
-      `\nimport { Box3 } from 'three/webgpu';\nimport { includeSplatBounds } from '../math/index.ts';\nincludeSplatBounds([], [], 0, new Box3());`,
-  });
-  assert.match(checkTypes(root, files).join('\n'), /Three.js instances cannot be passed/);
-});
-
-test('a double type assertion cannot hide a numerical boundary violation', () => {
-  const bridge = fs.readFileSync('src/engine/runtime.ts', 'utf8');
-  const files = sources({
-    'engine/runtime.ts':
-      bridge +
-      `
-    import { Box3 } from 'three/webgpu';
-    import { includeSplatBounds, type Bounds3 } from '../math/index.ts';
-    includeSplatBounds([], [], 0, (new Box3() as unknown as Bounds3));
-  `,
-  });
-  assert.match(checkTypes(root, files).join('\n'), /Three.js instances cannot be passed/);
+  const declarations = [
+    "import type { PerspectiveCamera } from 'three/webgpu';",
+    'export type BadNested = Readonly<{ nested: readonly PerspectiveCamera[] }>;',
+    'export interface BadInherited extends PerspectiveCamera {}',
+    'export interface BadDOM { readonly element: HTMLElement }',
+    'export interface BadAny { readonly payload: any }',
+    'export interface BadUnknown { readonly payload: unknown }',
+    'export interface BadGeneric<T extends PerspectiveCamera> { readonly value: T }',
+    'export interface BadDate { readonly value: Date }',
+    'export interface BadCallback { readonly callback: () => void }',
+    'export interface BadArray { readonly values: number[] }',
+    'export interface BadMutable { value: number }',
+    "export type { OutlineGraph } from './outline/contracts.ts';",
+    "export type { AnnotationSourceData, AnnotationProjector } from './annotations/contracts.ts';",
+  ].join('\n');
+  const calls = [
+    "import { Box3 } from 'three/webgpu';",
+    "import { includeSplatBounds, type Bounds3 } from '../math/index.ts';",
+    'function badDirect() { includeSplatBounds([], [], 0, new Box3()); }',
+    'function badAssertion() { includeSplatBounds([], [], 0, (new Box3() as unknown as Bounds3)); }',
+  ].join('\n');
+  const fullBridge = bridge + '\n' + calls;
+  const errors = checkTypes(
+    root,
+    sources({
+      'engine/index.ts': api + '\n' + declarations,
+      'engine/runtime.ts': fullBridge,
+    }),
+  );
+  for (const [symbol, reason] of [
+    ['BadNested', /external type/],
+    ['BadInherited', /external type/],
+    ['BadDOM', /browser types/],
+    ['BadAny', /any is forbidden/],
+    ['BadUnknown', /unknown is only allowed/],
+    ['BadGeneric', /external type/],
+    ['BadDate', /plain data/],
+    ['BadCallback', /DTOs cannot contain functions/],
+    ['BadArray', /DTO arrays must be readonly/],
+    ['BadMutable', /DTO fields must be readonly/],
+    ['OutlineGraph', /private type/],
+    ['AnnotationSourceData', /private type/],
+    ['AnnotationProjector', /private type/],
+  ] as const) {
+    await t.test(symbol, () => {
+      const own = errors.filter(
+        (error) => error.startsWith(symbol + ':') || error.startsWith(symbol + '.'),
+      );
+      assert.match(own.join('\n'), reason);
+    });
+  }
+  for (const name of ['badDirect', 'badAssertion']) {
+    await t.test(name, () => {
+      const line = fullBridge.slice(0, fullBridge.indexOf('function ' + name)).split('\n').length;
+      assert.ok(
+        errors.some(
+          (error) =>
+            error.startsWith('src/engine/runtime.ts:' + line + ':') &&
+            error.includes('Three.js instances cannot be passed'),
+        ),
+        name,
+      );
+    });
+  }
 });
