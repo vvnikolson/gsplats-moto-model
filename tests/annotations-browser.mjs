@@ -180,8 +180,7 @@ export async function runAnnotationsAcceptance() {
     check(viewer.dataset.selectedPart === key, 'Pin activation missed canonical selection.');
     check(
       [...document.querySelectorAll('.parts button')].some(
-        (button) =>
-          button.textContent.trim() === key && button.getAttribute('aria-pressed') === 'true',
+        (button) => button.dataset.part === key && button.getAttribute('aria-pressed') === 'true',
       ),
       'List and pin selection diverged.',
     );

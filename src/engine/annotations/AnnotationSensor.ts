@@ -21,7 +21,7 @@ import {
   type AnnotationSnapshot,
   type AnnotationPart,
   type RegionAnnotation,
-} from './public.ts';
+} from './index.ts';
 
 const SAMPLE_INTERVAL_MS = 50;
 const SAMPLE_BUDGET_MS = 1;

@@ -18,7 +18,7 @@ import { AssemblyLoader, SPZGeometrySource } from '../src/engine/splats/Assembly
 import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
 import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { SplatPickIndex } from '../src/engine/splats/SplatPickIndex.ts';
+import { SplatBVH } from '../src/math/index.ts';
 import type { AssemblyManifest } from '../src/engine/contracts.ts';
 
 const manifest: AssemblyManifest<MotoPartKey> = {
@@ -194,7 +194,7 @@ void test('factory failure releases the merged geometry, texture, and pick index
   const failure = new Error('texture setup failed');
   const geometryDisposals = t.mock.method(BufferGeometry.prototype, 'dispose');
   const textureDisposals = t.mock.method(DataTexture.prototype, 'dispose');
-  const indexDisposals = t.mock.method(SplatPickIndex.prototype, 'dispose');
+  const indexDisposals = t.mock.method(SplatBVH.prototype, 'dispose');
   t.mock.setter(Texture.prototype, 'needsUpdate', () => {
     throw failure;
   });

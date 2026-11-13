@@ -22,6 +22,7 @@ export type ClosedApplicationAPI = [
   Assert<Absent<OutlineControl<'cross4', Cross4Parameters>, 'build'>>,
   Assert<Absent<OutlineAppearance, 'colorNode'>>,
   Assert<Absent<OutlineAppearance, 'hiddenOpacityNode'>>,
+  Assert<Absent<OutlineAppearance, 'compose'>>,
   Assert<Absent<OutlineControls, 'onChange'>>,
   Assert<
     OutlineControl<

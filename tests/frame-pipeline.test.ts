@@ -115,8 +115,6 @@ void test('uniform edits and target resizes reuse the composite root; switching 
   const buildFirst = t.mock.method(first, 'build');
   const buildSecond = t.mock.method(second, 'build');
   const compose = t.mock.method(style, 'compose');
-  const colorNode = style.colorNode;
-  const opacityNode = style.hiddenOpacityNode;
   let invalidations = 0;
   const pipeline = new SplatFramePipeline({
     renderer: fixture.renderer as unknown as WebGPURenderer,
@@ -146,8 +144,6 @@ void test('uniform edits and target resizes reuse the composite root; switching 
   assert.equal(roots[0], roots[1]);
   assert.equal(buildFirst.mock.callCount(), 1);
   assert.equal(compose.mock.callCount(), 1);
-  assert.equal(style.colorNode, colorNode);
-  assert.equal(style.hiddenOpacityNode, opacityNode);
   pipeline.setOutline(second);
   pipeline.render();
   assert.notEqual(roots[2], roots[1]);

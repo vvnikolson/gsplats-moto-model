@@ -1,4 +1,4 @@
-import type { DilationParameters } from '../public.ts';
+import type { DilationParameters } from '../index.ts';
 import { coverageThreshold, validateParameter } from '../parameters.ts';
 import { HalfFloatType, NearestFilter, NoColorSpace, RGBAFormat } from 'three/webgpu';
 import { Fn, Loop, rtt, uniform, vec4 } from 'three/tsl';

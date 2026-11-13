@@ -5,12 +5,11 @@ import {
   type PerspectiveCamera,
   type Vector2,
 } from 'three/webgpu';
-import type { SplatPickQuery } from './SplatPickIndex.ts';
 import type { Ray3 } from '../../math/index.ts';
 import { isSplatCenterDepthVisible } from '../geometry/splatEligibility.ts';
 
 /** One camera-bound query in source coordinates. Clipping applies to splat centers. */
-export class CameraSplatPickQuery implements SplatPickQuery {
+export class CameraSplatPickQuery {
   readonly #camera: PerspectiveCamera;
   readonly #object: Object3D;
   #raycaster = new Raycaster();

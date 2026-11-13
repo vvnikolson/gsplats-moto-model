@@ -3,9 +3,10 @@ import { AssemblyLoader, type SplatGeometrySource } from '../splats/AssemblyLoad
 import { CameraRig } from './CameraRig.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
-import type { OutlineComposition, OutlineFilter } from '../outline/runtime.ts';
+import { OutlineController } from '../outline/OutlineController.ts';
+import type { OutlineControls } from '../outline/index.ts';
 import type { GraphicsRuntime } from '../graphics.ts';
-import { AnnotationController } from '../annotations/runtime.ts';
+import { AnnotationController } from '../annotations/AnnotationController.ts';
 import type { AnnotationSnapshot } from '../annotations/index.ts';
 import type {
   AssemblyManifest,
@@ -25,9 +26,6 @@ export interface SplatViewerOptions {
   readonly viewport: RenderViewport;
   readonly onError?: (error: unknown) => void;
   readonly navigationLimits?: CameraNavigationLimits;
-  /** Reads the canonical selection when the first GPU graph is created. */
-  readonly outline: () => OutlineFilter;
-  readonly outlineComposition: OutlineComposition;
 }
 
 /** Update includes camera/input work; render only draws the current scene state. */
@@ -38,12 +36,13 @@ type FrameWork = 'update' | 'render' | 'observe' | 'sample';
 
 /** Owns scene transactions, GPU resources and the ordered render loop. */
 export class SplatViewer<K extends string> {
+  /** Settings only; GPU graph installation stays inside this viewer. */
+  readonly outlines: OutlineControls;
   readonly #onError: (error: unknown) => void;
   #scene = new THREE.Scene();
   #runtime: GraphicsRuntime | null = null;
   readonly #createRuntime: () => GraphicsRuntime;
-  readonly #getOutline: () => OutlineFilter;
-  readonly #outlineComposition: OutlineComposition;
+  readonly #outline: OutlineController;
   #pixelRatio = 1;
   #resourceRelease: Promise<void> | null = null;
   readonly #lifetime = new AbortController();
@@ -69,22 +68,20 @@ export class SplatViewer<K extends string> {
     this.#annotations = new AnnotationController(this.#onError);
     this.#createRuntime = options.createRuntime;
     this.#loader = new AssemblyLoader(options.geometrySource);
-    this.#getOutline = options.outline;
-    this.#outlineComposition = options.outlineComposition;
+    this.#outline = new OutlineController((filter) => {
+      if (this.#disposed) {
+        throw new Error('Viewer is disposed.');
+      }
+      // Before init only selection changes; afterward installation must succeed before publication.
+      this.#pipeline?.setOutline(filter);
+    });
+    this.outlines = this.#outline.controls;
     this.#rig = new CameraRig({
       limits: options.navigationLimits,
       invalidate: this.#invalidate,
       onInteractivityChange: () => this.#notifyView('navigation'),
     });
     this.#setViewport(options.viewport);
-  }
-
-  /** Installs a graph when ready. The controller remains the sole owner of selection. */
-  replaceOutlineGraph(filter: OutlineFilter): void {
-    if (this.#disposed) {
-      throw new Error('Viewer is disposed.');
-    }
-    this.#pipeline?.setOutline(filter);
   }
 
   /** Starts WebGPU once. Concurrent calls share the same promise, including failures. */
@@ -266,8 +263,8 @@ export class SplatViewer<K extends string> {
       renderer: this.#renderer,
       scene: this.#scene,
       camera: this.#rig.camera,
-      outline: this.#getOutline(),
-      outlineComposition: this.#outlineComposition,
+      outline: this.#outline.filter,
+      outlineComposition: this.#outline.composition,
       invalidate: () => this.#requestRender(),
     });
     await this.#renderer.setAnimationLoop(this.#render);

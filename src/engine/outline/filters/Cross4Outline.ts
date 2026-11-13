@@ -1,4 +1,4 @@
-import type { Cross4Parameters } from '../public.ts';
+import type { Cross4Parameters } from '../index.ts';
 import { coverageThreshold, validateParameter } from '../parameters.ts';
 import { Fn, int, uniform, vec4 } from 'three/tsl';
 import type { ConfigurableOutlineFilter, OutlineGraph, OutlineSource } from '../contracts.ts';

@@ -2,7 +2,7 @@ import { Color, type Node } from 'three/webgpu';
 import { max, mix, uniform, vec4 } from 'three/tsl';
 import { createChangeSignal } from '../../shared/changeSignal.ts';
 import type { OutlineComposition, OutlineGraph } from './contracts.ts';
-import type { OutlineAppearance } from './public.ts';
+import type { OutlineAppearance } from './index.ts';
 
 /** Shared appearance. Changing the filter never changes or duplicates this color. */
 export class OutlineStyle implements OutlineAppearance, OutlineComposition {
@@ -10,9 +10,7 @@ export class OutlineStyle implements OutlineAppearance, OutlineComposition {
   #hiddenOpacity = uniform(0.35);
   #changes = createChangeSignal(console.error);
   readonly onChange = this.#changes.subscribe;
-  readonly colorNode: Node<'vec4'> = vec4(this.#color, 1);
-  /** Stable uniform shared by every filter's composite. */
-  readonly hiddenOpacityNode: Node<'float'> = this.#hiddenOpacity;
+  readonly #colorNode: Node<'vec4'> = vec4(this.#color, 1);
 
   constructor(color = '#00ffff') {
     this.setColor(color);
@@ -30,7 +28,7 @@ export class OutlineStyle implements OutlineAppearance, OutlineComposition {
   compose(color: Node<'vec4'>, graph: OutlineGraph): Node<'vec4'> {
     const channels = graph.coverage.mul(mix(this.#hiddenOpacity, 1, graph.visibility)).toVar();
     // Combine coverage after filtering so overlapping channels never double brightness.
-    return mix(color, this.colorNode, max(channels.x, channels.y));
+    return mix(color, this.#colorNode, max(channels.x, channels.y));
   }
 
   /** Sets hidden contour intensity in [0, 1] without rebuilding the graph. */

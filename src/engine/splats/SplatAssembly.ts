@@ -4,11 +4,8 @@ import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
 import type { HighlightState } from '../contracts.ts';
 import type { PartFocusTarget } from '../core/CameraRig.ts';
 import type { PerspectiveCamera } from 'three/webgpu';
-import {
-  createAnnotationProjector,
-  type AnnotationProjector,
-  type OwnedAnnotationProjector,
-} from '../annotations/runtime.ts';
+import { createAnnotationProjector } from '../annotations/AnnotationSensor.ts';
+import type { AnnotationProjector, OwnedAnnotationProjector } from '../annotations/contracts.ts';
 import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
@@ -96,7 +93,10 @@ export class SplatAssembly<K extends string> {
     }
 
     this.#pickQuery.setFromCamera(ndc);
-    const hit = this.#compiled.pickIndex.firstHit(this.#pickQuery);
+    const hit = this.#compiled.pickIndex.firstHit(
+      this.#pickQuery.ray,
+      this.#pickQuery.containsCenter,
+    );
     // Noninteractive hits still occlude parts on the far side.
     return hit === null ? null : this.#compiled.partKeyAt(hit);
   }

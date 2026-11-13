@@ -13,15 +13,5 @@ export { resolveViewerDiagnostics } from './threeInspector.ts';
 export const createCanvasViewer: CanvasViewerFactory = <K extends string>(
   options: CanvasViewerOptions,
 ): CanvasViewerPort<K> => {
-  const viewer = new CanvasViewer<K>(options);
-  return Object.freeze({
-    outlines: viewer.outlines,
-    init: () => viewer.init(),
-    loadAssembly: (manifest) => viewer.loadAssembly(manifest),
-    setHighlightedParts: (state) => viewer.setHighlightedParts(state),
-    focusPart: (key) => viewer.focusPart(key),
-    onAnnotations: (callback) => viewer.onAnnotations(callback),
-    onPartPointerEvent: (callback) => viewer.onPartPointerEvent(callback),
-    dispose: () => viewer.dispose(),
-  } satisfies CanvasViewerPort<K>);
+  return Object.freeze(new CanvasViewer<K>(options));
 };

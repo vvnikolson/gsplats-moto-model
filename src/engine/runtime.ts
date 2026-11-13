@@ -8,7 +8,6 @@ import type {
 import type { ViewerPort } from './ports.ts';
 import type { SplatViewerOptions } from './core/SplatViewer.ts';
 import { SplatViewer } from './core/SplatViewer.ts';
-import { OutlineController } from './outline/runtime.ts';
 import { ColorManagement, SRGBColorSpace } from 'three/webgpu';
 
 export type { GraphicsRuntime } from './graphics.ts';
@@ -25,35 +24,9 @@ export interface HostEngine<K extends string> extends ViewerPort<K> {
   onViewChange(callback: (change: ViewChange) => void): UnsubscribeFn;
 }
 
-/** Runtime dependencies. Outline implementations are composed inside the engine. */
-export type HostViewerOptions = Omit<SplatViewerOptions, 'outline' | 'outlineComposition'>;
-
-/** Returns a closed host capability instead of exposing the implementation instance. */
-export function createSplatViewer<K extends string>(options: HostViewerOptions): HostEngine<K> {
+/** Sets the color policy before construction and exposes only host commands. */
+export function createSplatViewer<K extends string>(options: SplatViewerOptions): HostEngine<K> {
   // Configure color before uniforms, including parameter edits made before init().
   ColorManagement.workingColorSpace = SRGBColorSpace;
-  const outline = new OutlineController((filter) => viewer.replaceOutlineGraph(filter));
-  const viewer = new SplatViewer<K>({
-    ...options,
-    outline: () => outline.filter,
-    outlineComposition: outline.composition,
-  });
-  return Object.freeze({
-    outlines: outline.controls,
-    get isInteractive() {
-      return viewer.isInteractive;
-    },
-    init: () => viewer.init(),
-    loadAssembly: (manifest) => viewer.loadAssembly(manifest),
-    setHighlightedParts: (state) => viewer.setHighlightedParts(state),
-    focusPart: (key) => viewer.focusPart(key),
-    onAnnotations: (callback) => viewer.onAnnotations(callback),
-    dispose: () => viewer.dispose(),
-    navigate: (command) => viewer.navigate(command),
-    resize: (viewport) => viewer.resize(viewport),
-    pick: (ndc) => viewer.pick(ndc),
-    requestFrame: () => viewer.requestFrame(),
-    onFrame: (callback) => viewer.onFrame(callback),
-    onViewChange: (callback) => viewer.onViewChange(callback),
-  } satisfies HostEngine<K>);
+  return Object.freeze(new SplatViewer<K>(options));
 }

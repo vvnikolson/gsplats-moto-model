@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BufferAttribute, BufferGeometry, Euler, Matrix4, Raycaster, Vector3 } from 'three/webgpu';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { SplatPickQuery } from '../src/engine/splats/SplatPickIndex.ts';
+import type { SplatBVH } from '../src/math/index.ts';
 
 import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
 import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
@@ -16,28 +16,28 @@ function compileSource(geometry: BufferGeometry) {
 }
 
 /** Independent center-depth slab, aligned with an arbitrary test ray. */
-function query(raycaster: Raycaster): SplatPickQuery {
-  return {
-    ray: raycaster.ray,
-    containsCenter(x, y, z) {
+function query(raycaster: Raycaster): Parameters<SplatBVH['firstHit']> {
+  return [
+    raycaster.ray,
+    (x, y, z) => {
       const origin = raycaster.ray.origin,
         direction = raycaster.ray.direction;
       const depth =
         (x - origin.x) * direction.x + (y - origin.y) * direction.y + (z - origin.z) * direction.z;
       return depth >= raycaster.near && depth <= raycaster.far;
     },
-  };
+  ];
 }
 
 function nativeHit(native: GaussianSplat, raycaster: Raycaster): number | null {
-  const volume = query(raycaster);
+  const [, containsCenter] = query(raycaster);
   const ray = new Raycaster(raycaster.ray.origin, raycaster.ray.direction);
   const positions = native.splatGeometry.getAttribute('position');
   return (
     ray
       .intersectObject(native, false)
       .find((hit) =>
-        volume.containsCenter(
+        containsCenter(
           positions.getX(hit.index!),
           positions.getY(hit.index!),
           positions.getZ(hit.index!),
@@ -128,7 +128,7 @@ void test('BVH matches native ellipsoid hits for seeded rays, flat splats, and c
       sample % 7 === 0 ? random() * 15 : Infinity,
     );
     const expected = nativeHit(native, ray);
-    assert.equal(index.firstHit(query(ray)), expected, `ray ${sample}`);
+    assert.equal(index.firstHit(...query(ray)), expected, `ray ${sample}`);
     if (expected !== null) {
       hits++;
     }
@@ -156,12 +156,12 @@ void test('parallel rays, tangent hits, inside origins, and stable ties survive 
     new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1), 0, 4),
   ];
   for (const ray of rays) {
-    assert.equal(index.firstHit(query(ray)), nativeHit(native, ray));
+    assert.equal(index.firstHit(...query(ray)), nativeHit(native, ray));
   }
-  assert.equal(index.firstHit(query(rays[0]!)), 0);
+  assert.equal(index.firstHit(...query(rays[0]!)), 0);
   indexAssembly.dispose();
   indexAssembly.dispose();
-  assert.equal(index.firstHit(query(rays[0]!)), null);
+  assert.equal(index.firstHit(...query(rays[0]!)), null);
   native.geometry.dispose();
   native.material.dispose();
   source.dispose();
@@ -172,7 +172,7 @@ void test('faint and zero-size splats never enter the acceleration structure', (
   const denseIndexAssembly = compileSource(dense);
   const denseIndex = denseIndexAssembly.pickIndex;
   assert.equal(
-    denseIndex.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
+    denseIndex.firstHit(...query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
     1,
   );
   denseIndexAssembly.dispose();
@@ -181,7 +181,7 @@ void test('faint and zero-size splats never enter the acceleration structure', (
   const indexAssembly = compileSource(source);
   const index = indexAssembly.pickIndex;
   assert.equal(
-    index.firstHit(query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
+    index.firstHit(...query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))),
     null,
   );
   indexAssembly.dispose();
@@ -196,9 +196,9 @@ void test('a localized query tests a bounded set of candidates instead of scanni
   const source = geometry(positions);
   const indexAssembly = compileSource(source);
   const index = indexAssembly.pickIndex;
-  const volume = query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)));
-  const containsCenter = t.mock.method(volume, 'containsCenter');
-  assert.equal(index.firstHit(volume), 0);
+  const [ray, filter] = query(new Raycaster(new Vector3(0, 0, 5), new Vector3(0, 0, -1)));
+  const containsCenter = t.mock.fn(filter);
+  assert.equal(index.firstHit(ray, containsCenter), 0);
   const candidates = containsCenter.mock.calls.length;
   assert.ok(candidates > 0 && candidates <= 64, `tested ${candidates} candidate centers`);
   indexAssembly.dispose();
@@ -234,6 +234,6 @@ void test('normalized source attributes retain native ellipsoid hits at the nume
     new Raycaster(new Vector3(0, 0, -5), new Vector3(0, 0, 1)),
     new Raycaster(new Vector3(2, 0, 5), new Vector3(0, 0, -1)),
   ]) {
-    assert.equal(index.firstHit(query(ray)), nativeHit(native, ray));
+    assert.equal(index.firstHit(...query(ray)), nativeHit(native, ray));
   }
 });

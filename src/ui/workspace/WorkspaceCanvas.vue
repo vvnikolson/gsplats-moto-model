@@ -1,16 +1,10 @@
 <script setup vapor lang="ts" generic="K extends string">
 import { computed, useTemplateRef } from 'vue';
-import type {
-  AssemblyManifest,
-  CameraNavigationLimits,
-  HighlightState,
-  PartPointerEvent,
-} from '@/engine/index.ts';
+import type { AssemblyManifest, CameraNavigationLimits } from '@/engine/index.ts';
 import type { CanvasViewerFactory, ViewerDiagnostics } from '@/workspace/index.ts';
 import { AnnotationsOverlay, AnnotationSettings } from '../annotations/index.ts';
 import { bindSettingsInspector } from './settingsInspectorActivation.ts';
 import { useCanvasViewer } from './useCanvasViewer.ts';
-import { usePartInteraction } from './usePartInteraction.ts';
 import { useHudViewport } from './useHudViewport.ts';
 
 const props = defineProps<{
@@ -23,19 +17,14 @@ const props = defineProps<{
 const container = useTemplateRef<HTMLElement>('container');
 const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
 const annotationSettings = new AnnotationSettings();
-const host = useCanvasViewer<K>({
+const { snapshot, loadError, highlights, setHover, activatePart } = useCanvasViewer<K>({
   container: () => container.value,
   createViewer: props.createViewer,
   manifest: () => props.manifest,
-  highlights: (): HighlightState<K> => interaction.highlights.value,
-  onPartPointerEvent,
   navigationLimits: props.navigationLimits,
   diagnostics: props.diagnostics,
   mountTools: (outlines) => bindSettingsInspector(outlines, annotationSettings),
 });
-const interaction = usePartInteraction<K>(host.focusPart);
-const { highlights, setHover, activatePart } = interaction;
-const { snapshot, loadError } = host;
 const viewport = useHudViewport(
   () => container.value,
   () => [partsPanel.value],
@@ -44,14 +33,6 @@ const interactiveParts = computed(() => props.manifest.parts.filter((part) => pa
 const annotationParts = computed(() =>
   interactiveParts.value.map((part) => ({ key: part.key, label: props.labels[part.key] })),
 );
-
-function onPartPointerEvent(event: PartPointerEvent<K>): void {
-  if (event.type === 'hover') {
-    setHover('scene', event.partKey);
-  } else {
-    activatePart(event.partKey);
-  }
-}
 </script>
 
 <template>
@@ -80,12 +61,13 @@ function onPartPointerEvent(event: PartPointerEvent<K>): void {
         v-for="part in interactiveParts"
         :key="part.key"
         type="button"
+        :data-part="part.key"
         :aria-pressed="highlights.selected === part.key"
         @pointerenter="setHover('list', part.key)"
         @pointerleave="setHover('list', null)"
         @click="activatePart(part.key)"
       >
-        {{ part.key }}
+        {{ props.labels[part.key] }}
       </button>
     </nav>
   </main>

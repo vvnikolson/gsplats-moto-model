@@ -1,5 +1,5 @@
 import type { UnsubscribeFn } from '../contracts.ts';
-import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from './public.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from './index.ts';
 import type { AnnotationObservation, AnnotationProjector } from './contracts.ts';
 
 /** One committed publication. Snapshot and deadline always change together. */

@@ -6,7 +6,7 @@ import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
 import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
 import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
-import { OutlineController } from '../src/engine/outline/runtime.ts';
+import { OutlineController } from '../src/engine/outline/OutlineController.ts';
 
 void test('selection subscribers isolate failures, deduplicate listeners and allow repeated unsubscribe', (t) => {
   const report = t.mock.method(console, 'error', () => {});
@@ -187,14 +187,12 @@ void test('DoG graphs own five sized targets and borrow source masks', (t) => {
   assert.equal(dispose.mock.callCount(), 0);
 });
 
-void test('style retains its node, validates hex input and publishes actual changes once', () => {
+void test('style validates hex input and publishes actual changes once', () => {
   const style = new OutlineStyle();
-  const node = style.colorNode;
   const colors: string[] = [];
   const unsubscribe = style.onChange(() => colors.push(style.color));
   style.setColor('#808080');
   style.setColor('#808080');
-  assert.equal(style.colorNode, node);
   assert.deepEqual(colors, ['#808080']);
   for (const color of ['red', '#xyzxyz', '#fff', '808080']) {
     assert.throws(() => style.setColor(color), TypeError);
@@ -208,7 +206,6 @@ void test('style retains its node, validates hex input and publishes actual chan
 
 void test('hidden opacity validates before publishing one uniform change', () => {
   const style = new OutlineStyle();
-  const node = style.hiddenOpacityNode;
   let changes = 0;
   style.onChange(() => changes++);
   assert.equal(style.hiddenOpacity, 0.35);
@@ -222,7 +219,6 @@ void test('hidden opacity validates before publishing one uniform change', () =>
   style.setHiddenOpacity(0);
   assert.equal(changes, 1);
   assert.equal(style.hiddenOpacity, 0);
-  assert.equal(style.hiddenOpacityNode, node);
 });
 
 void test('each dilation graph owns its RTT and material, but borrows the source texture', (t) => {
@@ -262,6 +258,8 @@ void test('outline capabilities expose only configuration and retain settings ac
   assert.equal('build' in controls.cross4, false);
   assert.equal('colorNode' in controls.appearance, false);
   assert.equal('hiddenOpacityNode' in controls.appearance, false);
+  assert.equal('compose' in controls.appearance, false);
+  assert.ok(Object.isFrozen(controls.appearance));
   controls.cross4.configure({ threshold: 0.7 });
   controls.select('dilation');
   controls.select('cross4');
@@ -295,7 +293,8 @@ void test('outline selection, parameter and appearance notifications stay indepe
   controls.appearance.onChange(() => appearance++);
   assert.equal('onChange' in controls, false);
   assert.equal('colorNode' in controller.composition, false);
-  assert.equal('setColor' in controller.composition, false);
+  assert.equal('hiddenOpacityNode' in controller.composition, false);
+  assert.ok(Object.isFrozen(controller.composition));
   controls.cross4.configure({ threshold: 0.65 });
   controls.appearance.setColor('#ff8800');
   controls.appearance.setHiddenOpacity(0.5);

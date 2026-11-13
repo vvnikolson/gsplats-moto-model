@@ -1,4 +1,4 @@
-import type { ParameterDescriptors, PyramidDoGParameters } from '../public.ts';
+import type { ParameterDescriptors, PyramidDoGParameters } from '../index.ts';
 import { validateParameter } from '../parameters.ts';
 import {
   ClampToEdgeWrapping,

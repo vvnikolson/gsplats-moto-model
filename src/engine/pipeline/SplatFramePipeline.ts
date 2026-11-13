@@ -26,7 +26,7 @@ import type {
   OutlineFilter,
   OutlineGraph,
   OutlineSource,
-} from '../outline/runtime.ts';
+} from '../outline/contracts.ts';
 
 /** Fixed dependencies for the scene pass and highlight composite. */
 export interface SplatFramePipelineOptions {

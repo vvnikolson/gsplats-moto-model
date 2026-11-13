@@ -4,6 +4,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   ColorManagement,
+  LinearSRGBColorSpace,
   SRGBColorSpace,
   Vector2,
   type WebGPURenderer,
@@ -16,7 +17,6 @@ import { createSplatViewer } from '../src/engine/runtime.ts';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { AnnotationSensor } from '../src/engine/annotations/AnnotationSensor.ts';
-import { Cross4Outline } from '../src/engine/outline/filters/Cross4Outline.ts';
 import { SeparableDilationOutline } from '../src/engine/outline/filters/SeparableDilationOutline.ts';
 import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
 import {
@@ -88,8 +88,6 @@ function setup(t: TestContext) {
     }),
   };
   const source = { load: t.mock.fn(async (_url: string, _signal: AbortSignal) => geometry()) };
-  const outline = new Cross4Outline(),
-    style = new OutlineStyle();
   const createRuntime = t.mock.fn(() => runtime);
   const onError = t.mock.fn();
   const viewer = new SplatViewer<string>({
@@ -97,8 +95,6 @@ function setup(t: TestContext) {
     geometrySource: source,
     onError,
     viewport: { width: 800, height: 600, pixelRatio: 1 },
-    outline: () => outline,
-    outlineComposition: style,
   });
   const draw = t.mock.method(SplatFramePipeline.prototype, 'render', () => {});
   const dispose = t.mock.method(viewer, 'dispose');
@@ -112,8 +108,8 @@ function setup(t: TestContext) {
     renderer,
     runtime,
     source,
-    outline,
-    style,
+    outline: viewer.outlines.cross4,
+    style: viewer.outlines.appearance,
     createRuntime,
     onError,
     draw,
@@ -527,22 +523,29 @@ void test('outline replacement detaches old changes and retains the installed gr
   const { viewer, outline, frame, draw } = setup(t);
   await viewer.init();
   frame();
-  const next = new SeparableDilationOutline();
-  const build = t.mock.method(next, 'build', () => {
+  let selections = 0;
+  viewer.outlines.onSelectionChange(() => selections++);
+  const build = t.mock.method(SeparableDilationOutline.prototype, 'build', () => {
     throw new Error('candidate failed');
   });
-  assert.throws(() => viewer.replaceOutlineGraph(next), /candidate failed/);
+  assert.throws(() => viewer.outlines.select('dilation'), /candidate failed/);
+  assert.equal(viewer.outlines.selected, 'cross4');
+  assert.equal(selections, 0);
   outline.configure({ threshold: 0.7 });
   frame(16);
   assert.equal(draw.mock.callCount(), 2);
   build.mock.restore();
-  viewer.replaceOutlineGraph(next);
+  viewer.outlines.select('dilation');
+  assert.equal(viewer.outlines.selected, 'dilation');
+  assert.equal(selections, 1);
   frame(32);
   outline.configure({ threshold: 0.8 });
   frame(48);
   assert.equal(draw.mock.callCount(), 3);
   await viewer.dispose();
-  assert.throws(() => viewer.replaceOutlineGraph(outline), /disposed/);
+  assert.throws(() => viewer.outlines.select('cross4'), /disposed/);
+  assert.equal(viewer.outlines.selected, 'dilation');
+  assert.equal(selections, 1);
 });
 
 void test('pipeline cleanup executes before its injected failure and runtime cleanup still completes', async (t) => {
@@ -603,6 +606,17 @@ void test('public composition sets color policy before pre-init outline configur
   t.after(() => {
     ColorManagement.workingColorSpace = previous;
   });
+  ColorManagement.workingColorSpace = LinearSRGBColorSpace;
+  // eslint-disable-next-line typescript/unbound-method -- called with the actual style below.
+  const setColor = OutlineStyle.prototype.setColor;
+  const configureColor = t.mock.method(
+    OutlineStyle.prototype,
+    'setColor',
+    function (this: OutlineStyle, color: string) {
+      assert.equal(ColorManagement.workingColorSpace, SRGBColorSpace);
+      setColor.call(this, color);
+    },
+  );
   const viewer = createSplatViewer({
     createRuntime() {
       throw new Error('Unexpected runtime');
@@ -615,6 +629,11 @@ void test('public composition sets color policy before pre-init outline configur
     viewport: { width: 800, height: 600, pixelRatio: 1 },
   });
   assert.equal(ColorManagement.workingColorSpace, SRGBColorSpace);
+  assert.equal(configureColor.mock.callCount(), 1, 'the policy must precede style construction');
+  assert.ok(Object.isFrozen(viewer));
+  assert.equal('replaceOutlineGraph' in viewer, false);
+  assert.equal('compose' in viewer.outlines.appearance, false);
+  assert.equal(viewer.outlines.appearance.color, '#00ffff');
   viewer.outlines.appearance.setColor('#123456');
   viewer.outlines.select('pyramid-dog');
   assert.equal(viewer.outlines.appearance.color, '#123456');

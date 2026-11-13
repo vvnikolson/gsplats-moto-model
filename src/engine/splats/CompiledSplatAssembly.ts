@@ -11,9 +11,9 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyTransform } from '../contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
-import { SplatPickIndex } from './SplatPickIndex.ts';
-import { compileAnnotationSource, type AnnotationSourceData } from '../annotations/runtime.ts';
-import { includeSplatBounds } from '../../math/index.ts';
+import { compileAnnotationSource } from '../annotations/CompiledAnnotationSource.ts';
+import type { AnnotationSourceData } from '../annotations/contracts.ts';
+import { includeSplatBounds, SplatBVH } from '../../math/index.ts';
 import { isPickableSplat } from '../geometry/splatEligibility.ts';
 import { numericAttribute } from '../geometry/numericAttribute.ts';
 
@@ -23,14 +23,14 @@ interface CompiledSplatAssemblyResources<K extends string> {
   readonly partIdLookup: DataTexture;
   readonly rootTransform: AssemblyTransform;
   readonly parts: PartRegistry<K>;
-  readonly pickIndex: SplatPickIndex;
+  readonly pickIndex: SplatBVH;
   readonly localBounds: Sphere;
   readonly partBounds: ReadonlyMap<K, Sphere>;
   readonly annotations: AnnotationSourceData<K>;
 }
 
 /**
- * Owns merged source geometry and its ID texture. Consumers must not mutate either.
+ * Owns merged source geometry, its ID texture and CPU BVH. Consumers borrow them.
  * Source indices stay stable; the renderer sorts a separate permutation of them.
  */
 export class CompiledSplatAssembly<K extends string> {
@@ -39,7 +39,8 @@ export class CompiledSplatAssembly<K extends string> {
   readonly partIdLookup: DataTexture;
   readonly rootTransform: AssemblyTransform;
   readonly parts: PartRegistry<K>;
-  readonly pickIndex: SplatPickIndex;
+  /** Borrows source buffers and must be released before the merged geometry. */
+  readonly pickIndex: SplatBVH;
   readonly #localBounds: Sphere;
   readonly #partBounds: ReadonlyMap<K, Sphere>;
   readonly annotations: AnnotationSourceData<K>;
@@ -142,7 +143,7 @@ export function compileSplatAssembly<K extends string>(
   if (!mergedGeometry) {
     throw new Error('Assembly parts have incompatible splat attributes.');
   }
-  let pickIndex: SplatPickIndex | undefined;
+  let pickIndex: SplatBVH | undefined;
   let partIdLookup: DataTexture | undefined;
   try {
     const positions = numericAttribute(mergedGeometry.getAttribute('position') as BufferAttribute);
@@ -158,7 +159,7 @@ export function compileSplatAssembly<K extends string>(
         indices[eligible++] = index;
       }
     }
-    pickIndex = new SplatPickIndex(positions, covariances, indices.subarray(0, eligible));
+    pickIndex = new SplatBVH(positions, covariances, indices.subarray(0, eligible));
     // CPU picking and the texture share these exact bytes; no geometry attribute is needed.
     // Three's WebGPU backend supports byte RedFormat, not byte RedIntegerFormat.
     partIdLookup = new DataTexture(partIds, width, height, RedFormat, UnsignedByteType);

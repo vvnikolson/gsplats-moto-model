@@ -1,6 +1,6 @@
 import type { BufferGeometry, Sphere, Vector3 } from 'three/webgpu';
 import type { Bounds3 } from '../../math/index.ts';
-import type { AnnotationSnapshot } from './public.ts';
+import type { AnnotationSnapshot } from './index.ts';
 
 /** Source geometry in assembly order. Downloads and GPU resources stay outside annotations. */
 export interface AnnotationSourcePart<K extends string> {

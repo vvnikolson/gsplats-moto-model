@@ -27,30 +27,79 @@ export async function runWorkspaceChecks() {
       rootTransform: { rotation: [0, 0, 0] },
     },
     labels: { a: 'Part A', b: 'Part B' },
-    createViewer: () => fake.createViewer,
+    createViewer: () => (options) => {
+      const viewer = fake.createViewer(options);
+      return {
+        ...viewer,
+        focusPart(key) {
+          check(fake.highlights.at(-1).selected === key, 'Focus ran before the highlight commit.');
+          viewer.focusPart(key);
+        },
+      };
+    },
   });
   try {
     app.mount('#app');
     await until(() => document.querySelector('.spatial-pin button:not(:disabled)'));
     const host = document.querySelector('.viewer');
-    const list = document.querySelector('.parts button');
+    const list = document.querySelector('.parts button[data-part="a"]');
+    check(
+      list.textContent.trim() === 'Part A',
+      'List must display the label instead of the source key.',
+    );
     fake.emit({ type: 'hover', partKey: 'b' });
     check(
       fake.highlights.at(-1).hovered === 'b',
       'Scene hover did not reach the real synchronous Vue bridge.',
     );
     list.dispatchEvent(new PointerEvent('pointerenter'));
+    check(fake.highlights.at(-1).hovered === 'a', 'List hover waited for a Vue render turn.');
     await nextTick();
     check(host.dataset.hoveredPart === 'a', 'List hover must override scene hover.');
+    await until(() => document.querySelector('.spatial-pin button[data-part="b"]:not(:disabled)'));
+    const hoverPin = document.querySelector('.spatial-pin button[data-part="b"]');
+    hoverPin.dispatchEvent(new PointerEvent('pointerenter'));
+    check(
+      fake.highlights.at(-1).hovered === 'b',
+      'Annotation hover must override list hover immediately.',
+    );
+    fake.emit({ type: 'hover', partKey: 'a' });
+    check(fake.highlights.at(-1).hovered === 'b', 'Scene hover overrode an active annotation.');
+    await nextTick();
+    check(host.dataset.hoveredPart === 'b', 'Annotation hover did not reach the UI.');
+    hoverPin.dispatchEvent(new PointerEvent('pointerleave'));
+    check(
+      fake.highlights.at(-1).hovered === 'a',
+      'Leaving annotation must restore list hover immediately.',
+    );
+    fake.emit({ type: 'hover', partKey: 'b' });
     list.dispatchEvent(new PointerEvent('pointerleave'));
+    check(
+      fake.highlights.at(-1).hovered === 'b',
+      'Leaving list must restore the latest scene hover.',
+    );
     await nextTick();
     check(host.dataset.hoveredPart === 'b', 'Leaving the list must restore scene hover.');
     list.click();
+    check(fake.highlights.at(-1).selected === 'a', 'List selection waited for a Vue render turn.');
     await nextTick();
     check(
       host.dataset.selectedPart === 'a' && fake.focused.at(-1) === 'a',
       'List activation did not use the canonical command.',
     );
+    const focusCount = fake.focused.length;
+    list.click();
+    check(
+      fake.focused.length === focusCount + 1 && fake.focused.at(-1) === 'a',
+      'Repeated activation did not refocus the selected part.',
+    );
+    fake.emit({ type: 'click', partKey: null });
+    check(
+      fake.highlights.at(-1).selected === null,
+      'Empty scene click did not clear selection immediately.',
+    );
+    check(fake.highlights.at(-1).hovered === 'b', 'Clearing selection changed hover.');
+    check(fake.focused.length === focusCount + 1, 'Empty scene click focused the camera.');
     fake.emit({ type: 'click', partKey: 'b' });
     check(fake.highlights.at(-1).selected === 'b', 'Scene selection waited for a Vue render turn.');
     await nextTick();
@@ -76,5 +125,12 @@ export async function runWorkspaceChecks() {
   } finally {
     app.unmount();
     check(fake.disposals === 1, 'UI unmount must dispose its host exactly once.');
+    const publications = fake.highlights.length;
+    fake.emit({ type: 'hover', partKey: 'a' });
+    fake.emit({ type: 'click', partKey: 'a' });
+    check(
+      fake.highlights.length === publications,
+      'Retired scene events reached the unmounted UI.',
+    );
   }
 }

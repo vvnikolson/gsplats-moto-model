@@ -1,4 +1,4 @@
-import type { ParameterDescriptor } from './public.ts';
+import type { ParameterDescriptor } from './index.ts';
 
 /** Cross and square dilation use the same mask cutoff. */
 export const coverageThreshold: ParameterDescriptor = Object.freeze({
