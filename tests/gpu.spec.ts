@@ -45,7 +45,7 @@ test.afterAll(async () => {
       const renderer = window.gpuRenderer;
       if (renderer?.hasInitialized()) {
         await renderer.setAnimationLoop(null);
-        // Three 0.186.1 awaits backend.dispose(), which destroys its owned GPUDevice.
+        // Await backend disposal before another test acquires its GPU device.
         await renderer.dispose();
       }
     });

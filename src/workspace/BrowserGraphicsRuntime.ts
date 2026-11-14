@@ -85,7 +85,7 @@ export class BrowserGraphicsRuntime implements GraphicsRuntime {
     if (this.#initPromise) {
       await Promise.allSettled([this.#initPromise]);
     }
-    // In this Three version, disposing an uninitialized renderer starts GPU init.
+    // Skip failed initialization: Three's dispose() would await its rejected init promise again.
     if (this.renderer.hasInitialized()) {
       await this.renderer.dispose();
     }

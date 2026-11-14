@@ -1,24 +1,22 @@
 import { DataUtils, RGFormat, RedFormat } from 'three/webgpu';
 
-/** Decodes RGBA16F captures, including the backend's padded rows. */
+/** Expands tightly packed R/RG/RGBA16F readback into RGBA floats. */
 export async function readRgba16(renderer, target, attachment = 0) {
   const { width, height } = target;
   const data = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height, attachment);
   const format = target.textures[attachment].format;
   const channels = format === RGFormat ? 2 : format === RedFormat ? 1 : 4;
-  const stride = Math.ceil((width * channels * 2) / 256) * 128;
+  if (data.length !== width * height * channels) {
+    throw new Error(
+      `Expected tightly packed ${width}×${height} readback with ${channels} channels.`,
+    );
+  }
   return Float32Array.from({ length: width * height * 4 }, (_, i) => {
     const channel = i % 4;
     if (channel >= channels) {
       return channel === 3 ? 1 : 0;
     }
-    return DataUtils.fromHalfFloat(
-      data[
-        Math.floor(i / (width * 4)) * stride +
-          Math.floor((i % (width * 4)) / 4) * channels +
-          channel
-      ],
-    );
+    return DataUtils.fromHalfFloat(data[Math.floor(i / 4) * channels + channel]);
   });
 }
 

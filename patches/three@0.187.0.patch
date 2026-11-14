@@ -1,8 +1,8 @@
 diff --git a/examples/jsm/objects/GaussianSplat.js b/examples/jsm/objects/GaussianSplat.js
-index 06d37fe6af583cf8cbdf8bd93565403bc3b94691..13c06d8c36d47ffebac7eceb48278ec5d312a981 100644
+index bb7af2e..90e9478 100644
 --- a/examples/jsm/objects/GaussianSplat.js
 +++ b/examples/jsm/objects/GaussianSplat.js
-@@ -144,6 +144,14 @@ class GaussianSplat extends Mesh {
+@@ -145,6 +145,14 @@ class GaussianSplat extends Mesh {
  		 */
  		this.splatGeometry = splatGeometry;
  
@@ -17,7 +17,7 @@ index 06d37fe6af583cf8cbdf8bd93565403bc3b94691..13c06d8c36d47ffebac7eceb48278ec5
  		/**
  		 * The bounding box of the splats. Can be computed via {@link GaussianSplat#computeBoundingBox}.
  		 *
-@@ -878,12 +886,14 @@ function createSphericalHarmonicsComputeNode( buffers, localCameraPosition ) {
+@@ -879,12 +887,14 @@ function createSphericalHarmonicsComputeNode( buffers, localCameraPosition ) {
  
  function createMaterialNodes( buffers, sort, localCameraPosition ) {
  
@@ -33,7 +33,7 @@ index 06d37fe6af583cf8cbdf8bd93565403bc3b94691..13c06d8c36d47ffebac7eceb48278ec5
  		const center = buffers.centerRead.element( splatIndex ).xyz.toVar( 'center' );
  		const covA = buffers.covarianceARead.element( splatIndex ).toVar( 'covA' );
  		const covB = buffers.covarianceBRead.element( splatIndex ).toVar( 'covB' );
-@@ -1017,7 +1027,7 @@ function createMaterialNodes( buffers, sort, localCameraPosition ) {
+@@ -1018,7 +1028,7 @@ function createMaterialNodes( buffers, sort, localCameraPosition ) {
  
  	} )();
  
