@@ -4,6 +4,7 @@ import { MathUtils, Sphere, Spherical, Vector3 } from 'three/webgpu';
 import { CameraRig, type CameraRigOptions } from '../src/engine/core/CameraRig.ts';
 import type { PartFocusTarget } from '../src/engine/core/CameraRig.ts';
 import { CanvasNavigation } from '../src/workspace/CanvasNavigation.ts';
+import type { CameraPose } from '../src/engine/index.ts';
 
 /** Browser surface only; camera motion runs through the real numeric navigation commands. */
 class Surface extends EventTarget {
@@ -31,9 +32,9 @@ function createRig({
   );
   const fit = rig.fitToSphere.bind(rig),
     dispose = rig.dispose.bind(rig);
-  rig.fitToSphere = (bounds) => {
+  rig.fitToSphere = (bounds, initialPose) => {
     input.reset();
-    fit(bounds);
+    return fit(bounds, initialPose);
   };
   rig.dispose = () => {
     input.dispose();
@@ -68,7 +69,6 @@ for (const aspect of [0.25, 4 / 3, 4]) {
     const rig = createRig({
       element: surface as unknown as HTMLElement,
       invalidate: () => {},
-      onInteractivityChange: () => {},
     });
     t.after(() => rig.dispose());
     rig.resize(aspect * 1000, 1000);
@@ -103,13 +103,11 @@ for (const button of [0, 1, 2]) {
     const rig = createRig({
       element: surface as unknown as HTMLElement,
       invalidate: () => changes++,
-      onInteractivityChange: () => {},
     });
     const freshSurface = new Surface();
     const fresh = createRig({
       element: freshSurface as unknown as HTMLElement,
       invalidate: () => {},
-      onInteractivityChange: () => {},
     });
     t.after(() => {
       rig.dispose();
@@ -164,11 +162,9 @@ for (const button of [0, 1, 2]) {
 void test('drag redraws are separate from interactivity changes', (t) => {
   const surface = new Surface();
   let invalidations = 0;
-  const interactivity: boolean[] = [];
   const rig = createRig({
     element: surface as unknown as HTMLElement,
     invalidate: () => invalidations++,
-    onInteractivityChange: () => interactivity.push(rig.isInteractive),
   });
   t.after(() => rig.dispose());
   rig.resize(800, 600);
@@ -176,18 +172,18 @@ void test('drag redraws are separate from interactivity changes', (t) => {
   invalidations = 0;
   pointer(surface, 'pointerdown', 100);
   assert.equal(invalidations, 0, 'a stationary press needs no redraw');
-  assert.deepEqual(interactivity, []);
+  assert.equal(rig.isInteractive, true);
   for (const x of [110, 120, 130]) {
     pointer(surface.ownerDocument, 'pointermove', x);
   }
   assert.equal(invalidations, 3);
-  assert.deepEqual(interactivity, [false], 'movement suspends hover once');
+  assert.equal(rig.isInteractive, false, 'movement suspends hover once');
   pointer(surface.ownerDocument, 'pointerup', 130);
-  assert.deepEqual(interactivity, [false], 'input ending does not end inertia');
+  assert.equal(rig.isInteractive, false, 'input ending does not end inertia');
   for (let frame = 0; frame < 400; frame++) {
     rig.update(0);
   }
-  assert.deepEqual(interactivity, [false, true]);
+  assert.equal(rig.isInteractive, true);
 });
 
 void test('framing publishes one redraw after the final camera pose is ready', (t) => {
@@ -196,13 +192,11 @@ void test('framing publishes one redraw after the final camera pose is ready', (
   const fresh = createRig({
     element: freshSurface as unknown as HTMLElement,
     invalidate: () => {},
-    onInteractivityChange: () => {},
   });
   fresh.resize(800, 600);
   const bounds = new Sphere(new Vector3(4, -1, 2), 3);
   fresh.fitToSphere(bounds);
   const redraws: { position: Vector3; world: Vector3; interactive: boolean }[] = [];
-  const interactivity: boolean[] = [];
   const rig = createRig({
     element: surface as unknown as HTMLElement,
     invalidate: () =>
@@ -211,7 +205,6 @@ void test('framing publishes one redraw after the final camera pose is ready', (
         world: rig.camera.getWorldPosition(new Vector3()),
         interactive: rig.isInteractive,
       }),
-    onInteractivityChange: () => interactivity.push(rig.isInteractive),
   });
   t.after(() => {
     rig.dispose();
@@ -220,16 +213,15 @@ void test('framing publishes one redraw after the final camera pose is ready', (
   rig.resize(800, 600);
   rig.fitToSphere(bounds);
   assert.equal(redraws.length, 1);
-  assert.deepEqual(interactivity, [], 'fitting a still view must not suspend hover');
+  assert.equal(rig.isInteractive, true, 'fitting a still view must not suspend hover');
   assert.ok(redraws[0]!.position.distanceTo(fresh.camera.position) < 1e-12);
 
   pointer(surface, 'pointerdown', 100);
   pointer(surface.ownerDocument, 'pointermove', 180);
   redraws.length = 0;
-  interactivity.length = 0;
   rig.fitToSphere(bounds);
   assert.equal(redraws.length, 1, 'internal update/reset events must stay inside the rig');
-  assert.deepEqual(interactivity, [true], 'fitting a moving view restores hover once');
+  assert.equal(rig.isInteractive, true, 'fitting a moving view restores hover once');
   assert.equal(redraws[0]!.interactive, true);
   assert.ok(redraws[0]!.position.distanceTo(fresh.camera.position) < 1e-12);
   assert.ok(redraws[0]!.world.distanceTo(fresh.camera.position) < 1e-12);
@@ -246,17 +238,15 @@ function focusTarget(
 
 function flightSetup(t: TestContext) {
   const surface = new Surface();
-  const changes: boolean[] = [];
   const rig = createRig({
     element: surface as unknown as HTMLElement,
     limits: sideLimits,
     invalidate: () => {},
-    onInteractivityChange: () => changes.push(rig.isInteractive),
   });
   t.after(() => rig.dispose());
   rig.resize(800, 600);
   rig.fitToSphere(new Sphere(new Vector3(), 2));
-  return { rig, surface, changes };
+  return { rig, surface };
 }
 
 for (const radius of [0.02, 0.5]) {
@@ -347,7 +337,7 @@ void test('framing commits clipping to the projection before the first update', 
 });
 
 void test('focus is deferred to update, fits a small part, and stops without damping drift', (t) => {
-  const { rig, changes } = flightSetup(t);
+  const { rig } = flightSetup(t);
   const before = rig.camera.position.clone();
   const goal = focusTarget();
   rig.focus(goal);
@@ -362,7 +352,7 @@ void test('focus is deferred to update, fits a small part, and stops without dam
   }
   assert.equal(rig.update(1200), false);
   assert.equal(rig.isInteractive, true);
-  assert.deepEqual(changes, [false, true]);
+  assert.equal(rig.isInteractive, true);
   const distance = rig.camera.position.distanceTo(goal.bounds.center);
   assert.ok(distance < 1, 'assembly minDistance must not block a close-up');
   assert.ok(
@@ -588,7 +578,7 @@ for (const scale of [1e-4, 1, 1e8]) {
 }
 
 void test('numeric navigation never moves the camera between frame updates', () => {
-  const rig = new CameraRig({ invalidate() {}, onInteractivityChange() {} });
+  const rig = new CameraRig({ invalidate() {} });
   rig.resize(800, 600);
   rig.fitToSphere(new Sphere(new Vector3(), 1));
   const before = rig.camera.position.clone();
@@ -606,4 +596,152 @@ void test('numeric navigation never moves the camera between frame updates', () 
   assert.equal(rig.update(9000), false);
   assert.deepEqual(rig.camera.position, settled);
   rig.dispose();
+});
+
+/** Compare against the public orbit formula, not the rig's internal scratch objects. */
+function assertPose(rig: CameraRig): void {
+  const { target, azimuth, polar, distance } = rig.getPose();
+  const offset = new Vector3(
+    distance * Math.sin(polar) * Math.sin(azimuth),
+    distance * Math.cos(polar),
+    distance * Math.sin(polar) * Math.cos(azimuth),
+  );
+  assert.ok(rig.camera.position.distanceTo(new Vector3().copy(target).add(offset)) < 1e-12);
+  assert.ok(
+    rig.camera.getWorldDirection(new Vector3()).distanceTo(offset.normalize().negate()) < 1e-12,
+  );
+  assert.ok(rig.camera.getWorldPosition(new Vector3()).distanceTo(rig.camera.position) < 1e-12);
+  assert.ok(rig.camera.projectionMatrix.elements.every(Number.isFinite));
+  assert.ok(azimuth >= -Math.PI && azimuth < Math.PI);
+}
+
+void test('orbit snapshots match every committed navigation mode and never alias input', (t) => {
+  const { rig } = flightSetup(t);
+  const input = { target: { x: 2, y: -1, z: 0.1 }, azimuth: Math.PI * 5, polar: 0, distance: 0.02 };
+  rig.setPose(input);
+  const saved = rig.getPose();
+  assert.equal(saved.azimuth, -Math.PI);
+  assert.equal(saved.polar, sideLimits.minPolarAngle);
+  assert.ok(Object.isFrozen(saved) && Object.isFrozen(saved.target));
+  input.target.x = 100;
+  input.distance = 8;
+  assert.equal(rig.getPose().target.x, 2);
+  assert.equal(rig.getPose().distance, 0.02);
+  assertPose(rig);
+  for (const command of [
+    { type: 'orbit', x: 1.1, y: -0.3 },
+    { type: 'pan', x: 0.03, y: 0.02 },
+    { type: 'dolly', scale: 2 },
+  ] as const) {
+    rig.navigate(command);
+    rig.update(0);
+    assertPose(rig);
+  }
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.update(500);
+  assertPose(rig);
+  rig.update(1200);
+  assertPose(rig);
+  assert.equal(saved.distance, 0.02, 'later motion cannot rewrite a published snapshot');
+});
+
+for (const mode of ['flight', 'inertia'] as const) {
+  void test(`restoring a pose cancels ${mode} and leaves the next gesture clean`, (t) => {
+    const { rig } = flightSetup(t);
+    if (mode === 'flight') {
+      rig.focus(focusTarget());
+      rig.update(0);
+      rig.update(400);
+    } else {
+      rig.navigate({ type: 'orbit', x: 0.1, y: 0.1 });
+      rig.navigate({ type: 'pan', x: 0.1, y: -0.1 });
+      rig.update(0);
+    }
+    const pose: CameraPose = {
+      target: { x: 0.1, y: 0.2, z: -0.3 },
+      azimuth: 0.1234567890123456,
+      polar: 1.4,
+      distance: 4.123456789012345,
+    };
+    rig.setPose(pose);
+    assert.equal(rig.isInteractive, true);
+    assert.deepEqual(rig.getPose(), pose);
+    const before = rig.camera.position.clone();
+    for (let time = 500; time <= 2000; time += 100) {
+      assert.equal(rig.update(time), false);
+    }
+    assert.deepEqual(rig.camera.position, before);
+    rig.navigate({ type: 'orbit', x: 0, y: 0 });
+    rig.update(2100);
+    assert.deepEqual(rig.camera.position, before);
+    assertPose(rig);
+  });
+}
+
+void test('invalid pose cannot cancel a flight or partially change its view', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.update(400);
+  const before = rig.getPose();
+  const invalid: unknown[] = [
+    undefined,
+    null,
+    3,
+    [],
+    'pose',
+    { target: null },
+    { target: 0 },
+    { target: {} },
+    { ...before, distance: 0 },
+    { ...before, distance: -1 },
+    { ...before, distance: Infinity },
+    { ...before, azimuth: NaN },
+    { ...before, polar: -0.1 },
+    { ...before, polar: Math.PI + 0.1 },
+    { ...before, target: { x: 1e308, y: 0, z: 0 } },
+    { ...before, target: { x: 1e100, y: 1e100, z: 1e100 }, distance: 1 },
+  ];
+  for (const pose of invalid) {
+    assert.throws(() => rig.setPose(pose as CameraPose), RangeError);
+    assert.deepEqual(rig.getPose(), before);
+    assert.equal(rig.isInteractive, false);
+  }
+  rig.update(600);
+  assert.notDeepEqual(rig.getPose(), before);
+});
+
+void test('canonical angles avoid poles and preserve exact in-range URL numbers', (t) => {
+  const rig = new CameraRig({ invalidate() {} });
+  t.after(() => rig.dispose());
+  rig.fitToSphere(new Sphere(new Vector3(), 1));
+  for (const azimuth of [-0, -Math.PI, Math.PI, -Math.PI * 7, 1e100]) {
+    rig.setPose({ target: { x: 0, y: 0, z: 0 }, azimuth, polar: Math.PI, distance: 1 });
+    assertPose(rig);
+    assert.equal(Object.is(rig.getPose().azimuth, -0), false);
+    assert.equal(rig.getPose().polar, Math.PI - 1e-6);
+  }
+  assert.throws(
+    () =>
+      new CameraRig({
+        invalidate() {},
+        limits: { minPolarAngle: 0, maxPolarAngle: 0 },
+      }),
+    RangeError,
+  );
+  rig.fitToSphere(new Sphere(new Vector3(), 1));
+  rig.setPose({
+    target: { x: 0, y: 0, z: 0 },
+    azimuth: 0.1234567890123456,
+    polar: 1,
+    distance: 1e-8,
+  });
+  assert.ok(rig.camera.near > 0 && rig.camera.near < rig.getPose().distance);
+  assertPose(rig);
+  const before = rig.getPose();
+  rig.dispose();
+  rig.setPose({ ...before, distance: 3 });
+  assert.equal(rig.update(0), false);
+  assert.deepEqual(rig.getPose(), before);
 });

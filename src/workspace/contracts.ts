@@ -19,8 +19,11 @@ export interface CanvasViewerOptions {
 }
 
 /** Application view of the browser host. Input and GPU plumbing stay private. */
-export interface CanvasViewerPort<K extends string> extends ViewerPort<K> {
+export interface CanvasViewerPort<K extends string> {
+  /** Direct scene capability. Browser listeners and resource lifetime stay with this host. */
+  readonly view: ViewerPort<K>;
   onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn;
+  dispose(): Promise<void>;
 }
 
 /** Composition-time host factory; fake hosts implement the same interface without WebGPU. */

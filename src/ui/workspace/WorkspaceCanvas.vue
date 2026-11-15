@@ -1,38 +1,335 @@
 <script setup vapor lang="ts" generic="K extends string">
-import { computed, useTemplateRef } from 'vue';
-import type { AssemblyManifest, CameraNavigationLimits } from '@/engine/index.ts';
-import type { CanvasViewerFactory, ViewerDiagnostics } from '@/workspace/index.ts';
+import {
+  computed,
+  onMounted,
+  onScopeDispose,
+  shallowRef,
+  useTemplateRef,
+  watch,
+  type WatchStopHandle,
+} from 'vue';
+import { EMPTY_ANNOTATION_SNAPSHOT } from '@/engine/index.ts';
+import type {
+  AnnotationSnapshot,
+  AssemblyManifest,
+  CameraNavigationLimits,
+  CameraPose,
+  CameraView,
+  HighlightState,
+  UnsubscribeFn,
+} from '@/engine/index.ts';
+import type {
+  CanvasViewerFactory,
+  CanvasViewerPort,
+  ViewerDiagnostics,
+} from '@/workspace/index.ts';
 import { AnnotationsOverlay, AnnotationSettings } from '../annotations/index.ts';
 import { bindSettingsInspector } from './settingsInspectorActivation.ts';
-import { useCanvasViewer } from './useCanvasViewer.ts';
 import { useHudViewport } from './useHudViewport.ts';
 
 const props = defineProps<{
   manifest: AssemblyManifest<K>;
+  /** Labels belong to this manifest; a pending replacement cannot relabel the displayed scene. */
   labels: Readonly<Record<K, string>>;
   createViewer: CanvasViewerFactory;
   navigationLimits?: CameraNavigationLimits;
   diagnostics?: ViewerDiagnostics;
 }>();
+
+/** One committed scene's presentation. Requested manifests stay inputs until loading succeeds. */
+interface SceneView {
+  readonly sourceId: string;
+  /** Request identity keeps replacement labels away from the scene still on screen. */
+  readonly manifest: AssemblyManifest<K>;
+  readonly parts: readonly { readonly key: K; readonly label: string }[];
+  readonly annotations: AnnotationSnapshot<K>;
+  readonly selected: K | null;
+  readonly hover: Readonly<Record<'scene' | 'list' | 'annotation', K | null>>;
+}
+
+/** Loading and failure may retain a working scene; a ready state always has one. */
+type WorkspaceState =
+  | { readonly phase: 'loading'; readonly scene: SceneView | null }
+  | { readonly phase: 'ready'; readonly scene: SceneView }
+  | { readonly phase: 'error'; readonly scene: SceneView | null };
+
+/** A temporary result belongs to the view on which its operation was performed. */
+interface CameraStatus {
+  readonly pose: CameraPose;
+  readonly message: string;
+}
+
+function sameCameraPose(a: CameraPose, b: CameraPose): boolean {
+  return (
+    a.target.x === b.target.x &&
+    a.target.y === b.target.y &&
+    a.target.z === b.target.z &&
+    a.azimuth === b.azimuth &&
+    a.polar === b.polar &&
+    a.distance === b.distance
+  );
+}
+
+/** Decode syntax only. The camera owner decides whether the numbers form a valid pose. */
+function parseCameraPose(raw: string | null): CameraPose | undefined {
+  if (raw === null) {
+    return undefined;
+  }
+  const fields = raw.split(',');
+  const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+  if (fields.length !== 6 || !fields.every((field) => decimal.test(field))) {
+    return undefined;
+  }
+  const [x, y, z, azimuth, polar, distance] = fields.map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  return { target: { x, y, z }, azimuth, polar, distance };
+}
+
+function formatCameraPose(pose: CameraPose): string {
+  const { target, azimuth, polar, distance } = pose;
+  return [target.x, target.y, target.z, azimuth, polar, distance].map(String).join(',');
+}
+
+/** Coordinates come from the committed transform; the UI only rounds their text. */
+function cameraText({ cameraPose: pose, cameraPosition: position }: CameraView): string {
+  const xyz = (point: { readonly x: number; readonly y: number; readonly z: number }): string =>
+    [point.x, point.y, point.z].map((value) => value.toFixed(3)).join(', ');
+  return (
+    `position: ${xyz(position)}\n` +
+    `target:   ${xyz(pose.target)}\n` +
+    `azimuth: ${pose.azimuth.toFixed(3)} rad · polar: ${pose.polar.toFixed(3)} rad\n` +
+    `distance: ${pose.distance.toFixed(3)} world units`
+  );
+}
 const container = useTemplateRef<HTMLElement>('container');
 const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
+const cameraPanel = useTemplateRef<HTMLElement>('cameraPanel');
 const annotationSettings = new AnnotationSettings();
-const { snapshot, loadError, highlights, setHover, activatePart } = useCanvasViewer<K>({
-  container: () => container.value,
-  createViewer: props.createViewer,
-  manifest: () => props.manifest,
-  navigationLimits: props.navigationLimits,
-  diagnostics: props.diagnostics,
-  mountTools: (outlines) => bindSettingsInspector(outlines, annotationSettings),
-});
+const workspace = shallowRef<WorkspaceState>({ phase: 'loading', scene: null });
+const cameraDisplayText = shallowRef('');
+const cameraStatus = shallowRef<CameraStatus | null>(null);
+const cameraLinkStatus = computed(() => cameraStatus.value?.message ?? '');
+const subscriptions: UnsubscribeFn[] = [];
+let viewer: CanvasViewerPort<K> | null = null;
+let stopLoading: WatchStopHandle | undefined;
+let copyGeneration = 0;
+
+const scene = computed(() => workspace.value.scene);
+const interactiveParts = computed(() => scene.value?.parts ?? []);
+const snapshot = computed(() => scene.value?.annotations ?? EMPTY_ANNOTATION_SNAPSHOT);
+const highlights = computed<HighlightState<K>>(() => ({
+  hovered:
+    scene.value?.hover.annotation ?? scene.value?.hover.list ?? scene.value?.hover.scene ?? null,
+  selected: scene.value?.selected ?? null,
+}));
+const loadError = computed(() => workspace.value.phase === 'error');
+const cameraReady = computed(() => scene.value !== null);
+const cameraDisplay = computed(() =>
+  cameraReady.value
+    ? cameraDisplayText.value
+    : loadError.value
+      ? 'Camera unavailable: model loading failed.'
+      : 'Loading camera…',
+);
 const viewport = useHudViewport(
   () => container.value,
-  () => [partsPanel.value],
+  () => [partsPanel.value, cameraPanel.value],
 );
-const interactiveParts = computed(() => props.manifest.parts.filter((part) => part.interactive));
-const annotationParts = computed(() =>
-  interactiveParts.value.map((part) => ({ key: part.key, label: props.labels[part.key] })),
+
+function updateScene(next: SceneView): void {
+  workspace.value = { ...workspace.value, scene: next };
+}
+
+watch(
+  () => props.labels,
+  (labels) => {
+    const current = scene.value;
+    if (!current || current.manifest !== props.manifest) {
+      return;
+    }
+    const parts = current.parts.map(({ key }) => Object.freeze({ key, label: labels[key] }));
+    if (parts.some((part, index) => part.label !== current.parts[index]!.label)) {
+      updateScene({ ...current, parts: Object.freeze(parts) });
+    }
+  },
+  { deep: true },
 );
+
+function setHover(source: keyof SceneView['hover'], key: K | null): void {
+  const current = scene.value;
+  if (
+    !current ||
+    current.hover[source] === key ||
+    (key !== null && !current.parts.some((part) => part.key === key))
+  ) {
+    return;
+  }
+  updateScene({ ...current, hover: { ...current.hover, [source]: key } });
+  viewer?.view.setHighlightedParts(highlights.value);
+}
+
+function activatePart(key: K | null): void {
+  const current = scene.value;
+  if (!current || (key !== null && !current.parts.some((part) => part.key === key))) {
+    return;
+  }
+  updateScene({ ...current, selected: key });
+  // Click callbacks run before drawing; selection and focus must reach the engine synchronously.
+  viewer?.view.setHighlightedParts(highlights.value);
+  if (key !== null) {
+    viewer?.view.focusPart(key);
+  }
+}
+
+function clearCameraLink(): void {
+  cameraStatus.value = null;
+  copyGeneration++;
+}
+
+async function saveCameraLink(): Promise<void> {
+  const instance = viewer;
+  if (!instance || !scene.value) {
+    return;
+  }
+  const pose = instance.view.getCameraPose();
+  const generation = ++copyGeneration;
+  cameraStatus.value = { pose, message: '' };
+  const url = new URL(window.location.href);
+  url.searchParams.set('cam', formatCameraPose(pose));
+  try {
+    window.history.replaceState(window.history.state, '', url);
+  } catch {
+    cameraStatus.value = { pose, message: 'Could not save the link.' };
+    return;
+  }
+  let message: string;
+  try {
+    await navigator.clipboard.writeText(url.href);
+    message = 'Link copied.';
+  } catch {
+    message = 'Link saved in address bar; copy it there.';
+  }
+  // An older completion must not claim that a newer scene or view was copied.
+  if (
+    viewer === instance &&
+    copyGeneration === generation &&
+    sameCameraPose(pose, instance.view.getCameraPose())
+  ) {
+    cameraStatus.value = { pose, message };
+  }
+}
+
+onMounted(() => {
+  if (!container.value) {
+    return;
+  }
+  const instance = props.createViewer<K>({
+    container: container.value,
+    navigationLimits: props.navigationLimits,
+    diagnostics: props.diagnostics,
+  });
+  viewer = instance;
+  const params = new URL(window.location.href).searchParams.getAll('cam');
+  let initialPose = params.length === 1 ? parseCameraPose(params[0]!) : undefined;
+  let invalidLink = params.length > 0 && !initialPose;
+  subscriptions.push(bindSettingsInspector(instance.view.outlines, annotationSettings));
+  subscriptions.push(
+    instance.view.onFrame((frame) => {
+      if (!scene.value) {
+        return;
+      }
+      cameraDisplayText.value = cameraText(frame);
+      if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
+        clearCameraLink();
+      }
+    }),
+  );
+  subscriptions.push(
+    instance.onPartPointerEvent((event) => {
+      if (event.type === 'hover') {
+        setHover('scene', event.partKey);
+      } else {
+        activatePart(event.partKey);
+      }
+    }),
+  );
+  subscriptions.push(
+    instance.view.onAnnotations((value) => {
+      const current = scene.value;
+      // Late observations cannot attach another assembly's labels to the displayed scene.
+      if (current && (value.sourceId === null || value.sourceId === current.sourceId)) {
+        updateScene({ ...current, annotations: value });
+      }
+    }),
+  );
+  stopLoading = watch(
+    () => props.manifest,
+    async (manifest, _previous, onCleanup) => {
+      const lifetime = new AbortController();
+      onCleanup(() => lifetime.abort());
+      const keys = manifest.parts.filter((part) => part.interactive).map((part) => part.key);
+      workspace.value = { phase: 'loading', scene: scene.value };
+      try {
+        const loaded = await instance.view.loadAssembly(manifest, initialPose);
+        if (lifetime.signal.aborted) {
+          return;
+        }
+        // Catalog, labels and selection switch only when this exact load has committed.
+        workspace.value = {
+          phase: 'ready',
+          scene: {
+            sourceId: loaded.sourceId,
+            manifest,
+            // Labels may change while I/O is pending; use the latest labels for this request.
+            parts: Object.freeze(
+              keys.map((key) => Object.freeze({ key, label: props.labels[key] })),
+            ),
+            annotations: EMPTY_ANNOTATION_SNAPSHOT,
+            selected: null,
+            hover: { scene: null, list: null, annotation: null },
+          },
+        };
+        instance.view.setHighlightedParts(highlights.value);
+        cameraDisplayText.value = cameraText(loaded);
+        clearCameraLink();
+        if (invalidLink || loaded.cameraRestore === 'invalid-pose') {
+          cameraStatus.value = {
+            pose: loaded.cameraPose,
+            message: 'Invalid camera link; showing overview.',
+          };
+        }
+        initialPose = undefined;
+        invalidLink = false;
+      } catch (error: unknown) {
+        if (lifetime.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+          return;
+        }
+        workspace.value = {
+          phase: 'error',
+          scene: scene.value,
+        };
+        console.error(error);
+      }
+    },
+    { immediate: true },
+  );
+});
+
+onScopeDispose(() => {
+  stopLoading?.();
+  clearCameraLink();
+  for (const unsubscribe of subscriptions) {
+    unsubscribe();
+  }
+  void viewer?.dispose().catch(console.error);
+  viewer = null;
+});
 </script>
 
 <template>
@@ -44,17 +341,30 @@ const annotationParts = computed(() =>
       :data-hovered-part="highlights.hovered"
       :data-selected-part="highlights.selected"
     >
-      <p v-if="loadError" class="viewer-error" role="alert">could not load the model</p>
+      <p v-if="loadError" class="viewer-error" role="alert">
+        {{
+          scene
+            ? 'Could not load replacement; showing previous model.'
+            : 'Could not load the model.'
+        }}
+      </p>
       <AnnotationsOverlay
         :snapshot="snapshot"
         :settings="annotationSettings"
         :viewport="viewport"
-        :parts="annotationParts"
+        :parts="interactiveParts"
         :hovered="highlights.hovered"
         :selected="highlights.selected"
         @activate="activatePart"
         @hover-change="setHover('annotation', $event)"
       />
+      <section ref="cameraPanel" class="camera-hud" aria-label="Camera pose">
+        <output aria-label="Camera coordinates" aria-live="off">{{ cameraDisplay }}</output>
+        <button type="button" :disabled="!cameraReady" @click="saveCameraLink">
+          Save camera link
+        </button>
+        <span role="status">{{ cameraLinkStatus }}</span>
+      </section>
     </div>
     <nav ref="partsPanel" class="parts" aria-label="Motorcycle parts">
       <button
@@ -67,7 +377,7 @@ const annotationParts = computed(() =>
         @pointerleave="setHover('list', null)"
         @click="activatePart(part.key)"
       >
-        {{ props.labels[part.key] }}
+        {{ part.label }}
       </button>
     </nav>
   </main>
@@ -141,5 +451,51 @@ const annotationParts = computed(() =>
   padding: 1rem;
   background: var(--bg);
   color: var(--text-h);
+}
+
+.camera-hud {
+  box-sizing: border-box;
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 3;
+  display: grid;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text-h);
+  font: 11px/1.5 var(--mono);
+  text-align: left;
+  user-select: text;
+}
+
+.camera-hud output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.camera-hud button {
+  justify-self: start;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text-h);
+  font: inherit;
+  cursor: pointer;
+}
+
+.camera-hud button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.camera-hud button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.camera-hud span:empty {
+  display: none;
 }
 </style>

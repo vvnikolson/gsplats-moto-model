@@ -1,4 +1,6 @@
 import type { PolarLimits } from '../math/index.ts';
+import type { AnnotationSnapshot } from './annotations/index.ts';
+import type { OutlineControls } from './outline/index.ts';
 
 /** Logical canvas size and device scale, supplied by the host. Zero size suspends drawing. */
 export interface RenderViewport {
@@ -8,14 +10,37 @@ export interface RenderViewport {
 }
 
 /** A committed camera frame, published before the GPU draw. */
-export interface EngineFrame {
+export interface EngineFrame extends CameraView {
   readonly timeMs: number;
   readonly interactive: boolean;
 }
 
+/** One observed camera view. Position is derived by the engine, never supplied by a caller. */
+export interface CameraView {
+  readonly cameraPose: CameraPose;
+  readonly cameraPosition: { readonly x: number; readonly y: number; readonly z: number };
+}
+
+/** Successful scene commit, including the camera applied before any assembly notification. */
+export interface AssemblyLoadResult extends CameraView {
+  readonly sourceId: string;
+  readonly cameraRestore: 'overview' | 'restored' | 'invalid-pose';
+}
+
+/** World-space orbit with +Y up and no roll. Angles are radians; distance uses world units. */
+export interface CameraPose {
+  readonly target: { readonly x: number; readonly y: number; readonly z: number };
+  /** Angle around +Y in [-PI, PI): zero is +Z; positive turns toward +X. */
+  readonly azimuth: number;
+  /** Angle down from +Y, inside the configured band and away from both poles. */
+  readonly polar: number;
+  /** Positive distance from the look-at point to the camera, in world units. */
+  readonly distance: number;
+}
+
 /** Invalidates host-side pointer projections without exposing the camera or scene. */
 export interface ViewChange {
-  readonly reason: 'navigation' | 'resize' | 'assembly';
+  readonly reason: 'navigation' | 'resize' | 'assembly' | 'pose';
 }
 
 /** Optional view tuning in the same local coordinates as the SPZ files. */
@@ -72,3 +97,31 @@ export interface PartPointerEvent<K extends string> {
 
 /** Removes an event subscription. Calling it again has no effect. */
 export type UnsubscribeFn = () => void;
+
+/** Scene commands and observations. Resource lifetime belongs to the hosting viewer. */
+export interface ViewerPort<K extends string> {
+  readonly outlines: OutlineControls;
+  /**
+   * Commits a replacement and its optional initial pose together. Invalid poses use the overview.
+   * Source replacement retires old annotations with an empty snapshot; new-source observations
+   * start on a later frame, after this promise settles.
+   */
+  loadAssembly(
+    manifest: AssemblyManifest<K>,
+    initialPose?: CameraPose,
+  ): Promise<AssemblyLoadResult>;
+  setHighlightedParts(state: HighlightState<K>): void;
+  focusPart(key: K): void;
+  /** Returns an independent, deeply frozen snapshot of the displayed orbit. */
+  getCameraPose(): CameraPose;
+  /**
+   * Replaces a loaded scene's view, cancelling flight and inertia. Wraps azimuth and clamps polar.
+   * Throws RangeError for malformed data, invalid numbers or an unrepresentable pose.
+   * Requires a loaded assembly.
+   */
+  setCameraPose(pose: CameraPose): void;
+  /** Observes one atomic camera frame before drawing; idle draws publish nothing. */
+  onFrame(callback: (frame: EngineFrame) => void): UnsubscribeFn;
+  /** Replays the current annotation snapshot immediately. */
+  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn;
+}

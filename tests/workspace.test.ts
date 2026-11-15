@@ -27,7 +27,16 @@ function setupCanvas(t: TestContext) {
   const host = fakeHost(),
     base = host.createViewer<string>({ container: container as unknown as HTMLElement });
   const engine: HostEngine<string> = {
-    ...base,
+    view: {
+      ...base.view,
+      onFrame: (callback) => {
+        frame = callback;
+        return () => {
+          frame = () => {};
+        };
+      },
+    },
+    init: async () => {},
     isInteractive: true,
     navigate: t.mock.fn(),
     resize: t.mock.fn(),
@@ -36,12 +45,6 @@ function setupCanvas(t: TestContext) {
     dispose: t.mock.fn(async () => {
       await base.dispose();
     }),
-    onFrame: (callback) => {
-      frame = callback;
-      return () => {
-        frame = () => {};
-      };
-    },
     onViewChange: (callback) => {
       view = callback;
       return () => {
@@ -93,7 +96,13 @@ function setupCanvas(t: TestContext) {
     disconnect,
     host,
     createEngine,
-    frame: () => frame({ timeMs: 0, interactive: engine.isInteractive }),
+    frame: () =>
+      frame({
+        timeMs: 0,
+        interactive: engine.isInteractive,
+        cameraPose: engine.view.getCameraPose(),
+        cameraPosition: { x: 0, y: 0, z: 3 },
+      }),
     view: (reason: ViewChange['reason']) => view({ reason }),
     resize: () => resize(),
   };
@@ -169,6 +178,28 @@ void test('assembly replacement clears pending input and resets gesture ownershi
   view('assembly');
   frame();
   assert.deepEqual(events, []);
+});
+
+void test('pose replacement resets a held browser gesture and refreshes pointer projection', (t) => {
+  const { viewer, canvas, documentEvents, engine, frame, view } = setupCanvas(t);
+  const events: string[] = [];
+  viewer.onPartPointerEvent((event) => events.push(event.type));
+  const navigate = t.mock.method(engine, 'navigate');
+  const pick = t.mock.method(engine, 'pick');
+  pointer(canvas, 'pointermove');
+  frame();
+  pointer(canvas, 'pointerdown');
+  const commands = navigate.mock.callCount();
+  view('pose');
+  pointer(documentEvents, 'pointermove', 500);
+  pointer(canvas, 'pointerup');
+  pointer(documentEvents, 'pointerup');
+  assert.equal(navigate.mock.callCount(), commands, 'old gesture must not continue after restore');
+  const count = pick.mock.callCount();
+  frame();
+  assert.equal(pick.mock.callCount(), count + 1);
+  assert.equal(events.includes('click'), false, 'the old press must not click the restored scene');
+  assert.equal(viewer.view, engine.view, 'the browser host must expose the same scene capability');
 });
 
 void test('input and viewport invalidation raised by click subscribers survive until the next frame', (t) => {

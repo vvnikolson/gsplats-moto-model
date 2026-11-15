@@ -20,6 +20,73 @@ test('annotation component measures real DOM and retires stale interaction', asy
   });
 });
 
+test('camera HUD saves full precision URLs and restores them on a mobile viewport', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.evaluate(async () => {
+    const entry = '/tests/camera-browser.mjs';
+    await (await import(entry)).checkCameraRoundTrip();
+  });
+});
+
+test('invalid camera URLs preserve the overview', async ({ page }) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/camera-browser.mjs';
+    await (await import(entry)).checkInvalidCameraUrls();
+  });
+});
+
+for (const mode of ['failure', 'superseded', 'unmount']) {
+  test(`camera restoration respects load lifetime after ${mode}`, async ({ page }) => {
+    await page.evaluate(async (mode) => {
+      const entry = '/tests/camera-browser.mjs';
+      await (await import(entry)).checkCameraLoadLifetime(mode);
+    }, mode);
+  });
+}
+
+test('camera link remains usable when clipboard is denied', async ({ page }) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/camera-browser.mjs';
+    await (await import(entry)).checkCameraClipboardFailure();
+  });
+});
+
+test('workspace commits catalogs with their scene and retains the old model after replacement failure', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/camera-browser.mjs';
+    await (await import(entry)).checkSceneReplacement();
+  });
+});
+
+test('clipboard status cannot outlive the camera view it saved', async ({ page }) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/camera-browser.mjs';
+    await (await import(entry)).checkCameraClipboardLifetime();
+  });
+});
+
+for (const mode of ['syntax', 'semantic', 'history']) {
+  test(`temporary camera status follows its view after ${mode} failure`, async ({ page }) => {
+    await page.evaluate(async (mode) => {
+      const entry = '/tests/camera-browser.mjs';
+      await (await import(entry)).checkTemporaryCameraStatus(mode);
+    }, mode);
+  });
+}
+
+test('labels remain reactive for the displayed model without leaking replacement labels', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/camera-browser.mjs';
+    await (await import(entry)).checkReactiveSceneLabels();
+  });
+});
+
 test('settings inspector binds descriptors, fractions and drag lifetime', async ({ page }) => {
   await page.evaluate(async () => {
     const entry = '/tests/settings-inspector.mjs';

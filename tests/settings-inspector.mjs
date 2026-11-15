@@ -3,7 +3,7 @@ import { bindSettingsInspector } from '../src/ui/workspace/settingsInspectorActi
 import { fakeHost } from './fake-host.ts';
 
 export function mountInspector() {
-  const { outlines } = fakeHost().createViewer();
+  const { outlines } = fakeHost().createViewer().view;
   const annotations = new AnnotationSettings();
   let writes = 0;
   const configure = annotations.configure.bind(annotations);

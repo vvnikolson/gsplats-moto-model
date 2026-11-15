@@ -13,5 +13,5 @@ export { resolveViewerDiagnostics } from './threeInspector.ts';
 export const createCanvasViewer: CanvasViewerFactory = <K extends string>(
   options: CanvasViewerOptions,
 ): CanvasViewerPort<K> => {
-  return Object.freeze(new CanvasViewer<K>(options));
+  return new CanvasViewer<K>(options);
 };

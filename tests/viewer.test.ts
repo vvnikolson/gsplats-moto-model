@@ -23,6 +23,7 @@ import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationSnapshot,
   type AssemblyManifest,
+  type EngineFrame,
 } from '../src/engine/index.ts';
 
 function deferred<T = void>() {
@@ -108,8 +109,8 @@ function setup(t: TestContext) {
     renderer,
     runtime,
     source,
-    outline: viewer.outlines.cross4,
-    style: viewer.outlines.appearance,
+    outline: viewer.view.outlines.cross4,
+    style: viewer.view.outlines.appearance,
     createRuntime,
     onError,
     draw,
@@ -524,27 +525,27 @@ void test('outline replacement detaches old changes and retains the installed gr
   await viewer.init();
   frame();
   let selections = 0;
-  viewer.outlines.onSelectionChange(() => selections++);
+  viewer.view.outlines.onSelectionChange(() => selections++);
   const build = t.mock.method(SeparableDilationOutline.prototype, 'build', () => {
     throw new Error('candidate failed');
   });
-  assert.throws(() => viewer.outlines.select('dilation'), /candidate failed/);
-  assert.equal(viewer.outlines.selected, 'cross4');
+  assert.throws(() => viewer.view.outlines.select('dilation'), /candidate failed/);
+  assert.equal(viewer.view.outlines.selected, 'cross4');
   assert.equal(selections, 0);
   outline.configure({ threshold: 0.7 });
   frame(16);
   assert.equal(draw.mock.callCount(), 2);
   build.mock.restore();
-  viewer.outlines.select('dilation');
-  assert.equal(viewer.outlines.selected, 'dilation');
+  viewer.view.outlines.select('dilation');
+  assert.equal(viewer.view.outlines.selected, 'dilation');
   assert.equal(selections, 1);
   frame(32);
   outline.configure({ threshold: 0.8 });
   frame(48);
   assert.equal(draw.mock.callCount(), 3);
   await viewer.dispose();
-  assert.throws(() => viewer.outlines.select('cross4'), /disposed/);
-  assert.equal(viewer.outlines.selected, 'dilation');
+  assert.throws(() => viewer.view.outlines.select('cross4'), /disposed/);
+  assert.equal(viewer.view.outlines.selected, 'dilation');
   assert.equal(selections, 1);
 });
 
@@ -630,13 +631,208 @@ void test('public composition sets color policy before pre-init outline configur
   });
   assert.equal(ColorManagement.workingColorSpace, SRGBColorSpace);
   assert.equal(configureColor.mock.callCount(), 1, 'the policy must precede style construction');
-  assert.ok(Object.isFrozen(viewer));
+  assert.ok(Object.isFrozen(viewer.view));
+  assert.equal('dispose' in viewer.view, false);
   assert.equal('replaceOutlineGraph' in viewer, false);
-  assert.equal('compose' in viewer.outlines.appearance, false);
-  assert.equal(viewer.outlines.appearance.color, '#00ffff');
-  viewer.outlines.appearance.setColor('#123456');
-  viewer.outlines.select('pyramid-dog');
-  assert.equal(viewer.outlines.appearance.color, '#123456');
-  assert.equal(viewer.outlines.selected, 'pyramid-dog');
+  assert.equal('compose' in viewer.view.outlines.appearance, false);
+  assert.equal(viewer.view.outlines.appearance.color, '#00ffff');
+  viewer.view.outlines.appearance.setColor('#123456');
+  viewer.view.outlines.select('pyramid-dog');
+  assert.equal(viewer.view.outlines.appearance.color, '#123456');
+  assert.equal(viewer.view.outlines.selected, 'pyramid-dog');
   await viewer.dispose();
+});
+
+void test('camera frames publish one immutable committed pose and stay quiet at rest', async (t) => {
+  const { viewer, frame, draw } = setup(t);
+  await viewer.loadAssembly(manifest);
+  frame(0);
+  const events: EngineFrame[] = [];
+  const stop = viewer.onFrame((event) => {
+    assert.deepEqual(event.cameraPose, viewer.getCameraPose());
+    assert.ok(Object.isFrozen(event) && Object.isFrozen(event.cameraPose.target));
+    events.push(event);
+  });
+  const pose = {
+    target: { x: 0.1, y: -0.2, z: 0.3 },
+    azimuth: 0.1234567890123456,
+    polar: 1.4,
+    distance: 2.123456789012345,
+  };
+  viewer.setCameraPose(pose);
+  assert.deepEqual(viewer.getCameraPose(), pose);
+  assert.equal(events.length, 0, 'pose notifications use the existing frame boundary');
+  frame(16);
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0], {
+    timeMs: 16,
+    interactive: true,
+    cameraPose: pose,
+    cameraPosition: events[0]!.cameraPosition,
+  });
+  const draws = draw.mock.callCount();
+  frame(32);
+  assert.equal(events.length, 1);
+  assert.equal(draw.mock.callCount(), draws);
+  await viewer.loadAssembly(manifest);
+  assert.notDeepEqual(viewer.getCameraPose(), pose, 'a replacement still starts at its overview');
+  frame(48);
+  stop();
+  await viewer.dispose();
+  const before = viewer.getCameraPose();
+  viewer.setCameraPose(pose);
+  assert.deepEqual(viewer.getCameraPose(), before);
+  assert.throws(() => viewer.onFrame(() => {}), /disposed/);
+});
+
+void test('assembly commit snapshots its initial pose and publishes no intermediate overview', async (t) => {
+  const { viewer, source, frame } = setup(t);
+  const pending = deferred<ReturnType<typeof geometry>>();
+  source.load.mock.mockImplementationOnce(() => pending.promise);
+  const input = {
+    target: { x: 0.25, y: -0.5, z: 0.125 },
+    azimuth: 0.1234567890123456,
+    polar: 1.4,
+    distance: 3.123456789012345,
+  };
+  const expected = { ...input, target: { ...input.target } };
+  const views: string[] = [];
+  viewer.onViewChange(({ reason }) => {
+    views.push(reason);
+    assert.deepEqual(
+      viewer.getCameraPose(),
+      expected,
+      'observers must see the chosen pose immediately',
+    );
+  });
+  const loading = viewer.loadAssembly(manifest, input);
+  input.target.x = 100;
+  input.distance = 50;
+  pending.resolve(geometry());
+  const loaded = await loading;
+  assert.deepEqual(views, ['assembly']);
+  assert.equal(loaded.cameraRestore, 'restored');
+  assert.deepEqual(loaded.cameraPose, expected);
+  assert.ok(Object.isFrozen(loaded) && Object.isFrozen(loaded.cameraPosition));
+  const positions: EngineFrame[] = [];
+  viewer.onFrame((value) => positions.push(value));
+  frame(0);
+  assert.deepEqual(positions[0]!.cameraPosition, loaded.cameraPosition);
+  assert.ok(
+    Math.abs(
+      loaded.cameraPosition.y - (expected.target.y + expected.distance * Math.cos(expected.polar)),
+    ) < 1e-12,
+  );
+  assert.equal('dispose' in viewer.view, false);
+  assert.equal('navigate' in viewer.view, false);
+});
+
+void test('explicit pose replacement emits once from idle, inertia and flight', async (t) => {
+  const { viewer, frame } = setup(t);
+  assert.throws(() => viewer.setCameraPose(viewer.getCameraPose()), /loaded assembly/);
+  await viewer.loadAssembly(manifest);
+  frame(0);
+  const reasons: string[] = [];
+  viewer.onViewChange(({ reason }) => reasons.push(reason));
+  const pose = { target: { x: 0.25, y: 0.5, z: 0 }, azimuth: 0.2, polar: 1.4, distance: 4 };
+  for (const mode of ['idle', 'inertia', 'flight']) {
+    if (mode === 'inertia') {
+      viewer.navigate({ type: 'orbit', x: 0.1, y: 0 });
+    }
+    if (mode === 'flight') {
+      viewer.focusPart('part');
+    }
+    reasons.length = 0;
+    viewer.setCameraPose(pose);
+    assert.deepEqual(reasons, ['pose']);
+    assert.equal(viewer.isInteractive, true);
+    assert.deepEqual(viewer.getCameraPose(), pose);
+  }
+});
+
+void test('invalid initial pose commits a clean overview with an explicit restore result', async (t) => {
+  const { viewer } = setup(t);
+  const first = await viewer.loadAssembly(manifest);
+  viewer.navigate({ type: 'orbit', x: 0.1, y: 0 });
+  const reasons: string[] = [];
+  viewer.onViewChange(({ reason }) => reasons.push(reason));
+  const loaded = await viewer.loadAssembly(manifest, { ...first.cameraPose, distance: Infinity });
+  assert.equal(loaded.cameraRestore, 'invalid-pose');
+  assert.deepEqual(loaded.cameraPose, first.cameraPose);
+  assert.deepEqual(reasons, ['assembly']);
+});
+
+void test('settling consumes pointer invalidation without losing motion queued by a view subscriber', async (t) => {
+  const { viewer, frame, draw } = setup(t);
+  await viewer.loadAssembly(manifest);
+  frame(0);
+  const initialAzimuth = viewer.getCameraPose().azimuth;
+  let restart = true;
+  const frames: EngineFrame[] = [];
+  viewer.onFrame((value) => frames.push(value));
+  viewer.onViewChange(({ reason }) => {
+    if (reason === 'navigation' && viewer.isInteractive) {
+      viewer.requestFrame(); // Browser hover invalidation belongs to the current pointer pass.
+      if (restart) {
+        restart = false;
+        viewer.navigate({ type: 'orbit', x: 0.05, y: 0 });
+      }
+    }
+  });
+  viewer.navigate({ type: 'orbit', x: 0.05, y: 0 });
+  for (let time = 16; time < 10000; time += 16) {
+    frame(time);
+  }
+  assert.equal(restart, false, 'view subscriber must have queued the second movement');
+  assert.equal(viewer.isInteractive, true, 'queued movement must not be left without frames');
+  assert.ok(
+    initialAzimuth - viewer.getCameraPose().azimuth > 0.6,
+    'both orbit commands must reach the camera',
+  );
+  const count = frames.length;
+  const draws = draw.mock.callCount();
+  frame(11000);
+  assert.equal(frames.length, count);
+  assert.equal(draw.mock.callCount(), draws);
+});
+
+void test('a held drag sleeps after damping, then release restores hover in one frame', async (t) => {
+  const { viewer, frame, draw } = setup(t);
+  await viewer.loadAssembly(manifest);
+  frame(0);
+  viewer.navigate({ type: 'start' });
+  viewer.navigate({ type: 'orbit', x: 0.05, y: 0 });
+  for (let time = 16; time < 10000; time += 16) {
+    frame(time);
+  }
+  assert.equal(viewer.isInteractive, false, 'held drag still owns hover');
+  const count = draw.mock.callCount();
+  frame(11000);
+  assert.equal(draw.mock.callCount(), count, 'held pointer cannot keep drawing a stationary scene');
+  viewer.navigate({ type: 'end' });
+  frame(12000);
+  assert.equal(viewer.isInteractive, true);
+  frame(13000);
+  assert.equal(draw.mock.callCount(), count + 1);
+});
+
+void test('new-source annotations start on the first frame after the assembly promise settles', async (t) => {
+  const { viewer, frame } = setup(t);
+  const sources: (string | null)[] = [];
+  viewer.view.onAnnotations((snapshot) => sources.push(snapshot.sourceId));
+  const first = await viewer.view.loadAssembly(manifest);
+  assert.equal(sources.length, 1, 'loading must not publish a new-source observation');
+  assert.equal(sources.at(-1), null);
+  frame(0);
+  assert.equal(sources.at(-1), first.sourceId);
+  const second = await viewer.view.loadAssembly(manifest);
+  assert.notEqual(second.sourceId, first.sourceId);
+  assert.equal(sources.at(-1), null, 'replacement retires old labels before drawing');
+  assert.equal(
+    sources.includes(second.sourceId),
+    false,
+    'UI must be able to commit the new source after await',
+  );
+  frame(16);
+  assert.equal(sources.at(-1), second.sourceId);
 });

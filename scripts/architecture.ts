@@ -501,7 +501,6 @@ export function checkTypes(root: string, overrides: Sources = new Map()): string
   const allowedOrigins = [
     'src/engine/index.ts',
     'src/engine/contracts.ts',
-    'src/engine/ports.ts',
     'src/engine/outline/index.ts',
     'src/engine/annotations/index.ts',
     'src/workspace/index.ts',

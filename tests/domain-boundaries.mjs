@@ -31,9 +31,15 @@ export async function runWorkspaceChecks() {
       const viewer = fake.createViewer(options);
       return {
         ...viewer,
-        focusPart(key) {
-          check(fake.highlights.at(-1).selected === key, 'Focus ran before the highlight commit.');
-          viewer.focusPart(key);
+        view: {
+          ...viewer.view,
+          focusPart(key) {
+            check(
+              fake.highlights.at(-1).selected === key,
+              'Focus ran before the highlight commit.',
+            );
+            viewer.view.focusPart(key);
+          },
         },
       };
     },

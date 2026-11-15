@@ -17,6 +17,8 @@ export type ClosedApplicationAPI = [
   Assert<Absent<ViewerPort<string>, 'camera'>>,
   Assert<Absent<ViewerPort<string>, 'scene'>>,
   Assert<Absent<ViewerPort<string>, 'render'>>,
+  Assert<Absent<ViewerPort<string>, 'dispose'>>,
+  Assert<Absent<ViewerPort<string>, 'init'>>,
   Assert<Absent<CanvasViewerPort<string>, 'pick'>>,
   Assert<Absent<CanvasViewerPort<string>, 'requestFrame'>>,
   Assert<Absent<OutlineControl<'cross4', Cross4Parameters>, 'build'>>,

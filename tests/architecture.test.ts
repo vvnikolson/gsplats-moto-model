@@ -177,7 +177,7 @@ for (const [name, file, code, reason] of [
   [
     'private UI sibling',
     'ui/annotations/Bad.ts',
-    `import { useCanvasViewer } from '../workspace/useCanvasViewer.ts';`,
+    `import { useHudViewport } from '../workspace/useHudViewport.ts';`,
     /UI slice is private/,
   ],
   [

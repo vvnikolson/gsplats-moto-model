@@ -1,12 +1,11 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector3, type Sphere } from 'three/webgpu';
-import { OrbitNavigation } from './OrbitNavigation.ts';
 import {
   CameraFlight,
   createFlightSample,
   type FlightPose,
   type FlightSample,
 } from '../../math/index.ts';
-import type { CameraNavigationLimits, NavigationCommand } from '../contracts.ts';
+import type { CameraNavigationLimits, CameraPose, NavigationCommand } from '../contracts.ts';
 
 /** A resolved view in world coordinates. The camera copies it when accepting a command. */
 export interface PartFocusTarget {
@@ -45,6 +44,16 @@ const FOCUS_ANGULAR_SPEED_TOLERANCE = 1e-7;
 const FOCUS_ROUNDOFF_MARGIN = 16 * Number.EPSILON;
 const MIN_ORBIT_RADIUS_FACTOR = 1.5;
 const MAX_OVERVIEW_DISTANCE_FACTOR = 2;
+const POLE_MARGIN = 1e-6;
+
+/** Keeps equivalent revolutions out of public snapshots and removes negative zero. */
+function wrapAzimuth(angle: number): number {
+  if (angle >= -Math.PI && angle < Math.PI) {
+    return angle === 0 ? 0 : angle;
+  }
+  const wrapped = (((angle % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 // Armed input preserves hover; resuming an unsettled camera preserves motion.
 const NAVIGATION_TRANSITIONS: Record<NavigationState, Record<NavigationEvent, NavigationState>> = {
@@ -65,14 +74,20 @@ export interface CameraRigOptions {
   readonly limits?: CameraNavigationLimits;
   /** Requests camera/input work on the next frame. */
   readonly invalidate: () => void;
-  /** Called only when isInteractive changes, after the camera operation finishes. */
-  readonly onInteractivityChange: () => void;
 }
 
 /** Owns the camera, navigation input, framing, and damping lifetime. */
 export class CameraRig {
   readonly camera = new PerspectiveCamera(50, 1, 0.01, 100);
-  #controls: OrbitNavigation;
+  readonly #target = new Vector3();
+  readonly #orbit = new Spherical();
+  readonly #pan = new Vector3();
+  readonly #axis = new Vector3();
+  #thetaDelta = 0;
+  #phiDelta = 0;
+  #zoomScale = 1;
+  #minDistance = 0;
+  #maxDistance = Infinity;
   #navigation: NavigationState | 'disposed' = 'idle';
   #flight: CameraFlight | null = null;
   #focusGoal: PartFocusTarget | null = null;
@@ -92,18 +107,101 @@ export class CameraRig {
     if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max > Math.PI || min > max) {
       throw new Error('Camera polar limits must satisfy 0 <= min <= max <= PI.');
     }
-    this.#limits = Object.freeze({ minPolarAngle: min, maxPolarAngle: max });
-    this.camera.position.set(0, 0.35, 3.2);
-    this.#controls = new OrbitNavigation(this.camera);
-    this.#controls.minPolarAngle = min;
-    this.#controls.maxPolarAngle = max;
-    this.#controls.enableDamping = true;
-    this.#observeControls();
+    const lower = Math.max(min, POLE_MARGIN);
+    const upper = Math.min(max, Math.PI - POLE_MARGIN);
+    if (lower > upper) {
+      throw new RangeError('Camera polar limits must exclude the poles.');
+    }
+    this.#limits = Object.freeze({ minPolarAngle: lower, maxPolarAngle: upper });
+    this.#orbit.setFromVector3(new Vector3(0, 0.35, 3.2));
+    this.#orbit.phi = MathUtils.clamp(this.#orbit.phi, lower, upper);
+    this.#updateCamera();
+  }
+
+  /** Copies only the displayed orbit, never a flight goal or mutable scratch buffer. */
+  getPose(): CameraPose {
+    return Object.freeze({
+      target: Object.freeze({ x: this.#target.x, y: this.#target.y, z: this.#target.z }),
+      azimuth: this.#orbit.theta,
+      polar: this.#orbit.phi,
+      distance: this.#orbit.radius,
+    });
+  }
+
+  /** Validates before cancelling motion, then commits pose, clipping and navigation together. */
+  setPose(pose: CameraPose): void {
+    if (this.#navigation === 'disposed') {
+      return;
+    }
+    if (!this.#bounds) {
+      throw new Error('Camera pose requires a loaded assembly.');
+    }
+    const orbit = this.#validatedOrbit(pose, this.#bounds);
+    this.#cancelInput();
+    this.#focusGoal = null;
+    this.#target.copy(pose.target);
+    this.#orbit.copy(orbit);
+    this.#updateCamera();
+    this.#updateDistanceLimits(this.#bounds.radius);
+    this.#navigate('reset');
+  }
+
+  /** Validation uses a candidate so rejected input cannot disturb motion or working buffers. */
+  #validatedOrbit(pose: CameraPose, bounds: Sphere): Spherical {
+    // JavaScript callers do not receive TypeScript's structural checks.
+    if (!pose || typeof pose !== 'object' || !pose.target || typeof pose.target !== 'object') {
+      throw new RangeError('Invalid camera pose.');
+    }
+    const { target, azimuth, polar, distance } = pose;
+    if (
+      ![target.x, target.y, target.z, azimuth, polar, distance].every(Number.isFinite) ||
+      distance <= 0 ||
+      polar < 0 ||
+      polar > Math.PI
+    ) {
+      throw new RangeError('Invalid camera pose.');
+    }
+    const orbit = new Spherical(
+      distance,
+      MathUtils.clamp(polar, this.#limits.minPolarAngle, this.#limits.maxPolarAngle),
+      wrapAzimuth(azimuth),
+    );
+    const position = new Vector3().setFromSpherical(orbit).add(target);
+    // Finite input can still overflow or lose the entire offset far from the origin.
+    const offset = position.clone().sub(target);
+    const reach =
+      Math.hypot(
+        position.x - bounds.center.x,
+        position.y - bounds.center.y,
+        position.z - bounds.center.z,
+      ) +
+      bounds.radius * 2;
+    if (
+      !Number.isFinite(reach) ||
+      !Number.isFinite(position.lengthSq()) ||
+      !Number.isFinite(offset.lengthSq()) ||
+      offset.lengthSq() === 0
+    ) {
+      throw new RangeError('Camera pose cannot be represented by the camera.');
+    }
+    return orbit;
   }
 
   /** A stationary press permits hover; camera motion and its inertia suspend it. */
   get isInteractive(): boolean {
     return this.#flight === null && (this.#navigation === 'idle' || this.#navigation === 'armed');
+  }
+
+  /** A held drag can suspend hover after motion stops; it must not keep the render loop awake. */
+  get needsUpdate(): boolean {
+    return (
+      this.#flight !== null ||
+      this.#navigation === 'settling' ||
+      this.#thetaDelta !== 0 ||
+      this.#phiDelta !== 0 ||
+      this.#zoomScale !== 1 ||
+      this.#pan.lengthSq() !== 0
+    );
   }
 
   /** Updates projection for a nonzero viewport. */
@@ -163,39 +261,49 @@ export class CameraRig {
       return;
     }
     this.#focusGoal = goal;
-    this.#controls.cancel();
+    this.#cancelInput();
     this.#setNavigation('idle', flight);
     this.#options.invalidate();
   }
 
-  /** Fits the narrower view cone and starts a new navigation lifetime atomically. */
-  fitToSphere(sphere: Sphere): void {
+  /** Commits scene bounds and one view. Invalid initial poses fall back to the fitted overview. */
+  fitToSphere(sphere: Sphere, initialPose?: CameraPose): boolean {
     if (this.#navigation === 'disposed') {
-      return;
+      return false;
     }
-
+    let restored = false;
+    let target = sphere.center;
+    let orbit = new Spherical().setFromVector3(new Vector3(1, 0.35, 1));
+    orbit.radius = this.#fitDistance(sphere.radius);
+    orbit.phi = MathUtils.clamp(orbit.phi, this.#limits.minPolarAngle, this.#limits.maxPolarAngle);
+    if (initialPose) {
+      try {
+        orbit = this.#validatedOrbit(initialPose, sphere);
+        target = new Vector3().copy(initialPose.target);
+        restored = true;
+      } catch (error: unknown) {
+        if (!(error instanceof RangeError)) {
+          throw error;
+        }
+      }
+    }
+    // No observer sees an overview followed by a restore: bounds and the chosen orbit commit once.
     this.#bounds = sphere.clone();
     this.#focusGoal = null;
-    this.#controls.cancel();
-    const controls = this.#controls;
-    this.#unobserveControls();
-    try {
-      const radius = Math.max(sphere.radius, 0.01);
-      const distance = this.#fitDistance(radius);
-      this.camera.position.set(1, 0.35, 1).normalize().multiplyScalar(distance).add(sphere.center);
-      controls.target.copy(sphere.center);
-      this.#updateDistanceLimits(sphere.radius);
-      controls.update();
-      this.#updateCamera();
-    } finally {
-      controls.enableDamping = true;
-      this.#observeControls();
-    }
+    this.#cancelInput();
+    this.#target.copy(target);
+    this.#orbit.copy(orbit);
+    this.#updateCamera();
+    this.#updateDistanceLimits(sphere.radius);
     this.#navigate('reset');
+    return restored;
   }
 
   /** Advances camera motion before picking and returns whether another frame is needed. */
   update(timeMs: number): boolean {
+    if (this.#navigation === 'disposed') {
+      return false;
+    }
     const flight = this.#flight;
     if (flight) {
       if (this.#lastFlightTime !== null) {
@@ -206,49 +314,71 @@ export class CameraRig {
       }
       this.#lastFlightTime = timeMs;
       const pose = this.#sampleFlight(flight, this.#flightElapsedMs, this.#sample);
-      this.#controls.target.copy(pose.target);
-      this.camera.position.copy(pose.target).add(this.#offset.setFromSpherical(pose.orbit));
-      this.camera.lookAt(pose.target);
+      this.#target.copy(pose.target);
+      this.#orbit.copy(pose.orbit);
       this.#updateCamera();
       if (this.#flightElapsedMs >= flight.durationMs) {
-        this.#restoreNavigation(this.#focusGoal!.bounds.radius);
+        this.#updateDistanceLimits(this.#focusGoal!.bounds.radius);
         this.#setNavigation('idle');
         return false;
       }
       return true;
     }
     let changed = false;
-    if (this.#navigation !== 'disposed' && !this.isInteractive) {
-      changed = this.#controls.update();
+    if (!this.isInteractive) {
+      changed = this.#updateInput();
       if (!changed) {
         // Stop ticking here: even a quiet update can leave subpixel inertia.
+        this.#cancelInput();
         this.#navigate('settled');
       }
     }
-    this.#updateCamera();
     return changed;
   }
 
-  /** Removes controls and listeners once. No change event is sent on disposal. */
+  /** Ends motion once. No change event is sent on disposal. */
   dispose(): void {
     if (this.#navigation === 'disposed') {
       return;
     }
     this.#setNavigation('disposed');
-    this.#unobserveControls();
-    this.#controls.dispose();
+    this.#cancelInput();
   }
 
-  #observeControls(): void {
-    this.#controls.addEventListener('start', this.#onNavigationStart);
-    this.#controls.addEventListener('end', this.#onNavigationEnd);
-    this.#controls.addEventListener('change', this.#onViewChange);
+  #cancelInput(): void {
+    this.#thetaDelta = this.#phiDelta = 0;
+    this.#zoomScale = 1;
+    this.#pan.set(0, 0, 0);
   }
 
-  #unobserveControls(): void {
-    this.#controls.removeEventListener('start', this.#onNavigationStart);
-    this.#controls.removeEventListener('end', this.#onNavigationEnd);
-    this.#controls.removeEventListener('change', this.#onViewChange);
+  /** Damping changes the owned orbit; camera transforms are only its projection. */
+  #updateInput(): boolean {
+    const { x, y, z } = this.camera.position;
+    const beforeTarget = this.#offset.copy(this.#target);
+    const amount = 0.05;
+    this.#orbit.theta += this.#thetaDelta * amount;
+    this.#orbit.phi = MathUtils.clamp(
+      this.#orbit.phi + this.#phiDelta * amount,
+      this.#limits.minPolarAngle,
+      this.#limits.maxPolarAngle,
+    );
+    this.#orbit.radius = MathUtils.clamp(
+      this.#orbit.radius * this.#zoomScale,
+      this.#minDistance,
+      this.#maxDistance,
+    );
+    this.#target.addScaledVector(this.#pan, amount);
+    const targetMovement = beforeTarget.distanceToSquared(this.#target);
+    this.#updateCamera();
+    this.#thetaDelta *= 1 - amount;
+    this.#phiDelta *= 1 - amount;
+    this.#pan.multiplyScalar(1 - amount);
+    this.#zoomScale = 1;
+    const position = this.camera.position;
+    return (
+      (position.x - x) ** 2 + (position.y - y) ** 2 + (position.z - z) ** 2 > 1e-12 ||
+      targetMovement > 1e-12
+    );
   }
 
   #navigate(event: NavigationEvent): void {
@@ -267,15 +397,11 @@ export class CameraRig {
   }
 
   #setNavigation(state: NavigationState | 'disposed', flight: CameraFlight | null = null): void {
-    const wasInteractive = this.isInteractive;
     this.#navigation = state;
     this.#flight = flight;
     this.#flightElapsedMs = 0;
     if (!flight) {
       this.#lastFlightTime = null;
-    }
-    if (state !== 'disposed' && wasInteractive !== this.isInteractive) {
-      this.#options.onInteractivityChange();
     }
   }
 
@@ -286,10 +412,8 @@ export class CameraRig {
   }
 
   #readPose(): CameraSample {
-    this.#sample.target.copy(this.#controls.target);
-    this.#sample.orbit.setFromVector3(
-      this.#offset.subVectors(this.camera.position, this.#controls.target),
-    );
+    this.#sample.target.copy(this.#target);
+    this.#sample.orbit.copy(this.#orbit);
     this.#sample.targetVelocity.set(0, 0, 0);
     this.#sample.radialVelocity = 0;
     this.#sample.polarVelocity = 0;
@@ -350,31 +474,35 @@ export class CameraRig {
 
   /** Commits world and projection matrices together for every navigation mode. */
   #updateCamera(): void {
+    this.#orbit.theta = wrapAzimuth(this.#orbit.theta);
+    this.camera.position.copy(this.#target).add(this.#offset.setFromSpherical(this.#orbit));
+    this.camera.lookAt(this.#target);
     if (this.#bounds) {
-      const distance = this.camera.position.distanceTo(this.#controls.target);
-      this.camera.near = Math.max(Math.min(this.#bounds.radius, distance) / 1000, 1e-5);
+      const distance = this.#orbit.radius;
+      // A restored close-up may be smaller than the usual near-plane floor.
+      this.camera.near = Math.max(
+        Math.min(this.#bounds.radius, distance) / 1000,
+        Math.min(1e-5, distance / 1000),
+      );
       this.camera.far = Math.max(
         10,
-        this.camera.position.distanceTo(this.#bounds.center) + this.#bounds.radius * 2,
+        Math.hypot(
+          this.camera.position.x - this.#bounds.center.x,
+          this.camera.position.y - this.#bounds.center.y,
+          this.camera.position.z - this.#bounds.center.z,
+        ) +
+          this.#bounds.radius * 2,
       );
       this.camera.updateProjectionMatrix();
     }
     this.camera.updateMatrixWorld();
   }
 
-  #restoreNavigation(radius: number): void {
-    this.#controls.enableDamping = true;
-    this.#updateDistanceLimits(radius);
-  }
-
   /** One zoom policy for overview and focus; handoff always preserves the displayed pose. */
   #updateDistanceLimits(radius: number): void {
-    const distance = this.camera.position.distanceTo(this.#controls.target);
-    this.#controls.minDistance = Math.min(
-      Math.max(radius, 0.01) * MIN_ORBIT_RADIUS_FACTOR,
-      distance,
-    );
-    this.#controls.maxDistance = Math.max(
+    const distance = this.#orbit.radius;
+    this.#minDistance = Math.min(Math.max(radius, 0.01) * MIN_ORBIT_RADIUS_FACTOR, distance);
+    this.#maxDistance = Math.max(
       this.#fitDistance(this.#bounds!.radius) * MAX_OVERVIEW_DISTANCE_FACTOR,
       distance,
     );
@@ -392,13 +520,36 @@ export class CameraRig {
       throw new RangeError('Invalid navigation command.');
     }
     if (command.type !== 'end' && this.#flight && this.#focusGoal) {
-      this.#restoreNavigation(this.#focusGoal.bounds.radius);
+      this.#updateDistanceLimits(this.#focusGoal.bounds.radius);
       this.#setNavigation('idle');
     }
-    this.#controls.input(command);
+    switch (command.type) {
+      case 'start':
+        this.#navigate('start');
+        return;
+      case 'end':
+        this.#navigate('end');
+        return;
+      case 'orbit':
+        this.#thetaDelta -= command.x * 2 * Math.PI;
+        this.#phiDelta -= command.y * 2 * Math.PI;
+        break;
+      case 'pan': {
+        const reach = 2 * this.#orbit.radius * Math.tan(MathUtils.degToRad(this.camera.fov / 2));
+        this.#pan.addScaledVector(
+          this.#axis.setFromMatrixColumn(this.camera.matrix, 0),
+          -command.x * reach,
+        );
+        this.#pan.addScaledVector(
+          this.#axis.setFromMatrixColumn(this.camera.matrix, 1),
+          command.y * reach,
+        );
+        break;
+      }
+      case 'dolly':
+        this.#zoomScale *= command.scale;
+        break;
+    }
+    this.#navigate('change');
   }
-
-  #onNavigationStart = (): void => this.#navigate('start');
-  #onNavigationEnd = (): void => this.#navigate('end');
-  #onViewChange = (): void => this.#navigate('change');
 }

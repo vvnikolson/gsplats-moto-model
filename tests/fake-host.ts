@@ -1,10 +1,13 @@
 import type {
   AnnotationSnapshot,
+  CameraPose,
+  EngineFrame,
   OutlineControl,
   OutlineControls,
   OutlineKind,
   ParameterDescriptors,
   PartPointerEvent,
+  ViewerPort,
 } from '../src/engine/index.ts';
 import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/index.ts';
 import type { CanvasViewerFactory, CanvasViewerPort } from '../src/workspace/index.ts';
@@ -44,9 +47,40 @@ function control<K extends OutlineKind, P extends object>(
 export function fakeHost() {
   const focused: string[] = [];
   const highlights: { readonly hovered: string | null; readonly selected: string | null }[] = [];
+  const poses: CameraPose[] = [];
+  let sendFrame: (
+    pose: CameraPose,
+    position?: { x: number; y: number; z: number },
+  ) => void = () => {};
   let disposals = 0;
   let send: (event: PartPointerEvent<string>) => void = () => {};
   const createViewer: CanvasViewerFactory = <K extends string>(): CanvasViewerPort<K> => {
+    let disposed = false;
+    let sourceNumber = 0;
+    let pose: CameraPose = Object.freeze({
+      target: Object.freeze({ x: 0, y: 0, z: 0 }),
+      azimuth: 0,
+      polar: Math.PI / 2,
+      distance: 3,
+    });
+    const frames = new Set<(frame: EngineFrame) => void>();
+    const observedCamera = () => ({
+      cameraPose: pose,
+      cameraPosition: Object.freeze({ x: 7, y: 8, z: 9 }),
+    });
+    sendFrame = (value, position) => {
+      pose = Object.freeze({ ...value, target: Object.freeze({ ...value.target }) });
+      for (const listener of frames) {
+        listener(
+          Object.freeze({
+            timeMs: 0,
+            interactive: true,
+            ...observedCamera(),
+            ...(position ? { cameraPosition: Object.freeze({ ...position }) } : {}),
+          }),
+        );
+      }
+    };
     let snapshot: AnnotationSnapshot<K> = EMPTY_ANNOTATION_SNAPSHOT;
     const observations = new Set<(value: AnnotationSnapshot<K>) => void>();
     const selectionListeners = new Set<() => void>();
@@ -133,12 +167,46 @@ export function fakeHost() {
         };
       },
     };
-    return {
+    const view: ViewerPort<K> = {
       outlines,
-      async init() {},
-      async loadAssembly(manifest) {
+      getCameraPose: () => pose,
+      setCameraPose(value) {
+        sendFrame(value);
+        poses.push(pose);
+      },
+      onFrame(listener) {
+        frames.add(listener);
+        return () => {
+          frames.delete(listener);
+        };
+      },
+      async loadAssembly(manifest, initialPose) {
+        const valid =
+          initialPose &&
+          [
+            initialPose.target.x,
+            initialPose.target.y,
+            initialPose.target.z,
+            initialPose.azimuth,
+            initialPose.polar,
+            initialPose.distance,
+          ].every(Number.isFinite) &&
+          initialPose.distance > 0 &&
+          initialPose.polar >= 0 &&
+          initialPose.polar <= Math.PI;
+        pose = valid
+          ? Object.freeze({ ...initialPose, target: Object.freeze({ ...initialPose.target }) })
+          : Object.freeze({
+              target: Object.freeze({ x: 0, y: 0, z: 0 }),
+              azimuth: 0,
+              polar: Math.PI / 2,
+              distance: 3,
+            });
+        if (valid) {
+          poses.push(pose);
+        }
         snapshot = Object.freeze({
-          sourceId: 'fake',
+          sourceId: `fake-${++sourceNumber}`,
           modelCenter: Object.freeze({ x: 0.5, y: 0.5 }),
           coverage: Object.freeze([]),
           parts: Object.freeze(
@@ -161,9 +229,19 @@ export function fakeHost() {
               ),
           ),
         });
-        for (const listener of observations) {
-          listener(snapshot);
-        }
+        const loaded = snapshot;
+        setTimeout(() => {
+          if (!disposed && snapshot === loaded) {
+            for (const listener of observations) {
+              listener(loaded);
+            }
+          }
+        }, 0);
+        return Object.freeze({
+          sourceId: snapshot.sourceId!,
+          ...observedCamera(),
+          cameraRestore: valid ? 'restored' : initialPose ? 'invalid-pose' : 'overview',
+        });
       },
       setHighlightedParts(value) {
         highlights.push(value);
@@ -178,6 +256,9 @@ export function fakeHost() {
           observations.delete(listener);
         };
       },
+    };
+    return {
+      view,
       onPartPointerEvent(listener) {
         send = (event) => listener(event as PartPointerEvent<K>);
         return () => {
@@ -186,7 +267,9 @@ export function fakeHost() {
       },
       async dispose() {
         disposals++;
+        disposed = true;
         observations.clear();
+        frames.clear();
       },
     };
   };
@@ -194,6 +277,9 @@ export function fakeHost() {
     createViewer,
     focused,
     highlights,
+    poses,
+    frame: (pose: CameraPose, position?: { x: number; y: number; z: number }) =>
+      sendFrame(pose, position),
     emit: (event: PartPointerEvent<string>) => send(event),
     get disposals() {
       return disposals;

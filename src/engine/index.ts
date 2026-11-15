@@ -3,8 +3,11 @@ export { EMPTY_ANNOTATION_SNAPSHOT } from './annotations/index.ts';
 export type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from './annotations/index.ts';
 export type {
   AssemblyManifest,
+  AssemblyLoadResult,
   AssemblyTransform,
   CameraNavigationLimits,
+  CameraPose,
+  CameraView,
   EngineFrame,
   HighlightState,
   NavigationCommand,
@@ -14,6 +17,7 @@ export type {
   RenderViewport,
   UnsubscribeFn,
   ViewChange,
+  ViewerPort,
 } from './contracts.ts';
 export type {
   Cross4Parameters,
@@ -26,4 +30,3 @@ export type {
   ParameterDescriptors,
   PyramidDoGParameters,
 } from './outline/index.ts';
-export type { ViewerPort } from './ports.ts';

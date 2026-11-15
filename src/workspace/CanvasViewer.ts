@@ -1,13 +1,10 @@
 import { createSplatViewer, SPZGeometrySource, type HostEngine } from '../engine/runtime.ts';
 import { createBrowserGraphicsRuntime } from './BrowserGraphicsRuntime.ts';
 import type {
-  AnnotationSnapshot,
-  AssemblyManifest,
-  HighlightState,
-  OutlineControls,
   PartPointerEvent,
   RenderViewport,
   UnsubscribeFn,
+  ViewerPort,
 } from '../engine/index.ts';
 import type { CanvasViewerOptions, CanvasViewerPort } from './contracts.ts';
 import { CanvasNavigation } from './CanvasNavigation.ts';
@@ -21,6 +18,7 @@ export type HostEngineFactory<K extends string> = (
 
 /** Owns browser bindings and connects them to the engine's commands and DTO events. */
 export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
+  readonly view: ViewerPort<K>;
   readonly #canvas: HTMLCanvasElement;
   readonly #container: HTMLElement;
   readonly #engine: HostEngine<K>;
@@ -55,6 +53,7 @@ export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
       this.#canvas.remove();
       throw error;
     }
+    this.view = this.#engine.view;
     try {
       this.#navigation = new CanvasNavigation(this.#canvas, (command) =>
         this.#engine.navigate(command),
@@ -85,11 +84,12 @@ export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
           }
         },
       });
-      this.#subscriptions.push(this.#engine.onFrame(() => this.#interaction?.update()));
+      this.#subscriptions.push(this.view.onFrame(() => this.#interaction?.update()));
       this.#subscriptions.push(
         this.#engine.onViewChange(({ reason }) => {
-          if (reason === 'assembly') {
+          if (reason === 'assembly' || reason === 'pose') {
             this.#navigation?.reset();
+            // A restored view retires pending clicks as well as orbit contacts.
             this.#interaction?.reset();
           } else {
             this.#interaction?.invalidateView();
@@ -103,25 +103,6 @@ export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
       void this.dispose().catch(this.#onError);
       throw error;
     }
-  }
-
-  init(): Promise<void> {
-    return this.#engine.init();
-  }
-  loadAssembly(manifest: AssemblyManifest<K>): Promise<void> {
-    return this.#engine.loadAssembly(manifest);
-  }
-  setHighlightedParts(state: HighlightState<K>): void {
-    this.#engine.setHighlightedParts(state);
-  }
-  focusPart(key: K): void {
-    this.#engine.focusPart(key);
-  }
-  get outlines(): OutlineControls {
-    return this.#engine.outlines;
-  }
-  onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn {
-    return this.#engine.onAnnotations(callback);
   }
 
   onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn {

@@ -23,6 +23,16 @@ test('plain viewer owns real assembly, configuration and canvas cleanup', async 
     return (await import(entry)).runPlainViewerChecks();
   });
 });
+
+test('real workspace restores URL before its first loaded frame and saves the committed pose', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/plain-viewer.mjs';
+    return (await import(entry)).runCameraUrlChecks();
+  });
+  await page.screenshot({ path: test.info().outputPath('camera-pose.png') });
+});
 test('real workspace keeps annotation projection, selection and idle work coherent', async ({
   page,
 }) => {

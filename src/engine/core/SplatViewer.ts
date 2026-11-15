@@ -4,13 +4,16 @@ import { CameraRig } from './CameraRig.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
 import { OutlineController } from '../outline/OutlineController.ts';
-import type { OutlineControls } from '../outline/index.ts';
 import type { GraphicsRuntime } from '../graphics.ts';
 import { AnnotationController } from '../annotations/AnnotationController.ts';
 import type { AnnotationSnapshot } from '../annotations/index.ts';
 import type {
   AssemblyManifest,
+  AssemblyLoadResult,
   CameraNavigationLimits,
+  CameraPose,
+  CameraView,
+  ViewerPort,
   HighlightState,
   EngineFrame,
   RenderViewport,
@@ -36,8 +39,8 @@ type FrameWork = 'update' | 'render' | 'observe' | 'sample';
 
 /** Owns scene transactions, GPU resources and the ordered render loop. */
 export class SplatViewer<K extends string> {
-  /** Settings only; GPU graph installation stays inside this viewer. */
-  readonly outlines: OutlineControls;
+  /** Public scene capability excludes GPU/browser lifetime and host-only input methods. */
+  readonly view: ViewerPort<K>;
   readonly #onError: (error: unknown) => void;
   #scene = new THREE.Scene();
   #runtime: GraphicsRuntime | null = null;
@@ -57,7 +60,7 @@ export class SplatViewer<K extends string> {
   #initPromise: Promise<void> | null = null;
   #disposePromise: Promise<void> | null = null;
   #abortController: AbortController | null = null;
-  #loads = new Set<Promise<void>>();
+  #loads = new Set<Promise<AssemblyLoadResult>>();
   #frameRequest: FrameRequest = 'update';
   #pointerNdc = new THREE.Vector2();
   #size = new THREE.Vector2();
@@ -75,11 +78,20 @@ export class SplatViewer<K extends string> {
       // Before init only selection changes; afterward installation must succeed before publication.
       this.#pipeline?.setOutline(filter);
     });
-    this.outlines = this.#outline.controls;
+    // Bind at the owner once. Browser hosts expose this exact capability without mirroring it.
+    this.view = Object.freeze({
+      outlines: this.#outline.controls,
+      loadAssembly: this.loadAssembly.bind(this),
+      setHighlightedParts: this.setHighlightedParts.bind(this),
+      focusPart: this.focusPart.bind(this),
+      getCameraPose: this.getCameraPose.bind(this),
+      setCameraPose: this.setCameraPose.bind(this),
+      onFrame: this.onFrame.bind(this),
+      onAnnotations: this.onAnnotations.bind(this),
+    });
     this.#rig = new CameraRig({
       limits: options.navigationLimits,
       invalidate: this.#invalidate,
-      onInteractivityChange: () => this.#notifyView('navigation'),
     });
     this.#setViewport(options.viewport);
   }
@@ -110,7 +122,10 @@ export class SplatViewer<K extends string> {
    * Starts initialization and geometry loading together; a prior init() call is optional.
    * Superseded loads reject with AbortError; failures leave the current assembly intact.
    */
-  loadAssembly(manifest: AssemblyManifest<K>): Promise<void> {
+  loadAssembly(
+    manifest: AssemblyManifest<K>,
+    initialPose?: CameraPose,
+  ): Promise<AssemblyLoadResult> {
     if (this.#disposed) {
       return Promise.reject(
         Object.assign(new Error('Viewer is disposed.'), { name: 'AbortError' }),
@@ -119,7 +134,9 @@ export class SplatViewer<K extends string> {
     this.#abortController?.abort();
     const controller = new AbortController();
     this.#abortController = controller;
-    const task = this.#loadAssembly(manifest, controller.signal);
+    // Inputs belong to this load even if the caller edits its object while I/O is pending.
+    const pose = initialPose && { ...initialPose, target: { ...initialPose.target } };
+    const task = this.#loadAssembly(manifest, controller.signal, pose);
     this.#loads.add(task);
     const finish = (): void => {
       this.#loads.delete(task);
@@ -154,8 +171,26 @@ export class SplatViewer<K extends string> {
     }
     const target = this.#assembly?.getPartFocusTarget(key);
     if (target) {
+      const interactive = this.#rig.isInteractive;
       this.#rig.focus(target);
+      if (interactive !== this.#rig.isInteractive) {
+        this.#notifyView('navigation');
+      }
     }
+  }
+
+  /** Snapshots the displayed orbit without exposing camera or controls. */
+  getCameraPose(): CameraPose {
+    return this.#rig.getPose();
+  }
+
+  /** Replaces the loaded view immediately; each later load chooses its own initial camera. */
+  setCameraPose(pose: CameraPose): void {
+    if (this.#disposed) {
+      return;
+    }
+    this.#rig.setPose(pose);
+    this.#notifyView('pose');
   }
 
   /** Runs after camera commit and before drawing; callbacks receive no scene objects. */
@@ -187,7 +222,11 @@ export class SplatViewer<K extends string> {
   /** Accepts semantic input; motion is applied at the next requested frame. */
   navigate(command: NavigationCommand): void {
     if (!this.#disposed) {
+      const interactive = this.#rig.isInteractive;
       this.#rig.navigate(command);
+      if (interactive !== this.#rig.isInteractive) {
+        this.#notifyView('navigation');
+      }
     }
   }
 
@@ -275,7 +314,11 @@ export class SplatViewer<K extends string> {
     this.#invalidate();
   }
 
-  async #loadAssembly(manifest: AssemblyManifest<K>, signal: AbortSignal): Promise<void> {
+  async #loadAssembly(
+    manifest: AssemblyManifest<K>,
+    signal: AbortSignal,
+    initialPose?: CameraPose,
+  ): Promise<AssemblyLoadResult> {
     // Initialization and I/O may finish in either order. Both must settle before cleanup.
     const [initialization, compilation] = await Promise.allSettled([
       this.init(),
@@ -309,11 +352,16 @@ export class SplatViewer<K extends string> {
     }
 
     // Preparation can roll back. Once published, the candidate is the live resource owner.
+    const restored = this.#rig.fitToSphere(bounds, initialPose);
+    const result: AssemblyLoadResult = Object.freeze({
+      sourceId: candidate.annotations.sourceId,
+      cameraRestore: restored ? 'restored' : initialPose ? 'invalid-pose' : 'overview',
+      ...this.#cameraView(),
+    });
     const previous = this.#assembly;
     this.#scene.add(candidate.object);
     this.#assembly = candidate;
     this.#annotations.setSource(candidate.annotations);
-    this.#rig.fitToSphere(bounds);
     try {
       previous?.dispose();
     } catch (error: unknown) {
@@ -321,6 +369,7 @@ export class SplatViewer<K extends string> {
     }
     this.#notifyView('assembly');
     this.#invalidate();
+    return result;
   }
 
   #setViewport({ width, height, pixelRatio }: RenderViewport): void {
@@ -385,7 +434,14 @@ export class SplatViewer<K extends string> {
       return;
     }
     if (work === 'update') {
-      this.#frameRequest = this.#rig.update(timeMs) ? 'update' : 'none';
+      const interactive = this.#rig.isInteractive;
+      this.#rig.update(timeMs);
+      if (interactive !== this.#rig.isInteractive) {
+        this.#notifyView('navigation');
+      }
+      // View invalidation is consumed by the pointer pass below. A command issued by a view
+      // subscriber can restart motion; check the rig again before deciding to sleep.
+      this.#frameRequest = this.#rig.needsUpdate ? 'update' : 'none';
       this.#notifyFrame(timeMs);
     }
     if (this.#disposed) {
@@ -403,8 +459,18 @@ export class SplatViewer<K extends string> {
   #notifyFrame(timeMs: number): void {
     this.#notify(
       this.#frameListeners,
-      Object.freeze({ timeMs, interactive: this.#rig.isInteractive }),
+      Object.freeze({
+        timeMs,
+        interactive: this.#rig.isInteractive,
+        ...this.#cameraView(),
+      }),
     );
+  }
+
+  /** Publish the actual committed transform, not a second spherical conversion in the UI. */
+  #cameraView(): CameraView {
+    const { x, y, z } = this.#rig.camera.position;
+    return { cameraPose: this.#rig.getPose(), cameraPosition: Object.freeze({ x, y, z }) };
   }
 
   #notifyView(reason: ViewChange['reason']): void {
