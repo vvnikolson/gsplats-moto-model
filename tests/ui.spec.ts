@@ -4,6 +4,34 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/tests/harness.html');
 });
 
+for (const width of [1280, 360]) {
+  test(`display modes preserve focus, preview and warm observations at width ${width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(async () => {
+      const entry = '/tests/domain-boundaries.mjs';
+      return (await import(entry)).runDisplayModeChecks();
+    });
+  });
+}
+
+test('hidden HUD panels do not obstruct a shifted canvas', async ({ page }) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/domain-boundaries.mjs';
+    return (await import(entry)).checkHiddenHudObstacles();
+  });
+});
+
+test('DOM activation cannot retain selection when focus is lost before its first camera frame', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const entry = '/tests/domain-boundaries.mjs';
+    return (await import(entry)).checkUnobservedFocusLoss();
+  });
+});
+
 test('workspace uses canonical activation and the real synchronous Vue bridge', async ({
   page,
 }) => {

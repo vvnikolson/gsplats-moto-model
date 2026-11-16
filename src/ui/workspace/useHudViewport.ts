@@ -19,14 +19,19 @@ export function useHudViewport(
       viewport.value = {
         width: root.clientWidth,
         height: root.clientHeight,
-        obstacles: panels.map((panel) => {
+        obstacles: panels.flatMap((panel) => {
           const rect = panel.getBoundingClientRect();
-          return {
-            left: rect.left - origin.left,
-            right: rect.right - origin.left,
-            top: rect.top - origin.top,
-            bottom: rect.bottom - origin.top,
-          };
+          // display:none has a zero rect in window coordinates, not in canvas coordinates.
+          return rect.width > 0 && rect.height > 0
+            ? [
+                {
+                  left: rect.left - origin.left,
+                  right: rect.right - origin.left,
+                  top: rect.top - origin.top,
+                  bottom: rect.bottom - origin.top,
+                },
+              ]
+            : [];
         }),
       };
     };

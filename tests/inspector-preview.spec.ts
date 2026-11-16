@@ -55,6 +55,10 @@ test('production loads inspector assets only on activation and keeps the panel o
   await panel.getByRole('button', { name: 'Annotations', exact: true }).click();
   const optics = panel.getByRole('button', { name: 'Optics', exact: true });
   await optics.click();
+  // Folder height is animated. Capture scroll only after the available scroll range settles.
+  await expect
+    .poll(() => panel.evaluate((element) => element.getAnimations({ subtree: true }).length))
+    .toBe(0);
   const scroll = await panel.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
     return element.scrollTop;

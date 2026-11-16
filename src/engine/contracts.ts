@@ -10,19 +10,21 @@ export interface RenderViewport {
 }
 
 /** A committed camera frame, published before the GPU draw. */
-export interface EngineFrame extends CameraView {
+export interface EngineFrame<K extends string = string> extends CameraView<K> {
   readonly timeMs: number;
   readonly interactive: boolean;
 }
 
 /** One observed camera view. Position is derived by the engine, never supplied by a caller. */
-export interface CameraView {
+export interface CameraView<K extends string = string> {
   readonly cameraPose: CameraPose;
   readonly cameraPosition: { readonly x: number; readonly y: number; readonly z: number };
+  /** Accepted focus target. After arrival, orbit/zoom retain it; an aborted approach or pan clears it. */
+  readonly focusedPart: K | null;
 }
 
 /** Successful scene commit, including the camera applied before any assembly notification. */
-export interface AssemblyLoadResult extends CameraView {
+export interface AssemblyLoadResult<K extends string = string> extends CameraView<K> {
   readonly sourceId: string;
   readonly cameraRestore: 'overview' | 'restored' | 'invalid-pose';
 }
@@ -109,9 +111,10 @@ export interface ViewerPort<K extends string> {
   loadAssembly(
     manifest: AssemblyManifest<K>,
     initialPose?: CameraPose,
-  ): Promise<AssemblyLoadResult>;
+  ): Promise<AssemblyLoadResult<K>>;
   setHighlightedParts(state: HighlightState<K>): void;
-  focusPart(key: K): void;
+  /** Focuses a part; null cancels the flight and focus at the displayed pose. */
+  focusPart(key: K | null): void;
   /** Returns an independent, deeply frozen snapshot of the displayed orbit. */
   getCameraPose(): CameraPose;
   /**
@@ -121,7 +124,7 @@ export interface ViewerPort<K extends string> {
    */
   setCameraPose(pose: CameraPose): void;
   /** Observes one atomic camera frame before drawing; idle draws publish nothing. */
-  onFrame(callback: (frame: EngineFrame) => void): UnsubscribeFn;
-  /** Replays the current annotation snapshot immediately. */
+  onFrame(callback: (frame: EngineFrame<K>) => void): UnsubscribeFn;
+  /** Replays the current snapshot. Observations pause while there are no subscribers. */
   onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn;
 }

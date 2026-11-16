@@ -43,15 +43,26 @@ interface SceneView {
   readonly manifest: AssemblyManifest<K>;
   readonly parts: readonly { readonly key: K; readonly label: string }[];
   readonly annotations: AnnotationSnapshot<K>;
+  readonly camera: CameraView<K>;
   readonly selected: K | null;
   readonly hover: Readonly<Record<'scene' | 'list' | 'annotation', K | null>>;
+  /** Only the label survives this deadline; hover outlines and the cursor never use it. */
+  readonly preview: { readonly partKey: K; readonly expiresAt: number } | null;
 }
 
+type DisplayMode = 'clean' | 'contextual' | 'all';
+const displayModes = [
+  { value: 'clean', label: 'Only model' },
+  { value: 'contextual', label: 'On hover' },
+  { value: 'all', label: 'All annotations' },
+] as const;
+
 /** Loading and failure may retain a working scene; a ready state always has one. */
-type WorkspaceState =
+type WorkspaceState = { readonly mode: DisplayMode } & (
   | { readonly phase: 'loading'; readonly scene: SceneView | null }
   | { readonly phase: 'ready'; readonly scene: SceneView }
-  | { readonly phase: 'error'; readonly scene: SceneView | null };
+  | { readonly phase: 'error'; readonly scene: SceneView | null }
+);
 
 /** A temporary result belongs to the view on which its operation was performed. */
 interface CameraStatus {
@@ -110,37 +121,126 @@ function cameraText({ cameraPose: pose, cameraPosition: position }: CameraView):
 const container = useTemplateRef<HTMLElement>('container');
 const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
 const cameraPanel = useTemplateRef<HTMLElement>('cameraPanel');
+const modePanel = useTemplateRef<HTMLElement>('modePanel');
 const annotationSettings = new AnnotationSettings();
-const workspace = shallowRef<WorkspaceState>({ phase: 'loading', scene: null });
-const cameraDisplayText = shallowRef('');
+const workspace = shallowRef<WorkspaceState>({ mode: 'all', phase: 'loading', scene: null });
 const cameraStatus = shallowRef<CameraStatus | null>(null);
 const cameraLinkStatus = computed(() => cameraStatus.value?.message ?? '');
 const subscriptions: UnsubscribeFn[] = [];
 let viewer: CanvasViewerPort<K> | null = null;
 let stopLoading: WatchStopHandle | undefined;
 let copyGeneration = 0;
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
+let stopAnnotations: UnsubscribeFn | undefined;
 
 const scene = computed(() => workspace.value.scene);
+const mode = computed(() => workspace.value.mode);
 const interactiveParts = computed(() => scene.value?.parts ?? []);
 const snapshot = computed(() => scene.value?.annotations ?? EMPTY_ANNOTATION_SNAPSHOT);
 const highlights = computed<HighlightState<K>>(() => ({
-  hovered:
-    scene.value?.hover.annotation ?? scene.value?.hover.list ?? scene.value?.hover.scene ?? null,
-  selected: scene.value?.selected ?? null,
+  hovered: mode.value === 'clean' || !scene.value ? null : hoveredPart(scene.value.hover),
+  selected: mode.value === 'clean' ? null : (scene.value?.selected ?? null),
 }));
+const allowedParts = computed(() =>
+  mode.value === 'all'
+    ? null
+    : [
+        ...new Set(
+          [highlights.value.hovered, scene.value?.preview?.partKey, scene.value?.selected].filter(
+            (key): key is K => key !== null && key !== undefined,
+          ),
+        ),
+      ],
+);
 const loadError = computed(() => workspace.value.phase === 'error');
 const cameraReady = computed(() => scene.value !== null);
 const cameraDisplay = computed(() =>
   cameraReady.value
-    ? cameraDisplayText.value
+    ? cameraText(scene.value!.camera)
     : loadError.value
       ? 'Camera unavailable: model loading failed.'
       : 'Loading camera…',
 );
 const viewport = useHudViewport(
   () => container.value,
-  () => [partsPanel.value, cameraPanel.value],
+  () => [partsPanel.value, cameraPanel.value, modePanel.value],
 );
+
+function hoveredPart(hover: SceneView['hover']): K | null {
+  return hover.annotation ?? hover.list ?? hover.scene;
+}
+
+function publishHighlights(): void {
+  viewer?.view.setHighlightedParts(highlights.value);
+}
+
+function cancelPreviewTimer(): void {
+  clearTimeout(previewTimer);
+  previewTimer = undefined;
+}
+
+function clearPreview(): void {
+  cancelPreviewTimer();
+  const current = scene.value;
+  if (current?.preview) {
+    updateScene({ ...current, preview: null });
+  }
+}
+
+/** Keep a warm sensor in both annotation modes; hover only changes presentation admission. */
+function syncAnnotationSubscription(): void {
+  if (mode.value === 'clean') {
+    stopAnnotations?.();
+    stopAnnotations = undefined;
+  } else if (viewer && !stopAnnotations) {
+    stopAnnotations = viewer.view.onAnnotations((value) => {
+      const current = scene.value;
+      if (
+        mode.value !== 'clean' &&
+        current &&
+        current.annotations !== value &&
+        (value.sourceId === null || value.sourceId === current.sourceId)
+      ) {
+        updateScene({ ...current, annotations: value });
+      }
+    });
+  }
+}
+
+function setMode(next: DisplayMode): void {
+  if (next === mode.value) {
+    return;
+  }
+  cancelPreviewTimer();
+  const state = workspace.value;
+  if (state.scene) {
+    const current = state.scene;
+    workspace.value = {
+      ...state,
+      mode: next,
+      scene: {
+        ...current,
+        preview: null,
+        ...(next === 'clean'
+          ? {
+              annotations: EMPTY_ANNOTATION_SNAPSHOT,
+              selected: null,
+              hover: { scene: null, list: null, annotation: null },
+              camera: { ...current.camera, focusedPart: null },
+            }
+          : {}),
+      },
+    };
+  } else {
+    workspace.value = { ...state, mode: next };
+  }
+  syncAnnotationSubscription();
+  viewer?.setPartInteractionEnabled(next !== 'clean');
+  if (next === 'clean') {
+    viewer?.view.focusPart(null);
+  }
+  publishHighlights();
+}
 
 function updateScene(next: SceneView): void {
   workspace.value = { ...workspace.value, scene: next };
@@ -165,26 +265,49 @@ function setHover(source: keyof SceneView['hover'], key: K | null): void {
   const current = scene.value;
   if (
     !current ||
+    mode.value === 'clean' ||
     current.hover[source] === key ||
     (key !== null && !current.parts.some((part) => part.key === key))
   ) {
     return;
   }
-  updateScene({ ...current, hover: { ...current.hover, [source]: key } });
-  viewer?.view.setHighlightedParts(highlights.value);
+  const hover = { ...current.hover, [source]: key };
+  const previous = hoveredPart(current.hover);
+  let preview = current.preview;
+  if (hoveredPart(hover) !== null) {
+    cancelPreviewTimer();
+    preview = null;
+  } else if (mode.value === 'contextual' && source !== 'list' && previous !== null) {
+    cancelPreviewTimer();
+    const retained = { partKey: previous, expiresAt: performance.now() + 200 };
+    preview = retained;
+    previewTimer = setTimeout(
+      () => {
+        if (scene.value?.preview === retained) {
+          clearPreview();
+        }
+      },
+      Math.max(0, retained.expiresAt - performance.now()),
+    );
+  }
+  updateScene({ ...current, hover, preview });
+  publishHighlights();
 }
 
 function activatePart(key: K | null): void {
   const current = scene.value;
-  if (!current || (key !== null && !current.parts.some((part) => part.key === key))) {
+  if (
+    mode.value === 'clean' ||
+    !current ||
+    (key !== null && !current.parts.some((part) => part.key === key))
+  ) {
     return;
   }
-  updateScene({ ...current, selected: key });
+  cancelPreviewTimer();
+  updateScene({ ...current, selected: key, preview: null });
   // Click callbacks run before drawing; selection and focus must reach the engine synchronously.
-  viewer?.view.setHighlightedParts(highlights.value);
-  if (key !== null) {
-    viewer?.view.focusPart(key);
-  }
+  publishHighlights();
+  viewer?.view.focusPart(key);
 }
 
 function clearCameraLink(): void {
@@ -235,16 +358,39 @@ onMounted(() => {
     diagnostics: props.diagnostics,
   });
   viewer = instance;
+  syncAnnotationSubscription();
+  const hidePreview = () => {
+    if (document.hidden) {
+      clearPreview();
+    }
+  };
+  document.addEventListener('visibilitychange', hidePreview);
+  subscriptions.push(() => document.removeEventListener('visibilitychange', hidePreview));
   const params = new URL(window.location.href).searchParams.getAll('cam');
   let initialPose = params.length === 1 ? parseCameraPose(params[0]!) : undefined;
   let invalidLink = params.length > 0 && !initialPose;
   subscriptions.push(bindSettingsInspector(instance.view.outlines, annotationSettings));
   subscriptions.push(
     instance.view.onFrame((frame) => {
-      if (!scene.value) {
+      const current = scene.value;
+      if (!current) {
         return;
       }
-      cameraDisplayText.value = cameraText(frame);
+      const moved = !sameCameraPose(current.camera.cameraPose, frame.cameraPose);
+      const lostSelection = current.selected !== null && frame.focusedPart !== current.selected;
+      if (moved) {
+        cancelPreviewTimer();
+      }
+      // Selection owns the pinned label. Retire both when the camera leaves that focus.
+      updateScene({
+        ...current,
+        camera: frame,
+        preview: moved ? null : current.preview,
+        selected: lostSelection ? null : current.selected,
+      });
+      if (lostSelection) {
+        publishHighlights();
+      }
       if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
         clearCameraLink();
       }
@@ -259,29 +405,22 @@ onMounted(() => {
       }
     }),
   );
-  subscriptions.push(
-    instance.view.onAnnotations((value) => {
-      const current = scene.value;
-      // Late observations cannot attach another assembly's labels to the displayed scene.
-      if (current && (value.sourceId === null || value.sourceId === current.sourceId)) {
-        updateScene({ ...current, annotations: value });
-      }
-    }),
-  );
   stopLoading = watch(
     () => props.manifest,
     async (manifest, _previous, onCleanup) => {
       const lifetime = new AbortController();
       onCleanup(() => lifetime.abort());
       const keys = manifest.parts.filter((part) => part.interactive).map((part) => part.key);
-      workspace.value = { phase: 'loading', scene: scene.value };
+      workspace.value = { mode: mode.value, phase: 'loading', scene: scene.value };
       try {
         const loaded = await instance.view.loadAssembly(manifest, initialPose);
         if (lifetime.signal.aborted) {
           return;
         }
         // Catalog, labels and selection switch only when this exact load has committed.
+        cancelPreviewTimer();
         workspace.value = {
+          mode: mode.value,
           phase: 'ready',
           scene: {
             sourceId: loaded.sourceId,
@@ -291,12 +430,13 @@ onMounted(() => {
               keys.map((key) => Object.freeze({ key, label: props.labels[key] })),
             ),
             annotations: EMPTY_ANNOTATION_SNAPSHOT,
+            camera: loaded,
+            preview: null,
             selected: null,
             hover: { scene: null, list: null, annotation: null },
           },
         };
-        instance.view.setHighlightedParts(highlights.value);
-        cameraDisplayText.value = cameraText(loaded);
+        publishHighlights();
         clearCameraLink();
         if (invalidLink || loaded.cameraRestore === 'invalid-pose') {
           cameraStatus.value = {
@@ -311,6 +451,7 @@ onMounted(() => {
           return;
         }
         workspace.value = {
+          mode: mode.value,
           phase: 'error',
           scene: scene.value,
         };
@@ -323,6 +464,8 @@ onMounted(() => {
 
 onScopeDispose(() => {
   stopLoading?.();
+  cancelPreviewTimer();
+  stopAnnotations?.();
   clearCameraLink();
   for (const unsubscribe of subscriptions) {
     unsubscribe();
@@ -333,7 +476,7 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <main class="workspace">
+  <main class="workspace" :data-display-mode="mode">
     <div
       ref="container"
       class="viewer"
@@ -349,16 +492,24 @@ onScopeDispose(() => {
         }}
       </p>
       <AnnotationsOverlay
+        v-if="mode !== 'clean'"
         :snapshot="snapshot"
         :settings="annotationSettings"
         :viewport="viewport"
         :parts="interactiveParts"
         :hovered="highlights.hovered"
         :selected="highlights.selected"
+        :allowed-parts="allowedParts"
+        :blur-enabled="mode === 'all'"
         @activate="activatePart"
         @hover-change="setHover('annotation', $event)"
       />
-      <section ref="cameraPanel" class="camera-hud" aria-label="Camera pose">
+      <section
+        v-show="mode !== 'clean'"
+        ref="cameraPanel"
+        class="camera-hud"
+        aria-label="Camera pose"
+      >
         <output aria-label="Camera coordinates" aria-live="off">{{ cameraDisplay }}</output>
         <button type="button" :disabled="!cameraReady" @click="saveCameraLink">
           Save camera link
@@ -366,7 +517,19 @@ onScopeDispose(() => {
         <span role="status">{{ cameraLinkStatus }}</span>
       </section>
     </div>
-    <nav ref="partsPanel" class="parts" aria-label="Motorcycle parts">
+    <section ref="modePanel" class="display-modes" role="group" aria-label="Display mode">
+      <button
+        v-for="item in displayModes"
+        :key="item.value"
+        type="button"
+        :data-mode="item.value"
+        :aria-pressed="mode === item.value"
+        @click="setMode(item.value)"
+      >
+        {{ item.label }}
+      </button>
+    </section>
+    <nav v-show="mode !== 'clean'" ref="partsPanel" class="parts" aria-label="Motorcycle parts">
       <button
         v-for="part in interactiveParts"
         :key="part.key"
@@ -404,7 +567,18 @@ onScopeDispose(() => {
   overflow: auto;
 }
 
-.parts button {
+.display-modes {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  display: grid;
+  gap: 4px;
+  max-width: calc(50% - 18px);
+}
+
+.parts button,
+.display-modes button {
   padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -415,18 +589,21 @@ onScopeDispose(() => {
   cursor: pointer;
 }
 
-.parts button[aria-pressed='true'] {
+.parts button[aria-pressed='true'],
+.display-modes button[aria-pressed='true'] {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.parts button:focus-visible {
+.parts button:focus-visible,
+.display-modes button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
 @media (max-width: 600px) {
   .parts {
+    max-width: calc(50% - 18px);
     max-height: calc(50% - 18px);
   }
 }

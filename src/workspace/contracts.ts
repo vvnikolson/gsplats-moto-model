@@ -22,6 +22,8 @@ export interface CanvasViewerOptions {
 export interface CanvasViewerPort<K extends string> {
   /** Direct scene capability. Browser listeners and resource lifetime stay with this host. */
   readonly view: ViewerPort<K>;
+  /** Enables part picking and clicks. Camera navigation remains available. */
+  setPartInteractionEnabled(enabled: boolean): void;
   onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn;
   dispose(): Promise<void>;
 }

@@ -285,3 +285,107 @@ export async function runAnnotationsAcceptance() {
     SplatAssembly.prototype.pick = originalPick;
   }
 }
+
+/** Exercise mode switches through the real workspace, camera and observation loop. */
+export async function runRealDisplayModes() {
+  const { SplatViewer } = await import('../src/engine/core/SplatViewer.ts');
+  const load = Object.getOwnPropertyDescriptor(SplatViewer.prototype, 'loadAssembly').value;
+  const project = Object.getOwnPropertyDescriptor(AnnotationSensor.prototype, 'project').value;
+  let engine,
+    latestFrame,
+    observations = 0;
+  SplatViewer.prototype.loadAssembly = function (...args) {
+    engine = this;
+    this.view.onFrame((value) => {
+      latestFrame = value;
+    });
+    return Reflect.apply(load, this, args);
+  };
+  AnnotationSensor.prototype.project = function (...args) {
+    observations++;
+    return Reflect.apply(project, this, args);
+  };
+  const pin = () => document.querySelector('.spatial-pin button:not(:disabled)');
+  const mode = (value) => document.querySelector(`[data-mode="${value}"]`).click();
+  try {
+    await import('../src/main.ts');
+    await waitFor(pin, 'Real mode fixture has no overview annotations.');
+    const overview = engine.view.getCameraPose();
+    const key = pin().dataset.part;
+    mode('contextual');
+    await nextTick();
+    check(!pin(), 'Contextual mode retained idle labels.');
+    const list = document.querySelector(`.parts button[data-part="${key}"]`);
+    list.dispatchEvent(new PointerEvent('pointerenter'));
+    await waitFor(pin, 'Real hover did not admit an annotation.');
+    check(
+      pin().closest('.spatial-pin').style.filter === 'blur(0px)',
+      'Real contextual hover is blurred.',
+    );
+    list.click();
+    list.dispatchEvent(new PointerEvent('pointerleave'));
+    await waitFor(
+      () => latestFrame?.focusedPart === key,
+      'Real activation did not focus its part.',
+    );
+    const selectedPin = () =>
+      document.querySelector(`.spatial-pin button[data-part="${key}"]:not(:disabled)`);
+    await waitFor(() => engine.isInteractive, 'Real focus flight did not arrive.');
+    // Keep the reached target, but make enough room for a label around a small part.
+    engine.view.setCameraPose({ ...engine.view.getCameraPose(), distance: overview.distance });
+    engine.navigate({ type: 'orbit', x: 0.001, y: 0 });
+    await waitFor(
+      () => engine.isInteractive && selectedPin(),
+      'Orbit lost the selected real annotation.',
+    );
+    check(latestFrame.focusedPart === key, 'Orbit cleared the real part focus.');
+    engine.navigate({ type: 'dolly', scale: 1.05 });
+    await waitFor(
+      () => engine.isInteractive && selectedPin(),
+      'Zoom lost the selected real annotation.',
+    );
+    check(
+      document.querySelector('.viewer').dataset.selectedPart === key,
+      'Zoom cleared real selection.',
+    );
+    engine.navigate({ type: 'pan', x: 0.02, y: 0 });
+    await waitFor(
+      () =>
+        latestFrame.focusedPart === null &&
+        !document.querySelector('.viewer').dataset.selectedPart &&
+        !selectedPin(),
+      'Leaving the real target did not clear focus, selection and annotation together.',
+    );
+    list.click();
+    await waitFor(() => latestFrame.focusedPart === key, 'Part could not be refocused after pan.');
+    const before = engine.view.getCameraPose();
+    mode('clean');
+    check(
+      JSON.stringify(engine.view.getCameraPose()) === JSON.stringify(before),
+      'Clean entry moved the camera.',
+    );
+    await nextTick();
+    const paused = observations;
+    check(!document.querySelector('.part-annotations'), 'Clean mode retained real annotation DOM.');
+    const canvas = document.querySelector('.viewer canvas');
+    canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true }));
+    await waitFor(
+      () => engine.view.getCameraPose().distance !== before.distance,
+      'Clean mode blocked manual camera navigation.',
+    );
+    for (let index = 0; index < 4; index++) {
+      await frame();
+    }
+    check(observations === paused, 'Clean navigation still ran the real annotation sensor.');
+    mode('contextual');
+    await waitFor(() => observations > paused, 'Clean exit did not resume sampling by deadline.');
+    await nextTick();
+    check(!pin() && latestFrame.focusedPart === null, 'Clean exit restored an old focus.');
+    engine.view.setCameraPose(overview);
+    mode('all');
+    await waitFor(pin, 'All mode did not restore overview annotations.');
+  } finally {
+    SplatViewer.prototype.loadAssembly = load;
+    AnnotationSensor.prototype.project = project;
+  }
+}

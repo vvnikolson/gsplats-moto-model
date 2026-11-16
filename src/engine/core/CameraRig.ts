@@ -137,12 +137,18 @@ export class CameraRig {
       throw new Error('Camera pose requires a loaded assembly.');
     }
     const orbit = this.#validatedOrbit(pose, this.#bounds);
+    const targetChanged = !this.#target.equals(pose.target);
+    const { x, y, z } = this.camera.position;
+    this.#interruptFlight();
     this.#cancelInput();
-    this.#focusGoal = null;
     this.#target.copy(pose.target);
     this.#orbit.copy(orbit);
     this.#updateCamera();
-    this.#updateDistanceLimits(this.#bounds.radius);
+    const position = this.camera.position;
+    if (targetChanged && (x !== position.x || y !== position.y || z !== position.z)) {
+      this.clearFocus();
+    }
+    this.#updateDistanceLimits(this.#focusGoal?.bounds.radius ?? this.#bounds.radius);
     this.#navigate('reset');
   }
 
@@ -192,16 +198,36 @@ export class CameraRig {
     return this.#flight === null && (this.#navigation === 'idle' || this.#navigation === 'armed');
   }
 
-  /** A held drag can suspend hover after motion stops; it must not keep the render loop awake. */
-  get needsUpdate(): boolean {
+  /** Reached focus survives orbit/zoom. An interrupted approach or a pan releases it. */
+  get isFocused(): boolean {
+    return this.#focusGoal !== null;
+  }
+
+  /** Cancels automatic focus at the displayed pose; manual navigation keeps its own lifetime. */
+  clearFocus(): void {
+    if (this.#navigation === 'disposed' || !this.#focusGoal) {
+      return;
+    }
+    if (this.#flight) {
+      this.#updateDistanceLimits(this.#focusGoal.bounds.radius);
+    }
+    this.#focusGoal = null;
+    this.#setFlight(null);
+    this.#options.invalidate();
+  }
+
+  get #hasPendingInput(): boolean {
     return (
-      this.#flight !== null ||
-      this.#navigation === 'settling' ||
       this.#thetaDelta !== 0 ||
       this.#phiDelta !== 0 ||
       this.#zoomScale !== 1 ||
       this.#pan.lengthSq() !== 0
     );
+  }
+
+  /** A held drag can suspend hover after motion stops; it must not keep the render loop awake. */
+  get needsUpdate(): boolean {
+    return this.#flight !== null || this.#navigation === 'settling' || this.#hasPendingInput;
   }
 
   /** Updates projection for a nonzero viewport. */
@@ -215,7 +241,7 @@ export class CameraRig {
     if (this.#flight && this.#focusGoal && previousAspect !== this.camera.aspect) {
       const from = this.#sampleFlight(this.#flight, this.#flightElapsedMs, this.#sample);
       const remaining = Math.max(1, this.#flight.durationMs - this.#flightElapsedMs);
-      this.#setNavigation('idle', this.#createFlight(this.#focusGoal, from, remaining));
+      this.#setFlight(this.#createFlight(this.#focusGoal, from, remaining));
       this.#options.invalidate();
     }
   }
@@ -247,6 +273,7 @@ export class CameraRig {
       Math.max(from.target.length(), end.target.length()) * FOCUS_ROUNDOFF_MARGIN,
     );
     const linearSpeedTolerance = viewScale * FOCUS_RELATIVE_LINEAR_SPEED_TOLERANCE;
+    this.#focusGoal = goal;
     if (
       from.target.distanceToSquared(end.target) <= positionTolerance ** 2 &&
       this.#offset
@@ -258,11 +285,15 @@ export class CameraRig {
       Math.abs(from.polarVelocity) <= FOCUS_ANGULAR_SPEED_TOLERANCE &&
       Math.abs(from.azimuthVelocity) <= FOCUS_ANGULAR_SPEED_TOLERANCE
     ) {
+      this.#cancelInput();
+      this.#setNavigation('idle');
+      this.#setFlight(null);
+      this.#updateDistanceLimits(goal.bounds.radius);
       return;
     }
-    this.#focusGoal = goal;
     this.#cancelInput();
-    this.#setNavigation('idle', flight);
+    this.#setNavigation('idle');
+    this.#setFlight(flight);
     this.#options.invalidate();
   }
 
@@ -289,6 +320,7 @@ export class CameraRig {
     }
     // No observer sees an overview followed by a restore: bounds and the chosen orbit commit once.
     this.#bounds = sphere.clone();
+    this.#setFlight(null);
     this.#focusGoal = null;
     this.#cancelInput();
     this.#target.copy(target);
@@ -303,6 +335,19 @@ export class CameraRig {
   update(timeMs: number): boolean {
     if (this.#navigation === 'disposed') {
       return false;
+    }
+    if (this.#flight && this.#hasPendingInput) {
+      // Test manual input against the displayed pose, using this focus's distance limits.
+      this.#updateDistanceLimits(this.#focusGoal!.bounds.radius);
+      const moving = this.#updateInput();
+      if (!moving) {
+        // A clamped delta must not wake up later when the flight leaves the limit.
+        this.#cancelInput();
+        this.#navigate('settled');
+      }
+      if (!this.#flight) {
+        return this.needsUpdate;
+      }
     }
     const flight = this.#flight;
     if (flight) {
@@ -319,8 +364,9 @@ export class CameraRig {
       this.#updateCamera();
       if (this.#flightElapsedMs >= flight.durationMs) {
         this.#updateDistanceLimits(this.#focusGoal!.bounds.radius);
-        this.#setNavigation('idle');
-        return false;
+        // Flight completion must not release a pointer that is still held down.
+        this.#setFlight(null);
+        return this.needsUpdate;
       }
       return true;
     }
@@ -342,6 +388,8 @@ export class CameraRig {
       return;
     }
     this.#setNavigation('disposed');
+    this.#setFlight(null);
+    this.#focusGoal = null;
     this.#cancelInput();
   }
 
@@ -354,7 +402,10 @@ export class CameraRig {
   /** Damping changes the owned orbit; camera transforms are only its projection. */
   #updateInput(): boolean {
     const { x, y, z } = this.camera.position;
-    const beforeTarget = this.#offset.copy(this.#target);
+    const targetX = this.#target.x,
+      targetY = this.#target.y,
+      targetZ = this.#target.z;
+    const { theta, phi, radius } = this.#orbit;
     const amount = 0.05;
     this.#orbit.theta += this.#thetaDelta * amount;
     this.#orbit.phi = MathUtils.clamp(
@@ -368,13 +419,31 @@ export class CameraRig {
       this.#maxDistance,
     );
     this.#target.addScaledVector(this.#pan, amount);
-    const targetMovement = beforeTarget.distanceToSquared(this.#target);
+    const targetMovement =
+      (targetX - this.#target.x) ** 2 +
+      (targetY - this.#target.y) ** 2 +
+      (targetZ - this.#target.z) ** 2;
     this.#updateCamera();
+    const position = this.camera.position;
+    const targetChanged =
+      targetX !== this.#target.x || targetY !== this.#target.y || targetZ !== this.#target.z;
+    // Orbit/zoom retain focus only if the flight has actually reached that part's target.
+    if (
+      theta !== this.#orbit.theta ||
+      phi !== this.#orbit.phi ||
+      radius !== this.#orbit.radius ||
+      targetChanged
+    ) {
+      this.#interruptFlight();
+    }
+    // Use committed coordinates, not the damping sleep threshold, to detect leaving the target.
+    if (targetChanged && (x !== position.x || y !== position.y || z !== position.z)) {
+      this.clearFocus();
+    }
     this.#thetaDelta *= 1 - amount;
     this.#phiDelta *= 1 - amount;
     this.#pan.multiplyScalar(1 - amount);
     this.#zoomScale = 1;
-    const position = this.camera.position;
     return (
       (position.x - x) ** 2 + (position.y - y) ** 2 + (position.z - z) ** 2 > 1e-12 ||
       targetMovement > 1e-12
@@ -396,8 +465,34 @@ export class CameraRig {
     }
   }
 
-  #setNavigation(state: NavigationState | 'disposed', flight: CameraFlight | null = null): void {
+  #setNavigation(state: NavigationState | 'disposed'): void {
     this.#navigation = state;
+  }
+
+  /** An interrupted approach cannot claim its destination. A nearly finished one may keep focus. */
+  #interruptFlight(): void {
+    if (!this.#flight) {
+      return;
+    }
+    const goal = this.#focusGoal!;
+    const viewScale = Math.max(
+      this.#orbit.radius,
+      this.#fitDistance(goal.bounds.radius) * goal.distanceFactor,
+    );
+    const positionTolerance = Math.max(
+      viewScale * FOCUS_RELATIVE_POSITION_TOLERANCE,
+      Math.max(this.#target.length(), goal.bounds.center.length()) * FOCUS_ROUNDOFF_MARGIN,
+    );
+    if (this.#target.distanceToSquared(goal.bounds.center) > positionTolerance ** 2) {
+      this.clearFocus();
+      return;
+    }
+    this.#updateDistanceLimits(goal.bounds.radius);
+    this.#setFlight(null);
+  }
+
+  /** Flight clocks are independent of pressed/dragging pointer state. */
+  #setFlight(flight: CameraFlight | null): void {
     this.#flight = flight;
     this.#flightElapsedMs = 0;
     if (!flight) {
@@ -519,9 +614,11 @@ export class CameraRig {
     ) {
       throw new RangeError('Invalid navigation command.');
     }
-    if (command.type !== 'end' && this.#flight && this.#focusGoal) {
-      this.#updateDistanceLimits(this.#focusGoal.bounds.radius);
-      this.#setNavigation('idle');
+    if (
+      ('x' in command && command.x === 0 && command.y === 0) ||
+      ('scale' in command && command.scale === 1)
+    ) {
+      return;
     }
     switch (command.type) {
       case 'start':

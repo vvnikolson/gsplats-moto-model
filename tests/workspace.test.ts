@@ -23,6 +23,7 @@ function setupCanvas(t: TestContext) {
   });
   const container = { clientWidth: 800, clientHeight: 600, appendChild: t.mock.fn() };
   let frame: (value: EngineFrame) => void = () => {},
+    input: () => void = () => {},
     view: (value: ViewChange) => void = () => {};
   const host = fakeHost(),
     base = host.createViewer<string>({ container: container as unknown as HTMLElement });
@@ -42,6 +43,12 @@ function setupCanvas(t: TestContext) {
     resize: t.mock.fn(),
     pick: t.mock.fn(() => 'part'),
     requestFrame: t.mock.fn(),
+    onBeforeFrame: (callback) => {
+      input = callback;
+      return () => {
+        input = () => {};
+      };
+    },
     dispose: t.mock.fn(async () => {
       await base.dispose();
     }),
@@ -96,13 +103,16 @@ function setupCanvas(t: TestContext) {
     disconnect,
     host,
     createEngine,
-    frame: () =>
+    frame: () => {
+      input();
       frame({
         timeMs: 0,
         interactive: engine.isInteractive,
         cameraPose: engine.view.getCameraPose(),
         cameraPosition: { x: 0, y: 0, z: 3 },
-      }),
+        focusedPart: null,
+      });
+    },
     view: (reason: ViewChange['reason']) => view({ reason }),
     resize: () => resize(),
   };
@@ -138,6 +148,19 @@ void test('canvas forwards its initial viewport and publishes immutable pointer 
   frame();
   assert.deepEqual(pick.mock.calls[0]!.arguments, [{ x: 0, y: 0 }]);
   assert.deepEqual(events, [{ type: 'hover', partKey: 'part' }]);
+});
+
+void test('view notifications refresh picking without requesting a redundant camera frame', (t) => {
+  const { canvas, engine, frame, view } = setupCanvas(t);
+  pointer(canvas, 'pointermove');
+  frame();
+  const requests = t.mock.method(engine, 'requestFrame');
+  const pick = t.mock.method(engine, 'pick');
+  view('navigation');
+  assert.equal(requests.mock.callCount(), 0);
+  frame();
+  assert.equal(pick.mock.callCount(), 1);
+  assert.equal(requests.mock.callCount(), 0);
 });
 
 void test('canvas converts DPR and container resizes into one atomic viewport', (t) => {

@@ -15,6 +15,41 @@ import {
 function region(regionId = 0, visibility = 1, u = 0.5): RegionAnnotation {
   return { regionId, visibility, u, v: 0.5, depth: 0.2, cameraDistance: 2 };
 }
+
+void test('admission precedes layout and excluded pins lose their placement history', () => {
+  let allowed: readonly string[] | null = null;
+  const sizes = ['a', 'b', 'c'].map((partKey) => ({ partKey, width: 140, height: 32 }));
+  const presentation = new AnnotationPresentation({
+    settings: new AnnotationSettings(),
+    snapshot: () => ({
+      sourceId: 'source',
+      coverage: [],
+      modelCenter: null,
+      parts: sizes.map(({ partKey }) => ({ partKey, regions: [region()] })),
+    }),
+    viewport: () => ({ width: 200, height: 112, obstacles: [] }),
+    sizes: () => sizes,
+    selected: () => 'a',
+    reducedMotion: () => true,
+    allowedParts: () => allowed,
+  });
+  assert.deepEqual(
+    presentation.advance(0).pins.map((pin) => pin.partKey),
+    ['a', 'b'],
+  );
+  allowed = ['c'];
+  assert.deepEqual(
+    presentation.advance(0).pins.map((pin) => pin.partKey),
+    ['c'],
+  );
+  allowed = [];
+  assert.deepEqual(presentation.advance(0).pins, []);
+  allowed = null;
+  assert.deepEqual(
+    presentation.advance(0).pins.map((pin) => pin.partKey),
+    ['a', 'b'],
+  );
+});
 function setup() {
   const settings = new AnnotationSettings();
   let snapshot: AnnotationSnapshot<string> = {
@@ -24,6 +59,7 @@ function setup() {
     modelCenter: { x: 0.5, y: 0.5 },
   };
   let selected: string | null = null,
+    blurEnabled = true,
     reducedMotion = false;
   let viewport = {
     width: 1000,
@@ -36,6 +72,7 @@ function setup() {
     viewport: () => viewport,
     sizes: () => [{ partKey: 'a', width: 140, height: 32 }],
     selected: () => selected,
+    blurEnabled: () => blurEnabled,
     reducedMotion: () => reducedMotion,
   });
   const input = (regions: RegionAnnotation[]) => {
@@ -49,6 +86,9 @@ function setup() {
     input,
     setSelected: (value: string | null) => {
       selected = value;
+    },
+    setBlurEnabled: (value: boolean) => {
+      blurEnabled = value;
     },
     source: (value: AnnotationSnapshot<string>) => {
       snapshot = value;
@@ -380,6 +420,19 @@ void test('distance optics react to camera dolly even with constant relative dep
   const active = presentation.advance(120).pins[0]!;
   assert.equal(active.blur, 0);
   assert.equal(active.opacity, 1);
+});
+
+void test('disabling blur keeps distant and partially occluded labels sharp without changing layout', () => {
+  const { presentation, input, setBlurEnabled } = setup();
+  input([{ ...region(0, 0.75), depth: 0.9, cameraDistance: 8 }]);
+  const blurred = presentation.advance(120).pins[0]!;
+  assert.ok(blurred.blur > 0);
+  setBlurEnabled(false);
+  const sharp = presentation.advance(120).pins[0]!;
+  assert.equal(sharp.blur, 0);
+  assert.deepEqual({ ...sharp, blur: blurred.blur }, blurred);
+  setBlurEnabled(true);
+  assert.equal(presentation.advance(120).pins[0]!.blur, blurred.blur);
 });
 
 void test('missing or replaced sources clear region and motion history', () => {

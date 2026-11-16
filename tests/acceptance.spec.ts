@@ -49,3 +49,14 @@ test('real model retains crash bars and bounded coverage at every sampled angle'
     return (await import(entry)).checkRealAngles();
   });
 });
+
+test('real display modes pause observations and retain manual camera navigation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.evaluate(async () => {
+    const entry = '/tests/annotations-browser.mjs';
+    return (await import(entry)).runRealDisplayModes();
+  });
+  await page.screenshot({ path: test.info().outputPath('display-modes.png') });
+});

@@ -22,6 +22,8 @@ export interface HostEngine<K extends string> {
   resize(viewport: RenderViewport): void;
   pick(ndc: { readonly x: number; readonly y: number }): K | null;
   requestFrame(): void;
+  /** Runs host picking after camera movement and before the public frame snapshot is built. */
+  onBeforeFrame(callback: () => void): UnsubscribeFn;
   onViewChange(callback: (change: ViewChange) => void): UnsubscribeFn;
 }
 

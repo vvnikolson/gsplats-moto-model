@@ -21,6 +21,10 @@ export interface AnnotationPresentationOptions<K extends string> {
   readonly viewport: () => SpatialPinViewport;
   readonly sizes: () => readonly SpatialPinSize<K>[];
   readonly selected: () => K | null;
+  /** Null admits all parts; an empty list admits none. Applied before reserving layout slots. */
+  readonly allowedParts?: () => readonly K[] | null;
+  /** Defaults to true. Disabling blur keeps placement, visibility and optical scale unchanged. */
+  readonly blurEnabled?: () => boolean;
   readonly reducedMotion: () => boolean;
 }
 
@@ -153,7 +157,11 @@ export class AnnotationPresentation<K extends string> {
     const fadeStep = duration === 0 ? 1 : (2 * dt) / duration;
     const layout = new SpatialPinLayout(viewport, snapshot.coverage, p);
     const selected = this.#options.selected();
-    const sizes = this.#options.sizes();
+    const allowedParts = this.#options.allowedParts?.() ?? null;
+    const allowed = allowedParts === null ? null : new Set(allowedParts);
+    const sizes = this.#options
+      .sizes()
+      .filter((size) => allowed === null || allowed.has(size.partKey));
     const parts = new Map(snapshot.parts.map((part) => [part.partKey, part]));
     const admittedKeys = new Set(sizes.map((size) => size.partKey));
     for (const key of this.#states.keys()) {
@@ -328,9 +336,10 @@ export class AnnotationPresentation<K extends string> {
           leaderX: leader.x,
           leaderY: leader.y,
           opacity: state.presence * (active ? 1 : (1 - (1 - p.minOpacity) * effect) * visibility),
-          blur: active
-            ? 0
-            : Math.max(p.depthBlur * effect ** 2, p.occlusionBlur * (1 - visibility) ** 2),
+          blur:
+            active || this.#options.blurEnabled?.() === false
+              ? 0
+              : Math.max(p.depthBlur * effect ** 2, p.occlusionBlur * (1 - visibility) ** 2),
           zIndex: 0,
           interactive:
             eligible &&

@@ -39,7 +39,14 @@ export function useAnnotationPresentation<K extends string>(
     },
   );
   watch(
-    [options.snapshot, options.viewport, options.sizes, options.selected],
+    [
+      options.snapshot,
+      options.viewport,
+      options.sizes,
+      options.selected,
+      () => options.allowedParts?.() ?? null,
+      () => options.blurEnabled?.() ?? true,
+    ],
     () => driver.update(),
     {
       flush: 'sync',

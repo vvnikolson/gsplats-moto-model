@@ -26,6 +26,7 @@ export class InteractionController<K extends string> {
   #clicks: PointerPosition[] = [];
   #hovered: K | null = null;
   #hoverPending = false;
+  #enabled = true;
 
   constructor(options: InteractionOptions<K>) {
     this.#options = options;
@@ -39,7 +40,7 @@ export class InteractionController<K extends string> {
 
   /** Called once per requested frame, after the camera's world matrix is current. */
   update(): void {
-    if (this.#listeners.signal.aborted) {
+    if (this.#listeners.signal.aborted || !this.#enabled) {
       return;
     }
 
@@ -56,7 +57,7 @@ export class InteractionController<K extends string> {
 
     const clicks = this.#clicks.splice(0);
     for (const position of clicks) {
-      if (this.#listeners.signal.aborted) {
+      if (this.#listeners.signal.aborted || !this.#enabled) {
         return;
       }
       // Only a hit computed in this frame can be shared with a click.
@@ -70,16 +71,13 @@ export class InteractionController<K extends string> {
     }
   }
 
-  /** Marks hover stale; navigation owns frames while hover is suspended. */
+  /** Marks host-side view changes stale. The engine already owns their current or queued frame. */
   invalidateView(): void {
     if (this.#listeners.signal.aborted) {
       return;
     }
 
     this.#hoverPending = true;
-    if (this.#options.canHover()) {
-      this.#options.invalidate();
-    }
   }
 
   /** Discards input queued for the previous assembly and rechecks the current pointer. */
@@ -92,6 +90,18 @@ export class InteractionController<K extends string> {
     this.#pressed = null;
     this.#setHovered(null);
     this.invalidateView();
+  }
+
+  /** Retains pointer location while disabled, but retires clicks and the previous hover. */
+  setEnabled(enabled: boolean): void {
+    if (this.#listeners.signal.aborted || enabled === this.#enabled) {
+      return;
+    }
+    this.#enabled = enabled;
+    this.reset();
+    if (enabled && this.#options.canHover()) {
+      this.#options.invalidate();
+    }
   }
 
   /** Disconnects all DOM listeners; no callbacks are sent during destruction. */
@@ -131,13 +141,19 @@ export class InteractionController<K extends string> {
     }
 
     this.#pointer = { clientX: event.clientX, clientY: event.clientY };
+    if (!this.#enabled) {
+      return;
+    }
     this.#recordMovement(event);
     this.invalidateView();
+    if (this.#options.canHover()) {
+      this.#options.invalidate();
+    }
   };
 
   #onDown = (event: PointerEvent): void => {
     this.#pressed =
-      event.isPrimary && event.button === 0
+      this.#enabled && event.isPrimary && event.button === 0
         ? {
             pointerId: event.pointerId,
             origin: { clientX: event.clientX, clientY: event.clientY },

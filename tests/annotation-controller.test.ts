@@ -25,7 +25,61 @@ void test('a reset from a subscriber cannot deliver an old snapshot after the em
   controller.setSource(source());
   controller.observe(10);
   assert.ok(delivered.every((snapshot) => snapshot === EMPTY_ANNOTATION_SNAPSHOT));
+  assert.equal(controller.nextUpdateAt, 0);
+});
+
+void test('demand pauses the projector and resumes by deadline; a second subscriber keeps the warm snapshot', () => {
+  const controller = new AnnotationController<string>((error) => assert.fail(String(error)));
+  const projector = source();
+  let projects = 0,
+    resets = 0;
+  controller.setSource({
+    ...projector,
+    project: (time) => {
+      projects++;
+      return projector.project(time);
+    },
+    reset: () => {
+      resets++;
+    },
+  });
+  controller.observe(0);
+  assert.equal(projects, 0);
   assert.equal(controller.nextUpdateAt, null);
+  const stop = controller.onAnnotations(() => {});
+  assert.equal(controller.nextUpdateAt, 0);
+  controller.observe(10);
+  const replay: AnnotationSnapshot<string>[] = [];
+  const stopSecond = controller.onAnnotations((value) => replay.push(value));
+  assert.equal(replay[0]!.sourceId, projector.sourceId);
+  assert.equal(controller.nextUpdateAt, 50);
+  stop();
+  assert.equal(resets, 0);
+  stopSecond();
+  stopSecond();
+  assert.equal(resets, 1);
+  assert.equal(controller.nextUpdateAt, null);
+  controller.observe(100);
+  assert.equal(projects, 1);
+  controller.onAnnotations((value) => replay.push(value));
+  assert.equal(replay.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
+  assert.equal(controller.nextUpdateAt, 0);
+});
+
+void test('last unsubscribe during publication cannot restore an obsolete deadline', () => {
+  const controller = new AnnotationController<string>((error) => assert.fail(String(error)));
+  controller.setSource(source());
+  const stop = controller.onAnnotations((snapshot) => {
+    if (snapshot.sourceId !== null) {
+      stop();
+    }
+  });
+  controller.observe(10);
+  assert.equal(controller.nextUpdateAt, null);
+  const replay: AnnotationSnapshot<string>[] = [];
+  controller.onAnnotations((value) => replay.push(value));
+  assert.equal(replay[0], EMPTY_ANNOTATION_SNAPSHOT);
+  assert.equal(controller.nextUpdateAt, 0);
 });
 
 void test('source replacement retires the old snapshot and deadline before any new observation', () => {
@@ -46,7 +100,7 @@ void test('source replacement retires the old snapshot and deadline before any n
   assert.equal(snapshots.length, 2);
   controller.setSource(second);
   assert.equal(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
-  assert.equal(deadlines.at(-1), null);
+  assert.equal(deadlines.at(-1), 0);
   const replayed: AnnotationSnapshot<string>[] = [];
   controller.onAnnotations((snapshot) => replayed.push(snapshot));
   assert.equal(replayed[0], EMPTY_ANNOTATION_SNAPSHOT);

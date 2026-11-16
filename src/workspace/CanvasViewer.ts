@@ -84,7 +84,7 @@ export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
           }
         },
       });
-      this.#subscriptions.push(this.view.onFrame(() => this.#interaction?.update()));
+      this.#subscriptions.push(this.#engine.onBeforeFrame(() => this.#interaction?.update()));
       this.#subscriptions.push(
         this.#engine.onViewChange(({ reason }) => {
           if (reason === 'assembly' || reason === 'pose') {
@@ -103,6 +103,10 @@ export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
       void this.dispose().catch(this.#onError);
       throw error;
     }
+  }
+
+  setPartInteractionEnabled(enabled: boolean): void {
+    this.#interaction?.setEnabled(enabled);
   }
 
   onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn {

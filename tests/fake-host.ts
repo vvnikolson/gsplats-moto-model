@@ -45,14 +45,18 @@ function control<K extends OutlineKind, P extends object>(
 
 /** A host double implementing only public contracts, suitable for isolated UI layout. */
 export function fakeHost() {
-  const focused: string[] = [];
+  const focused: (string | null)[] = [];
   const highlights: { readonly hovered: string | null; readonly selected: string | null }[] = [];
   const poses: CameraPose[] = [];
   let sendFrame: (
     pose: CameraPose,
     position?: { x: number; y: number; z: number },
+    focus?: string | null,
   ) => void = () => {};
   let disposals = 0;
+  let annotationSubscriptions = 0,
+    annotationUnsubscriptions = 0;
+  let interactionEnabled = true;
   let send: (event: PartPointerEvent<string>) => void = () => {};
   const createViewer: CanvasViewerFactory = <K extends string>(): CanvasViewerPort<K> => {
     let disposed = false;
@@ -63,13 +67,16 @@ export function fakeHost() {
       polar: Math.PI / 2,
       distance: 3,
     });
-    const frames = new Set<(frame: EngineFrame) => void>();
+    let focusedPart: K | null = null;
+    const frames = new Set<(frame: EngineFrame<K>) => void>();
     const observedCamera = () => ({
       cameraPose: pose,
       cameraPosition: Object.freeze({ x: 7, y: 8, z: 9 }),
+      focusedPart,
     });
-    sendFrame = (value, position) => {
+    sendFrame = (value, position, focus = null) => {
       pose = Object.freeze({ ...value, target: Object.freeze({ ...value.target }) });
+      focusedPart = focus as K | null;
       for (const listener of frames) {
         listener(
           Object.freeze({
@@ -181,6 +188,7 @@ export function fakeHost() {
         };
       },
       async loadAssembly(manifest, initialPose) {
+        focusedPart = null;
         const valid =
           initialPose &&
           [
@@ -248,17 +256,24 @@ export function fakeHost() {
       },
       focusPart(key) {
         focused.push(key);
+        sendFrame(pose, undefined, key);
       },
       onAnnotations(listener) {
+        annotationSubscriptions++;
         observations.add(listener);
         listener(snapshot);
         return () => {
-          observations.delete(listener);
+          if (observations.delete(listener)) {
+            annotationUnsubscriptions++;
+          }
         };
       },
     };
     return {
       view,
+      setPartInteractionEnabled(enabled) {
+        interactionEnabled = enabled;
+      },
       onPartPointerEvent(listener) {
         send = (event) => listener(event as PartPointerEvent<K>);
         return () => {
@@ -278,11 +293,23 @@ export function fakeHost() {
     focused,
     highlights,
     poses,
-    frame: (pose: CameraPose, position?: { x: number; y: number; z: number }) =>
-      sendFrame(pose, position),
+    frame: (
+      pose: CameraPose,
+      position?: { x: number; y: number; z: number },
+      focus?: string | null,
+    ) => sendFrame(pose, position, focus),
     emit: (event: PartPointerEvent<string>) => send(event),
     get disposals() {
       return disposals;
+    },
+    get annotationSubscriptions() {
+      return annotationSubscriptions;
+    },
+    get annotationUnsubscriptions() {
+      return annotationUnsubscriptions;
+    },
+    get interactionEnabled() {
+      return interactionEnabled;
     },
   };
 }

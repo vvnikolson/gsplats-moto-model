@@ -54,13 +54,15 @@ export class SplatViewer<K extends string> {
   readonly #loader: AssemblyLoader;
   #assembly: SplatAssembly<K> | null = null;
   #highlights: HighlightState<K> = Object.freeze({ hovered: null, selected: null });
-  #frameListeners = new Set<(frame: EngineFrame) => void>();
+  #focusedPart: K | null = null;
+  #inputListeners = new Set<() => void>();
+  #frameListeners = new Set<(frame: EngineFrame<K>) => void>();
   #viewListeners = new Set<(change: ViewChange) => void>();
   #state: 'new' | 'initializing' | 'ready' | 'failed' | 'disposed' = 'new';
   #initPromise: Promise<void> | null = null;
   #disposePromise: Promise<void> | null = null;
   #abortController: AbortController | null = null;
-  #loads = new Set<Promise<AssemblyLoadResult>>();
+  #loads = new Set<Promise<AssemblyLoadResult<K>>>();
   #frameRequest: FrameRequest = 'update';
   #pointerNdc = new THREE.Vector2();
   #size = new THREE.Vector2();
@@ -125,7 +127,7 @@ export class SplatViewer<K extends string> {
   loadAssembly(
     manifest: AssemblyManifest<K>,
     initialPose?: CameraPose,
-  ): Promise<AssemblyLoadResult> {
+  ): Promise<AssemblyLoadResult<K>> {
     if (this.#disposed) {
       return Promise.reject(
         Object.assign(new Error('Viewer is disposed.'), { name: 'AbortError' }),
@@ -164,18 +166,28 @@ export class SplatViewer<K extends string> {
     this.#requestRender();
   }
 
-  /** Requests a part view independently of hover and selection. Missing parts are ignored. */
-  focusPart(key: K): void {
+  /** Requests or cancels a part view independently of selection. Missing parts are ignored. */
+  focusPart(key: K | null): void {
     if (this.#disposed) {
       return;
     }
-    const target = this.#assembly?.getPartFocusTarget(key);
+    const target = key === null ? null : this.#assembly?.getPartFocusTarget(key);
+    if (key !== null && !target) {
+      return;
+    }
+    const previous = this.#focusedPart;
+    const interactive = this.#rig.isInteractive;
     if (target) {
-      const interactive = this.#rig.isInteractive;
       this.#rig.focus(target);
-      if (interactive !== this.#rig.isInteractive) {
-        this.#notifyView('navigation');
-      }
+    } else {
+      this.#rig.clearFocus();
+    }
+    this.#focusedPart = this.#rig.isFocused ? key : null;
+    if (previous !== this.#focusedPart || interactive !== this.#rig.isInteractive) {
+      this.#invalidate();
+    }
+    if (interactive !== this.#rig.isInteractive) {
+      this.#notifyView('navigation');
     }
   }
 
@@ -190,17 +202,31 @@ export class SplatViewer<K extends string> {
       return;
     }
     this.#rig.setPose(pose);
+    if (!this.#rig.isFocused) {
+      this.#focusedPart = null;
+    }
     this.#notifyView('pose');
   }
 
   /** Runs after camera commit and before drawing; callbacks receive no scene objects. */
-  onFrame(callback: (frame: EngineFrame) => void): UnsubscribeFn {
+  onFrame(callback: (frame: EngineFrame<K>) => void): UnsubscribeFn {
     if (this.#disposed) {
       throw new Error('Viewer is disposed.');
     }
     this.#frameListeners.add(callback);
     return () => {
       this.#frameListeners.delete(callback);
+    };
+  }
+
+  /** Host-only input phase. Commands here reach the public snapshot in this same frame. */
+  onBeforeFrame(callback: () => void): UnsubscribeFn {
+    if (this.#disposed) {
+      throw new Error('Viewer is disposed.');
+    }
+    this.#inputListeners.add(callback);
+    return () => {
+      this.#inputListeners.delete(callback);
     };
   }
 
@@ -276,6 +302,7 @@ export class SplatViewer<K extends string> {
     // Stop late inspector attachment now; renderer release waits for active GPU work.
     this.#lifetime.abort();
     this.#frameListeners.clear();
+    this.#inputListeners.clear();
     this.#viewListeners.clear();
     this.#annotations.dispose();
     return (this.#disposePromise = this.#release());
@@ -318,7 +345,7 @@ export class SplatViewer<K extends string> {
     manifest: AssemblyManifest<K>,
     signal: AbortSignal,
     initialPose?: CameraPose,
-  ): Promise<AssemblyLoadResult> {
+  ): Promise<AssemblyLoadResult<K>> {
     // Initialization and I/O may finish in either order. Both must settle before cleanup.
     const [initialization, compilation] = await Promise.allSettled([
       this.init(),
@@ -353,7 +380,8 @@ export class SplatViewer<K extends string> {
 
     // Preparation can roll back. Once published, the candidate is the live resource owner.
     const restored = this.#rig.fitToSphere(bounds, initialPose);
-    const result: AssemblyLoadResult = Object.freeze({
+    this.#focusedPart = null;
+    const result: AssemblyLoadResult<K> = Object.freeze({
       sourceId: candidate.annotations.sourceId,
       cameraRestore: restored ? 'restored' : initialPose ? 'invalid-pose' : 'overview',
       ...this.#cameraView(),
@@ -436,15 +464,30 @@ export class SplatViewer<K extends string> {
     if (work === 'update') {
       const interactive = this.#rig.isInteractive;
       this.#rig.update(timeMs);
+      // Consume camera work before callbacks: their new update requests belong to the next frame.
+      this.#frameRequest = this.#rig.needsUpdate ? 'update' : 'none';
       if (interactive !== this.#rig.isInteractive) {
         this.#notifyView('navigation');
       }
-      // View invalidation is consumed by the pointer pass below. A command issued by a view
-      // subscriber can restart motion; check the rig again before deciding to sleep.
-      this.#frameRequest = this.#rig.needsUpdate ? 'update' : 'none';
+      for (const callback of this.#inputListeners) {
+        if (this.#disposed) {
+          return;
+        }
+        try {
+          callback();
+        } catch (error: unknown) {
+          this.#onError(error);
+        }
+      }
+      if (!this.#rig.isFocused) {
+        this.#focusedPart = null;
+      }
+      if (this.#disposed) {
+        return;
+      }
       this.#notifyFrame(timeMs);
     }
-    if (this.#disposed) {
+    if (this.#disposed || this.#size.x === 0 || this.#size.y === 0 || !this.#pipeline?.canRender) {
       return;
     }
     this.#frameRequest = this.#frameRequest === 'update' ? 'update' : 'none';
@@ -468,9 +511,13 @@ export class SplatViewer<K extends string> {
   }
 
   /** Publish the actual committed transform, not a second spherical conversion in the UI. */
-  #cameraView(): CameraView {
+  #cameraView(): CameraView<K> {
     const { x, y, z } = this.#rig.camera.position;
-    return { cameraPose: this.#rig.getPose(), cameraPosition: Object.freeze({ x, y, z }) };
+    return {
+      cameraPose: this.#rig.getPose(),
+      cameraPosition: Object.freeze({ x, y, z }),
+      focusedPart: this.#focusedPart,
+    };
   }
 
   #notifyView(reason: ViewChange['reason']): void {

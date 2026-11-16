@@ -407,6 +407,7 @@ void test('continuous diagnostics draw without repeating camera or unchanged obs
 
 void test('annotation deadlines sample without drawing or advancing navigation', async (t) => {
   const { viewer, frame, draw } = setup(t);
+  viewer.onAnnotations(() => {});
   const project = t.mock.method(AnnotationSensor.prototype, 'project');
   await viewer.loadAssembly(manifest);
   const snapshot = EMPTY_ANNOTATION_SNAPSHOT;
@@ -443,13 +444,14 @@ void test('requests from frame subscribers survive the current draw', async (t) 
 
 void test('real camera commit precedes input, draw and annotation observation in the same frame', async (t) => {
   const { viewer, renderer, frame, draw } = setup(t);
+  viewer.onAnnotations(() => {});
   await viewer.loadAssembly(manifest);
   frame();
   const camera = renderer.compileAsync.mock.calls[0]!.arguments[1] as PerspectiveCamera;
   const before = camera.position.clone(),
     phases: string[] = [],
     poses: number[][] = [];
-  viewer.onFrame(() => {
+  viewer.onBeforeFrame(() => {
     phases.push('input');
     poses.push(camera.position.toArray());
   });
@@ -669,6 +671,7 @@ void test('camera frames publish one immutable committed pose and stay quiet at 
     interactive: true,
     cameraPose: pose,
     cameraPosition: events[0]!.cameraPosition,
+    focusedPart: null,
   });
   const draws = draw.mock.callCount();
   frame(32);
@@ -683,6 +686,105 @@ void test('camera frames publish one immutable committed pose and stay quiet at 
   viewer.setCameraPose(pose);
   assert.deepEqual(viewer.getCameraPose(), before);
   assert.throws(() => viewer.onFrame(() => {}), /disposed/);
+});
+
+void test('first annotation subscriber resumes with a sample, without drawing or advancing camera', async (t) => {
+  const { viewer, frame, draw } = setup(t);
+  const project = t.mock.method(AnnotationSensor.prototype, 'project');
+  await viewer.loadAssembly(manifest);
+  frame(0);
+  assert.equal(project.mock.callCount(), 0);
+  const snapshots: AnnotationSnapshot<string>[] = [];
+  let frames = 0;
+  viewer.onFrame(() => {
+    frames++;
+  });
+  const stop = viewer.onAnnotations((value) => snapshots.push(value));
+  assert.equal(snapshots[0], EMPTY_ANNOTATION_SNAPSHOT);
+  frame(16);
+  assert.equal(project.mock.callCount(), 1);
+  assert.ok(snapshots.at(-1)!.sourceId);
+  assert.equal(draw.mock.callCount(), 1);
+  assert.equal(frames, 0);
+  stop();
+  const count = project.mock.callCount();
+  frame(100);
+  viewer.navigate({ type: 'orbit', x: 0.1, y: 0 });
+  frame(116);
+  assert.equal(project.mock.callCount(), count);
+});
+
+void test('input focus and cancellation reach this frame snapshot; repeated settled focus stays idle', async (t) => {
+  const { viewer, frame, draw } = setup(t);
+  await viewer.loadAssembly(manifest);
+  let command: 'part' | null | undefined = 'part';
+  viewer.onBeforeFrame(() => {
+    if (command !== undefined) {
+      const key = command;
+      command = undefined;
+      viewer.focusPart(key);
+    }
+  });
+  const frames: EngineFrame[] = [];
+  viewer.onFrame((value) => frames.push(value));
+  frame(0);
+  assert.equal(frames.at(-1)!.focusedPart, 'part');
+  frame(16);
+  frame(1216);
+  assert.equal(frames.at(-1)!.focusedPart, 'part');
+  const count = draw.mock.callCount();
+  viewer.focusPart('part');
+  frame(1232);
+  assert.equal(draw.mock.callCount(), count);
+  command = null;
+  viewer.requestFrame();
+  frame(1248);
+  assert.equal(frames.at(-1)!.focusedPart, null);
+  assert.equal(frames.at(-1)!.interactive, true);
+});
+
+void test('input callback requests survive snapshot publication and disposal prevents draw', async (t) => {
+  const { viewer, frame, draw } = setup(t);
+  await viewer.init();
+  let inputs = 0;
+  viewer.onBeforeFrame(() => {
+    if (++inputs === 1) {
+      viewer.requestFrame();
+    }
+  });
+  frame(0);
+  frame(16);
+  frame(32);
+  assert.equal(inputs, 2);
+  assert.equal(draw.mock.callCount(), 2);
+  let disposal!: Promise<void>;
+  viewer.onBeforeFrame(() => {
+    disposal = viewer.dispose();
+  });
+  viewer.requestFrame();
+  frame(48);
+  await disposal;
+  assert.equal(draw.mock.callCount(), 2);
+});
+
+void test('camera snapshots retain the part through orbit and same-target poses, then clear it on pan', async (t) => {
+  const { viewer, frame } = setup(t);
+  const frames: EngineFrame[] = [];
+  viewer.onFrame((value) => frames.push(value));
+  await viewer.loadAssembly(manifest);
+  viewer.focusPart('part');
+  frame(0);
+  frame(1200);
+  viewer.navigate({ type: 'orbit', x: 0.05, y: 0 });
+  frame(1216);
+  assert.equal(frames.at(-1)!.focusedPart, 'part');
+  const pose = viewer.getCameraPose();
+  viewer.setCameraPose({ ...pose, azimuth: pose.azimuth + 0.1 });
+  frame(1232);
+  assert.equal(frames.at(-1)!.focusedPart, 'part');
+  viewer.navigate({ type: 'pan', x: 0.05, y: 0 });
+  frame(1248);
+  assert.equal(frames.at(-1)!.focusedPart, null);
 });
 
 void test('assembly commit snapshots its initial pose and publishes no intermediate overview', async (t) => {

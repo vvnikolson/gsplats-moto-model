@@ -17,6 +17,48 @@ function pointer(element: EventTarget, type: string, x = 10, overrides = {}) {
   element.dispatchEvent(event);
 }
 
+void test('disabled input tracks the pointer without picking or retaining clicks', () => {
+  const element = new EventTarget();
+  const events: PartPointerEvent<string>[] = [];
+  let requests = 0,
+    picks = 0,
+    pickedX = 0;
+  const controller = new InteractionController({
+    element: element as HTMLElement,
+    canHover: () => true,
+    pick: ({ clientX }) => {
+      picks++;
+      pickedX = clientX;
+      return 'a';
+    },
+    invalidate: () => {
+      requests++;
+    },
+    emit: (value) => events.push(value),
+  });
+  pointer(element, 'pointermove', 10);
+  pointer(element, 'pointerdown');
+  pointer(element, 'pointerup');
+  controller.setEnabled(false);
+  const before = requests;
+  pointer(element, 'pointermove', 50);
+  pointer(element, 'pointerdown');
+  pointer(element, 'pointerup');
+  controller.update();
+  assert.equal(requests, before);
+  assert.equal(picks, 0);
+  controller.setEnabled(true);
+  controller.update();
+  assert.equal(pickedX, 50);
+  assert.deepEqual(events, [{ type: 'hover', partKey: 'a' }]);
+  controller.setEnabled(false);
+  pointer(element, 'pointerleave');
+  controller.setEnabled(true);
+  controller.update();
+  assert.equal(picks, 1, 'a pointer that left while disabled must not be picked');
+  controller.dispose();
+});
+
 void test('pointer moves coalesce into one hover hit per frame; view changes refresh hover', () => {
   const element = new EventTarget();
   const events: PartPointerEvent<MotoPartKey>[] = [];
@@ -284,7 +326,7 @@ void test('suspended pointer input keeps the latest position without requesting 
   assert.deepEqual(positions, []);
   canHover = true;
   controller.invalidateView();
-  assert.equal(invalidations, 1);
+  assert.equal(invalidations, 0, 'the engine already owns the view-change frame');
   controller.update();
   assert.deepEqual(positions, [39]);
   controller.dispose();

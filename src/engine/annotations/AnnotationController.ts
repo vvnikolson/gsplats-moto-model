@@ -24,7 +24,7 @@ export class AnnotationController<K extends string> {
   }
 
   get nextUpdateAt(): number | null {
-    return this.#publication.nextUpdateAt;
+    return this.#source && this.#listeners.size > 0 ? this.#publication.nextUpdateAt : null;
   }
 
   /** A successful asset commit retires old labels before the next rendered observation. */
@@ -33,11 +33,14 @@ export class AnnotationController<K extends string> {
       return;
     }
     this.#source = source;
-    this.#commit({ snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: null });
+    this.#commit({
+      snapshot: EMPTY_ANNOTATION_SNAPSHOT,
+      nextUpdateAt: this.#listeners.size ? 0 : null,
+    });
   }
 
   observe(timeMs: number): void {
-    if (this.#disposed || !this.#source) {
+    if (this.#disposed || !this.#source || this.#listeners.size === 0) {
       return;
     }
     this.#commit(this.#source.project(timeMs));
@@ -48,17 +51,26 @@ export class AnnotationController<K extends string> {
       return;
     }
     this.#source?.reset();
-    this.#commit({ snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: null });
+    this.#commit({
+      snapshot: EMPTY_ANNOTATION_SNAPSHOT,
+      nextUpdateAt: this.#listeners.size ? 0 : null,
+    });
   }
 
   onAnnotations(callback: (snapshot: AnnotationSnapshot<K>) => void): UnsubscribeFn {
     if (this.#disposed) {
       throw new Error('Viewer is disposed.');
     }
+    if (this.#listeners.size === 0) {
+      // The engine already polls deadlines. Resume sampling without waking the GPU or camera.
+      this.#publication = Object.freeze({ snapshot: EMPTY_ANNOTATION_SNAPSHOT, nextUpdateAt: 0 });
+    }
     this.#listeners.add(callback);
     this.#notify(callback, this.#publication.snapshot);
     return () => {
-      this.#listeners.delete(callback);
+      if (this.#listeners.delete(callback) && this.#listeners.size === 0) {
+        this.reset();
+      }
     };
   }
 

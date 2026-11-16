@@ -15,15 +15,22 @@ interface AnnotationLabel {
   readonly label: string;
 }
 
-const props = defineProps<{
-  snapshot: AnnotationSnapshot<K>;
-  /** Fixed settings owner for this overlay lifetime. */
-  settings: AnnotationSettings;
-  viewport: SpatialPinViewport;
-  parts: readonly AnnotationLabel[];
-  hovered: K | null;
-  selected: K | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    snapshot: AnnotationSnapshot<K>;
+    /** Fixed settings owner for this overlay lifetime. */
+    settings: AnnotationSettings;
+    viewport: SpatialPinViewport;
+    parts: readonly AnnotationLabel[];
+    hovered: K | null;
+    selected: K | null;
+    /** Null or omitted admits every part; membership never bypasses geometry eligibility. */
+    allowedParts?: readonly K[] | null;
+    /** Defaults to true; applies to both depth and occlusion blur. */
+    blurEnabled?: boolean;
+  }>(),
+  { blurEnabled: true },
+);
 const emit = defineEmits<{
   activate: [key: K];
   hoverChange: [key: K | null];
@@ -44,6 +51,8 @@ const presentation = useAnnotationPresentation({
   viewport: () => props.viewport,
   sizes: () => sizes.value,
   selected: () => props.selected,
+  allowedParts: () => props.allowedParts ?? null,
+  blurEnabled: () => props.blurEnabled ?? true,
 });
 const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
 

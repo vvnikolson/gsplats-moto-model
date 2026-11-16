@@ -249,6 +249,183 @@ function flightSetup(t: TestContext) {
   return { rig, surface };
 }
 
+void test('clamped input cannot leave a delta that interrupts the flight later', (t) => {
+  const { rig } = flightSetup(t);
+  const pose = { ...rig.getPose(), polar: sideLimits.minPolarAngle };
+  rig.setPose(pose);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.navigate({ type: 'orbit', x: 0, y: 0.1 });
+  rig.update(16);
+  assert.equal(rig.isFocused, true);
+  rig.update(1200);
+  assert.equal(rig.isFocused, true);
+  assert.equal(rig.isInteractive, true);
+  assert.equal(rig.needsUpdate, false);
+});
+
+void test('a clamped wheel settles during flight and a held press survives flight completion', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.navigate({ type: 'dolly', scale: 1e100 });
+  rig.update(16);
+  assert.equal(rig.isFocused, false, 'zoom interrupted an approach before reaching its target');
+  rig.focus(focusTarget());
+  rig.update(32);
+  // The displayed distance is now the maximum, so another retreat is fully clamped.
+  rig.navigate({ type: 'dolly', scale: 2 });
+  rig.update(48);
+  assert.equal(rig.isFocused, true);
+  rig.navigate({ type: 'start' });
+  rig.update(1232);
+  assert.equal(rig.isInteractive, true, 'settling must not turn a fresh press into moving');
+  assert.equal(rig.needsUpdate, false);
+  rig.navigate({ type: 'orbit', x: 0.01, y: 0 });
+  for (let time = 1248; time < 10000 && rig.needsUpdate; time += 16) {
+    rig.update(time);
+  }
+  assert.equal(rig.isInteractive, false, 'a held drag stays moving after damping stops');
+  rig.navigate({ type: 'end' });
+  rig.update(10016);
+  assert.equal(rig.isInteractive, true);
+});
+
+void test('focus survives orbit and zoom; even a small pan releases it', (t) => {
+  const { rig } = flightSetup(t);
+  const goal = focusTarget();
+  rig.focus(goal);
+  rig.update(0);
+  rig.update(1200);
+  rig.focus(goal);
+  assert.equal(rig.isFocused, true);
+  assert.equal(rig.needsUpdate, false);
+  rig.navigate({ type: 'orbit', x: 0, y: 0 });
+  rig.navigate({ type: 'dolly', scale: 1 });
+  rig.navigate({ type: 'start' });
+  rig.navigate({ type: 'end' });
+  assert.equal(rig.isFocused, true);
+  rig.navigate({ type: 'orbit', x: 1e-10, y: 0 });
+  rig.update(1216);
+  assert.equal(rig.isFocused, true);
+  rig.navigate({ type: 'dolly', scale: 1.1 });
+  rig.update(1232);
+  assert.equal(rig.isFocused, true);
+  rig.navigate({ type: 'pan', x: 1e-10, y: 0 });
+  rig.update(1248);
+  assert.equal(rig.isFocused, false);
+  rig.focus(goal);
+  const pose = rig.getPose();
+  rig.clearFocus();
+  assert.deepEqual(rig.getPose(), pose);
+  assert.equal(rig.isFocused, false);
+  assert.equal(rig.needsUpdate, false);
+});
+
+void test('orbit during an unfinished approach stops its trajectory and releases the destination', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.update(400);
+  const target = rig.getPose().target;
+  rig.navigate({ type: 'orbit', x: 0.05, y: 0 });
+  rig.update(416);
+  assert.equal(rig.isFocused, false);
+  assert.deepEqual(rig.getPose().target, target);
+  for (let time = 432; time < 4000 && rig.needsUpdate; time += 16) {
+    rig.update(time);
+  }
+  assert.deepEqual(rig.getPose().target, target, 'the old flight must not resume');
+  assert.equal(rig.isFocused, false);
+});
+
+for (const action of ['orbit', 'dolly', 'pan', 'pose'] as const) {
+  void test(`${action} cannot retain B when interrupting the flight from A before arrival`, (t) => {
+    const { rig } = flightSetup(t);
+    rig.focus(focusTarget(new Vector3(1, 0, 0)));
+    rig.update(0);
+    rig.update(1200);
+    const destination = focusTarget(new Vector3(-1, 0, 0));
+    rig.focus(destination);
+    rig.update(1300);
+    rig.update(1350);
+    const displayed = rig.getPose();
+    assert.ok(new Vector3().copy(displayed.target).distanceTo(destination.bounds.center) > 1);
+    if (action === 'pose') {
+      rig.setPose(displayed);
+    } else {
+      rig.navigate(
+        action === 'dolly' ? { type: 'dolly', scale: 1.1 } : { type: action, x: 0.01, y: 0 },
+      );
+      rig.update(1366);
+    }
+    assert.equal(rig.isFocused, false);
+    for (let time = 1382; time < 6000 && rig.needsUpdate; time += 16) {
+      rig.update(time);
+    }
+    assert.equal(rig.isFocused, false);
+    assert.equal(rig.needsUpdate, false);
+    if (action !== 'pan') {
+      assert.deepEqual(rig.getPose().target, displayed.target);
+    }
+  });
+}
+
+void test('interrupting a nearly arrived target preserves focus within the existing position tolerance', (t) => {
+  const { rig } = flightSetup(t);
+  const goal = focusTarget();
+  rig.focus(goal);
+  rig.update(0);
+  rig.update(1199.99);
+  assert.equal(rig.isInteractive, false);
+  rig.navigate({ type: 'orbit', x: 0.01, y: 0 });
+  rig.update(1200);
+  assert.equal(rig.isFocused, true);
+  const target = rig.getPose().target;
+  for (let time = 1216; time < 6000 && rig.needsUpdate; time += 16) {
+    rig.update(time);
+  }
+  assert.equal(rig.isFocused, true);
+  assert.deepEqual(rig.getPose().target, target);
+});
+
+void test('focus at a restored destination updates zoom limits without starting a flight', (t) => {
+  const { rig } = flightSetup(t);
+  const goal = focusTarget();
+  rig.focus(goal);
+  rig.update(0);
+  rig.update(1200);
+  const pose = rig.getPose();
+  assert.equal(rig.fitToSphere(new Sphere(new Vector3(), 2), pose), true);
+  rig.focus(goal);
+  assert.equal(rig.isFocused, true);
+  assert.equal(rig.needsUpdate, false);
+  rig.navigate({ type: 'dolly', scale: 0.1 });
+  rig.update(1216);
+  assert.ok(Math.abs(rig.getPose().distance - goal.bounds.radius * 1.5) < 1e-12);
+  assert.equal(rig.isFocused, true);
+});
+
+void test('pose changes preserve focus until both target and camera position change', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.update(1200);
+  rig.setPose({ ...rig.getPose(), azimuth: 0, polar: Math.PI / 2, distance: 4 });
+  assert.equal(rig.isFocused, true);
+  const position = rig.camera.position.clone();
+  // Halving the same offset keeps the world position exact, including the polar roundoff.
+  rig.setPose({
+    target: { x: position.x, y: position.y / 2, z: position.z / 2 },
+    azimuth: 0,
+    polar: Math.PI / 2,
+    distance: 2,
+  });
+  assert.equal(rig.isFocused, true, 'changing only look-at must not release the part');
+  rig.setPose({ ...rig.getPose(), target: { x: 1, y: 0, z: 0 } });
+  assert.equal(rig.isFocused, false);
+});
+
 for (const radius of [0.02, 0.5]) {
   for (const elapsed of [400, 1200]) {
     void test(`manual zoom keeps the assembly inside the depth range after focus radius ${radius} at ${elapsed}ms`, (t) => {
@@ -408,7 +585,7 @@ void test('a hidden viewport pauses elapsed time rather than jumping to the endp
 });
 
 for (const input of ['mouse', 'touch', 'wheel']) {
-  void test(`${input} interrupts a flight at its displayed pose and cannot resume it`, (t) => {
+  void test(`${input} without movement preserves the flight and its focus`, (t) => {
     const { rig, surface } = flightSetup(t);
     rig.focus(focusTarget());
     rig.update(0);
@@ -438,7 +615,8 @@ for (const input of ['mouse', 'touch', 'wheel']) {
     for (let time = 500; time <= 2500; time += 100) {
       rig.update(time);
     }
-    assert.ok(rig.camera.position.distanceTo(displayed) < 1e-10);
+    assert.ok(rig.camera.position.distanceTo(displayed) > 0.01);
+    assert.equal(rig.isFocused, true);
     assert.equal(rig.isInteractive, true);
     pointer(surface, 'pointerdown', 100);
     pointer(surface.ownerDocument, 'pointermove', 120);
