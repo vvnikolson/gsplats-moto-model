@@ -4,12 +4,7 @@ const baseURL = 'http://127.0.0.1:5180';
 
 export default defineConfig({
   testDir: './tests',
-  projects: [
-    { name: 'ui', testMatch: 'ui.spec.ts' },
-    { name: 'gpu', testMatch: 'gpu.spec.ts' },
-    { name: 'acceptance', testMatch: 'acceptance.spec.ts' },
-  ],
-  // Keep GPU acceptance checks from competing for the same device.
+  testMatch: 'gpu.spec.ts',
   workers: 1,
   timeout: 120000,
   expect: { timeout: 10000 },

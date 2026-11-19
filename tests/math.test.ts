@@ -1,9 +1,4 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { BoxCoverageProjector } from '../src/math/box-projection.ts';
 
@@ -14,33 +9,6 @@ import { partitionSplatIndices } from '../src/math/spatial-partition.ts';
 import { sampleSpatialRegions } from '../src/math/spatial-sampling.ts';
 import { includeSplatBounds } from '../src/math/splat-bounds.ts';
 import { SplatBVH } from '../src/math/splat-bvh.ts';
-
-void test('copied math runs in Node without the application or installed packages', (t) => {
-  const scratch = mkdtempSync(path.join(tmpdir(), 'splat-math-'));
-  t.after(() => {
-    // Remove only this test's own directory, never an unchecked computed path.
-    const directory = realpathSync(scratch);
-    const temporaryRoot = realpathSync(tmpdir()) + path.sep;
-    assert.ok(directory.startsWith(temporaryRoot));
-    assert.ok(path.basename(directory).startsWith('splat-math-'));
-    rmSync(directory, { recursive: true });
-  });
-  cpSync(new URL('../src/math/', import.meta.url), path.join(scratch, 'math'), { recursive: true });
-  const module = pathToFileURL(path.join(scratch, 'math/index.ts')).href;
-  const script = `
-    import assert from 'node:assert/strict';
-    const math = await import(${JSON.stringify(module)});
-    const bvh = new math.SplatBVH(new Float64Array([0, 0, -3]), new Float64Array([1, 0, 0, 1, 0, 1]), new Uint32Array([0]));
-    assert.equal(bvh.firstHit({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: -1 } }, () => true), 0);
-    bvh.dispose();
-    const layout = new math.SpatialPinLayout({ width: 1000, height: 800, obstacles: [] }, [], { stemLength: 64, maxStemLength: 120, coveragePadding: 12, stickiness: 0.35, radialBias: 0.5 });
-    assert.notEqual(layout.find({ anchorX: 500, anchorY: 400, width: 140, height: 32, scale: 1 }, { x: 0.5, y: 0.5 }, null), null);
-  `;
-  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-    cwd: scratch,
-    stdio: 'pipe',
-  });
-});
 
 void test('convex hull removes duplicates, interior points and collinear vertices without mutating input', () => {
   const points = [

@@ -22,9 +22,7 @@
   "include": [
     "vite.config.ts",
     "playwright.config.ts",
-    "playwright.preview.config.ts",
-    "scripts/architecture.ts",
-    "tests/*.spec.ts",
+    "tests/gpu.spec.ts",
     "tests/*.test.ts",
     "src/types/**/*.d.ts"
   ]

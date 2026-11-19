@@ -8,11 +8,17 @@ import { AnnotationPresentation } from '../src/ui/annotations/AnnotationPresenta
 import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
 
 // Optional local-model check: the SPZ files are deliberately not part of the unit suite.
-const recorded = JSON.parse(
-  await readFile(new URL('../tests/moto-model.json', import.meta.url), 'utf8'),
-);
 const manifest = {
-  parts: recorded.files.map(({ name }) => ({
+  parts: [
+    'body.spz',
+    'Case.spz',
+    'Crash_bars.spz',
+    'Exhaust_pipe.spz',
+    'Rear_brake_pedal.spz',
+    'Right_footpeg.spz',
+    'Right_mirror.spz',
+    'Right_pass_footpeg.spz',
+  ].map((name) => ({
     key: name.slice(0, -4).toLowerCase(),
     url: new URL(`../public/models/moto/${name}`, import.meta.url).href,
     interactive: name !== 'body.spz',
