@@ -19,14 +19,3 @@ export type {
   ViewChange,
   ViewerPort,
 } from './contracts.ts';
-export type {
-  Cross4Parameters,
-  DilationParameters,
-  OutlineAppearance,
-  OutlineControl,
-  OutlineControls,
-  OutlineKind,
-  ParameterDescriptor,
-  ParameterDescriptors,
-  PyramidDoGParameters,
-} from './outline/index.ts';

@@ -1,6 +1,5 @@
 import type { PolarLimits } from '../math/index.ts';
 import type { AnnotationSnapshot } from './annotations/index.ts';
-import type { OutlineControls } from './outline/index.ts';
 
 /** Logical canvas size and device scale, supplied by the host. Zero size suspends drawing. */
 export interface RenderViewport {
@@ -99,6 +98,68 @@ export interface PartPointerEvent<K extends string> {
 
 /** Removes an event subscription. Calling it again has no effect. */
 export type UnsubscribeFn = () => void;
+
+/** Outline algorithm; Cross4 is the one-pixel option. */
+export type OutlineKind = 'pyramid-dog' | 'cross4';
+
+/** Mask cutoff for the exterior band. */
+export interface Cross4Parameters {
+  readonly threshold: number;
+}
+
+/** Mask conditioning and the three contributions to the DoG outline. */
+export interface PyramidDoGParameters {
+  readonly maskSmoothing: number;
+  /** The low cutoff must stay below the high cutoff. */
+  readonly thresholdLow: number;
+  readonly thresholdHigh: number;
+  /** Radius in drawing-buffer pixels. */
+  readonly coreRadius: number;
+  readonly coreGain: number;
+  readonly nearWeight: number;
+  readonly farWeight: number;
+}
+
+/** Fixed numeric limits and initial value. Step guides editing. */
+export interface OutlineParameterDescriptor {
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly default: number;
+}
+
+/** Settings to update together. Omitted fields keep their current values. */
+export interface OutlinePatch {
+  readonly cross4?: Partial<Cross4Parameters>;
+  readonly pyramid?: Partial<PyramidDoGParameters>;
+  readonly color?: string;
+  readonly hiddenOpacity?: number;
+}
+
+/** The installed selection and the retained settings of both algorithms. */
+export interface OutlineSnapshot {
+  readonly selected: OutlineKind;
+  readonly cross4: Cross4Parameters;
+  readonly pyramid: PyramidDoGParameters;
+  /** sRGB color in #RRGGBB format. */
+  readonly color: string;
+  readonly hiddenOpacity: number;
+}
+
+/** Viewer-facing outline settings. After disposal, the last snapshot stays readable and methods throw. */
+export interface OutlineControls {
+  readonly snapshot: OutlineSnapshot;
+  readonly parameterDescriptors: {
+    readonly cross4: Readonly<Record<keyof Cross4Parameters, OutlineParameterDescriptor>>;
+    readonly pyramid: Readonly<Record<keyof PyramidDoGParameters, OutlineParameterDescriptor>>;
+  };
+  /** Validates the entire patch before changing any settings. */
+  configure(patch: OutlinePatch): void;
+  /** Selects a filter synchronously and retains both filters' settings. */
+  select(kind: OutlineKind): void;
+  /** Fires once after a changed snapshot is committed. */
+  onChange(listener: () => void): UnsubscribeFn;
+}
 
 /** Scene commands and observations. Resource lifetime belongs to the hosting viewer. */
 export interface ViewerPort<K extends string> {

@@ -69,6 +69,12 @@ export class SplatAssembly<K extends string> {
     return this.#annotationProjector;
   }
 
+  /** Uses resolved IDs, so unknown and noninteractive parts leave the outline inactive. */
+  get hasHighlights(): boolean {
+    const { hovered, selected } = this.highlightUniforms;
+    return hovered.value !== 0 || selected.value !== 0;
+  }
+
   /** Updates two numeric uniforms without rewriting geometry, IDs, or materials. */
   setHighlightedParts(state: HighlightState<K>): void {
     const hovered = this.#compiled.parts.numericIdFor(state.hovered);

@@ -10,8 +10,7 @@ import {
   RenderTarget,
   Scene,
 } from 'three/webgpu';
-import { PyramidDoGOutline } from '../src/engine/outline/filters/PyramidDoGOutline.ts';
-import { OutlineStyle } from '../src/engine/outline/OutlineStyle.ts';
+import { OutlineSystem } from '../src/engine/outline/OutlineSystem.ts';
 import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
 import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
@@ -21,6 +20,14 @@ const size = 64;
 function check(condition, message) {
   if (!condition) {
     throw new Error(message);
+  }
+}
+
+function thrownBy(action) {
+  try {
+    action();
+  } catch (error) {
+    return error;
   }
 }
 
@@ -65,18 +72,42 @@ export async function runMrtMaskChecks(renderer) {
   composite.texture.colorSpace = NoColorSpace;
   const { outputColorSpace, toneMapping } = renderer;
   let pipeline;
+  let drawRequests = 0;
+  let notifications = 0;
+  const reported = [];
+  const onError = (error) => reported.push({ error, selected: outline.snapshot.selected });
+  const outline = new OutlineSystem({
+    install: (build) => pipeline.setOutline(build),
+    requestRender: () => {
+      drawRequests++;
+    },
+    onError,
+  });
+  const subscriberError = new Error('Outline subscriber failed.');
+  const cleanupError = new Error('Previous graph cleanup failed.');
+  const stopThrowing = outline.onChange(() => {
+    throw subscriberError;
+  });
+  outline.onChange(() => {
+    notifications++;
+  });
   let mrt;
   scene.onBeforeRender = () => {
     mrt = renderer.getRenderTarget();
   };
-  const draw = async (hovered, selected) => {
+  const draw = async (hovered, selected, expectedPasses) => {
     assembly.setHighlightedParts({ hovered, selected });
     // PassNode updates once per animation frame.
     await new Promise(requestAnimationFrame);
     mrt = null;
     renderer.setRenderTarget(composite);
-    pipeline.render();
+    const calls = renderer.info.render.calls;
+    pipeline.render(assembly.hasHighlights);
     check(mrt, 'The frame must draw the assembly into its MRT.');
+    check(
+      renderer.info.render.calls - calls === expectedPasses,
+      `Expected ${expectedPasses} render passes.`,
+    );
   };
   const read = async (target, attachment = 0) =>
     Float32Array.from(
@@ -91,6 +122,13 @@ export async function runMrtMaskChecks(renderer) {
       );
     }
   };
+  const hasCyanContour = (color, outlined) =>
+    color.some(
+      (_, i) =>
+        i % 4 === 0 &&
+        outlined[i + 1] > color[i + 1] + 0.02 &&
+        outlined[i + 2] > color[i + 2] + 0.02,
+    );
 
   device.pushErrorScope('validation');
   try {
@@ -100,16 +138,47 @@ export async function runMrtMaskChecks(renderer) {
       renderer,
       scene,
       camera,
-      outline: new PyramidDoGOutline(),
-      outlineComposition: new OutlineStyle(),
+      buildOutline(source) {
+        const graph = outline.build(source);
+        return {
+          ...graph,
+          dispose() {
+            graph.dispose();
+            throw cleanupError;
+          },
+        };
+      },
+      composeOutline: outline.compose,
       invalidate() {},
+      onError,
     });
     await pipeline.prepare(assembly.object, signal);
 
-    await draw('body', 'body');
+    const initialOutline = outline.snapshot;
+    check(initialOutline.selected === 'pyramid-dog', 'Pyramid DoG must be the default.');
+    outline.select(initialOutline.selected);
+    for (const reject of [
+      () => outline.select('unknown'),
+      () => outline.configure({ cross4: { threshold: 0.5 }, pyramid: { thresholdHigh: 0.2 } }),
+    ]) {
+      check(
+        thrownBy(reject) instanceof RangeError,
+        'Invalid keys and threshold pairs must be rejected.',
+      );
+    }
+    check(
+      outline.snapshot === initialOutline && drawRequests === 0 && notifications === 0,
+      'No-op selection and rejected settings must leave the outline untouched.',
+    );
+    outline.configure({ cross4: { threshold: 0.5 } });
+    check(drawRequests === 0 && notifications === 1, 'An inactive edit publishes without drawing.');
+    check(reported[0]?.error === subscriberError, 'Subscriber errors must reach the host.');
+    stopThrowing();
+
+    await draw('body', 'body', 2);
     await checkEmptyMasks('ID zero must never highlight the body.');
 
-    await draw('near', 'far');
+    await draw('near', 'far', 7);
     const center = (size / 2) * (size + 1) * 2;
     const visible = await read(mrt, 1);
     const full = await read(mrt, 2);
@@ -121,12 +190,7 @@ export async function runMrtMaskChecks(renderer) {
     const color = await read(mrt);
     const outlined = await read(composite);
     check(
-      color.some(
-        (_, i) =>
-          i % 4 === 0 &&
-          outlined[i + 1] > color[i + 1] + 0.02 &&
-          outlined[i + 2] > color[i + 2] + 0.02,
-      ),
+      hasCyanContour(color, outlined),
       'Pyramid DoG must add cyan contour pixels to the composite.',
     );
     for (const corner of [0, size - 1, size * (size - 1), size * size - 1]) {
@@ -139,7 +203,38 @@ export async function runMrtMaskChecks(renderer) {
       );
     }
 
-    await draw(null, null);
+    const dogTargets = renderer.info.memory.renderTargets;
+    outline.select('cross4');
+    check(outline.snapshot.cross4.threshold === 0.5, 'Cross4 must retain its inactive edit.');
+    await draw('near', 'far', 2);
+    check(
+      reported[1]?.error === cleanupError && reported[1].selected === 'cross4',
+      'Cleanup errors must reach the host after the replacement is published.',
+    );
+    check(
+      hasCyanContour(await read(mrt), await read(composite)),
+      'Cross4 must draw a cyan contour.',
+    );
+    check(
+      renderer.info.memory.renderTargets === dogTargets - 5,
+      'Switching to Cross4 must free all five DoG targets.',
+    );
+    outline.select('pyramid-dog');
+    await draw('near', 'far', 7);
+    check(
+      hasCyanContour(await read(mrt), await read(composite)),
+      'DoG must draw again after switching back.',
+    );
+    check(
+      renderer.info.memory.renderTargets === dogTargets,
+      'Rebuilding DoG must restore the original target count.',
+    );
+    check(
+      drawRequests === 2 && notifications === 3,
+      'Each switch must request one draw and publish once.',
+    );
+
+    await draw(null, null, 2);
     await checkEmptyMasks('Clearing highlights must empty both masks.');
     const cleared = await read(composite);
     const base = await read(mrt);
@@ -148,7 +243,32 @@ export async function runMrtMaskChecks(renderer) {
       cleared.every((value, i) => Math.abs(value - base[i]) <= 0.01),
       'The cleared composite must match the scene color.',
     );
+
+    await draw('near', null, 7);
+    check(
+      hasCyanContour(await read(mrt), await read(composite)),
+      'The outline must return on the first highlighted frame.',
+    );
+
+    const lastSnapshot = outline.snapshot;
+    outline.dispose();
+    for (const reject of [
+      () => outline.select(lastSnapshot.selected),
+      () => outline.select('cross4'),
+      () => outline.configure({ color: '#ff0000' }),
+      () => outline.onChange(() => {}),
+    ]) {
+      check(
+        thrownBy(reject)?.message === 'Viewer is disposed.',
+        'Closed outline controls must reject commands and subscriptions.',
+      );
+    }
+    check(
+      outline.snapshot === lastSnapshot && notifications === 3,
+      'Disposal must retain the last snapshot without publishing.',
+    );
   } finally {
+    outline.dispose();
     renderer.setRenderTarget(null);
     renderer.setMRT(null);
     renderer.outputColorSpace = outputColorSpace;

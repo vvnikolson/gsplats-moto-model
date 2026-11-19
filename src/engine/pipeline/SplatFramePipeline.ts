@@ -20,42 +20,37 @@ import {
 } from 'three/webgpu';
 import { output, pass, uv, vec4 } from 'three/tsl';
 import { SplatMRT } from './SplatMRT.ts';
-import type { UnsubscribeFn } from '../contracts.ts';
-import type {
-  OutlineComposition,
-  OutlineFilter,
-  OutlineGraph,
-  OutlineSource,
-} from '../outline/contracts.ts';
+import type { OutlineBuilder, OutlineGraph, OutlineSource } from '../outline/filters.ts';
 
 /** Fixed dependencies for the scene pass and highlight composite. */
 export interface SplatFramePipelineOptions {
   readonly renderer: WebGPURenderer;
   readonly scene: Scene;
   readonly camera: Camera;
-  readonly outline: OutlineFilter;
-  readonly outlineComposition: OutlineComposition;
+  readonly buildOutline: OutlineBuilder;
+  readonly composeOutline: (color: Node<'vec4'>, graph: OutlineGraph) => Node<'vec4'>;
   /** Requests a draw when an exclusive preparation has released the renderer. */
   readonly invalidate: () => void;
+  /** Reports cleanup errors after the new selection has been published. */
+  readonly onError: (error: unknown) => void;
 }
 
-/** Owns one color/full/visible scene pass and the shared highlight composite. */
+/** Owns one scene pass shared by the color and outline composites. */
 export class SplatFramePipeline {
-  #options: Omit<SplatFramePipelineOptions, 'outline'>;
+  #options: Omit<SplatFramePipelineOptions, 'buildOutline'>;
   #scenePass;
-  #pipeline: RenderPipeline;
+  #colorPipeline: RenderPipeline;
+  #outlinePipeline: RenderPipeline;
+  #sceneColor: Node<'vec4'>;
   #source: OutlineSource;
-  #filter: OutlineFilter;
   #graph: OutlineGraph;
-  #unsubscribeFilter: UnsubscribeFn;
-  #unsubscribeStyle: UnsubscribeFn;
   #size = new Vector2();
   #state: 'ready' | 'preparing' | 'disposed' = 'ready';
   #queue: Promise<void> = Promise.resolve();
   #disposePromise: Promise<void> | null = null;
 
   constructor(options: SplatFramePipelineOptions) {
-    const { outline, ...dependencies } = options;
+    const { buildOutline, ...dependencies } = options;
     this.#options = dependencies;
     this.#scenePass = pass(options.scene, options.camera, { type: HalfFloatType, samples: 0 });
     this.#scenePass.name = 'Splats MRT';
@@ -87,65 +82,52 @@ export class SplatFramePipeline {
         .setClearColor('fullMask', 0, 0),
     );
     this.#source = { fullMask, visibleMask, uv: uv() };
+    this.#sceneColor = this.#scenePass.getTextureNode('output').sample(this.#source.uv);
     this.#measureSize();
     this.#scenePass.setSize(this.#size.x, this.#size.y);
-    this.#filter = outline;
     let graph: OutlineGraph | null = null;
-    let pipeline: RenderPipeline | null = null;
-    let unsubscribe: UnsubscribeFn | null = null;
+    let colorPipeline: RenderPipeline | null = null;
     try {
-      graph = outline.build(this.#source);
+      graph = buildOutline(this.#source);
       graph.resize(this.#size.x, this.#size.y);
-      pipeline = new RenderPipeline(options.renderer, this.#composite(graph));
-      unsubscribe = outline.onChange(options.invalidate);
-      this.#unsubscribeStyle = options.outlineComposition.onChange(options.invalidate);
+      colorPipeline = new RenderPipeline(options.renderer, this.#sceneColor);
+      const outline = options.composeOutline(this.#sceneColor, graph);
+      this.#outlinePipeline = new RenderPipeline(options.renderer, outline);
+      this.#colorPipeline = colorPipeline;
       this.#graph = graph;
-      this.#pipeline = pipeline;
-      this.#unsubscribeFilter = unsubscribe;
     } catch (error: unknown) {
-      unsubscribe?.();
-      pipeline?.dispose();
+      colorPipeline?.dispose();
       graph?.dispose();
       this.#scenePass.dispose();
       throw error;
     }
   }
 
-  /** Installs a graph synchronously; its first render may compile a new shader. */
-  setOutline(filter: OutlineFilter): void {
+  /** Installs a graph synchronously. The caller commits the selection and requests the draw. */
+  setOutline(build: OutlineBuilder): void {
     if (this.#disposed) {
       throw new Error('Frame pipeline is disposed.');
     }
-    if (filter === this.#filter) {
-      return;
-    }
-    const graph = filter.build(this.#source);
+    const graph = build(this.#source);
     let outputNode: Node<'vec4'>;
-    let unsubscribe: UnsubscribeFn;
     try {
       // Match the last committed scene size, including while scene preparation owns the renderer.
       graph.resize(this.#size.x, this.#size.y);
-      outputNode = this.#composite(graph);
-      unsubscribe = filter.onChange(this.#options.invalidate);
+      outputNode = this.#options.composeOutline(this.#sceneColor, graph);
     } catch (error: unknown) {
       graph.dispose();
       throw error;
     }
     const previous = this.#graph;
-    this.#unsubscribeFilter();
-    this.#filter = filter;
     this.#graph = graph;
-    this.#unsubscribeFilter = unsubscribe;
-    this.#pipeline.outputNode = outputNode;
-    this.#pipeline.needsUpdate = true;
-    // No draw can interleave this synchronous replacement. Future draws use the new root.
-    previous.dispose();
-    this.#options.invalidate();
-  }
-
-  #composite(graph: OutlineGraph): Node<'vec4'> {
-    const color = this.#scenePass.getTextureNode('output');
-    return this.#options.outlineComposition.compose(color.sample(this.#source.uv), graph);
+    this.#outlinePipeline.outputNode = outputNode;
+    this.#outlinePipeline.needsUpdate = true;
+    try {
+      previous.dispose();
+    } catch (error: unknown) {
+      // Give the caller time to publish the selection before the host can reenter.
+      queueMicrotask(() => this.#options.onError(error));
+    }
   }
 
   /** A preparation owns renderer state until its asynchronous work has settled. */
@@ -204,17 +186,19 @@ export class SplatFramePipeline {
     this.#size.set(Math.max(1, Math.floor(this.#size.x)), Math.max(1, Math.floor(this.#size.y)));
   }
 
-  /** Draws the scene once; PassNode runs it before compositing color and mask. */
-  render(): void {
+  /** Draws the scene once using the mask uniforms committed for this frame. */
+  render(hasHighlights: boolean): void {
     if (!this.canRender) {
       return;
     }
     // PassNode also reads drawing-buffer size on render. Keep owned targets in the same frame.
     this.resize();
-    this.#pipeline.render();
+    // Separate roots keep outline RTTs out of empty frames without rebuilding on hover.
+    const pipeline = hasHighlights ? this.#outlinePipeline : this.#colorPipeline;
+    pipeline.render();
   }
 
-  /** Releases the pass targets and composite material after queued preparations finish. */
+  /** Releases the pass targets and both composites after queued preparations finish. */
   dispose(): Promise<void> {
     return (this.#disposePromise ??= this.#release());
   }
@@ -225,11 +209,13 @@ export class SplatFramePipeline {
 
   async #release(): Promise<void> {
     this.#state = 'disposed';
-    this.#unsubscribeFilter();
-    this.#unsubscribeStyle();
     await this.#queue;
-    this.#pipeline.dispose();
-    this.#graph.dispose();
-    this.#scenePass.dispose();
+    this.#colorPipeline.dispose();
+    this.#outlinePipeline.dispose();
+    try {
+      this.#graph.dispose();
+    } finally {
+      this.#scenePass.dispose();
+    }
   }
 }

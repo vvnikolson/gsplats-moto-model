@@ -7,11 +7,10 @@ interface NumericDescriptor {
   readonly step: number;
 }
 
-/** The minimum capability shared by outline and annotation numeric editors. */
-export interface NumericSettings<P, K extends keyof P> {
-  readonly parameters: Readonly<P>;
+/** Values and current slider bounds read by the numeric editors. */
+export interface NumericSettings<K extends string> {
+  readonly parameters: Readonly<Record<K, number>>;
   readonly parameterDescriptors: Readonly<Record<K, NumericDescriptor>>;
-  configure(parameters: Readonly<P>): void;
 }
 
 /** A field's location and label inside the panel. */
@@ -19,7 +18,6 @@ export interface NumericField<K> {
   readonly folder: FolderApi;
   readonly key: K;
   readonly label: string;
-  readonly integer?: true;
 }
 
 /** Keeps Tweakpane's writable value separate from the settings model. */
@@ -34,7 +32,7 @@ export function bindValue<T extends string | number>(
   const binding = folder.addBinding(target, 'value', params);
 
   function project(value = read(), updateBounds?: () => void): void {
-    // refresh() can emit change. Disconnect only this field's write handler.
+    // Bounds and refresh can emit change. Keep the projected value out of the write path.
     binding.off('change', change);
     try {
       updateBounds?.();
@@ -75,32 +73,32 @@ function displayRange({ min, max, step }: NumericDescriptor): { min: number; max
 }
 
 /** Builds sliders and returns a projection of one owner's current settings. */
-export function bindNumbers<K extends string, P extends Record<K, number>>(
+export function bindNumbers<K extends string>(
   container: HTMLElement,
-  owner: NumericSettings<P, K>,
+  settings: NumericSettings<K>,
   fields: readonly NumericField<K>[],
+  write: (key: K, value: number) => void,
 ): () => void {
-  const initial = owner.parameterDescriptors;
-  const projectors = fields.map(({ folder, key, label, integer }) => {
+  const initial = settings.parameterDescriptors;
+  const projectors = fields.map(({ folder, key, label }) => {
     const descriptor = initial[key];
     const { binding, project } = bindValue(
       folder,
       container,
-      () => owner.parameters[key],
-      (value) => owner.configure({ ...owner.parameters, [key]: value }),
+      () => settings.parameters[key],
+      (value) => write(key, value),
       {
         ...displayRange(descriptor),
         label,
         disabled: descriptor.min === descriptor.max,
         keyScale: descriptor.step,
         format: String,
-        ...(integer ? { step: descriptor.step } : {}),
       },
     );
     if (!(binding instanceof SliderInputBindingApi)) {
       throw new Error('Expected a numeric slider.');
     }
-    return (value: P[K], next: NumericDescriptor): void => {
+    return (value: number, next: NumericDescriptor): void => {
       project(value, () => {
         const { min, max } = displayRange(next);
         // Either setter can redraw immediately, so keep a positive width throughout.
@@ -117,8 +115,9 @@ export function bindNumbers<K extends string, P extends Record<K, number>>(
   });
 
   return () => {
-    const parameters = owner.parameters;
-    const descriptors = owner.parameterDescriptors;
-    fields.forEach(({ key }, index) => projectors[index]!(parameters[key], descriptors[key]));
+    const { parameters, parameterDescriptors } = settings;
+    fields.forEach(({ key }, index) =>
+      projectors[index]!(parameters[key], parameterDescriptors[key]),
+    );
   };
 }

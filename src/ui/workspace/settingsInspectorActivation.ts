@@ -1,4 +1,4 @@
-import type { OutlineControls, UnsubscribeFn } from '@/engine/index.ts';
+import type { OutlineControls, UnsubscribeFn } from '@/engine/contracts.ts';
 import type { AnnotationSettings } from '../annotations/index.ts';
 
 /** The mounted panel belongs to one viewer, including while hidden. */

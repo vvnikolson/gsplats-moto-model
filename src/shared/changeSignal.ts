@@ -2,6 +2,7 @@
 export function createChangeSignal(onError: (error: unknown) => void) {
   const listeners = new Set<() => void>();
   return {
+    clear: (): void => listeners.clear(),
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
       return () => {

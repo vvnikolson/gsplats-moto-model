@@ -1,13 +1,12 @@
 import { Pane, type FolderApi } from 'tweakpane';
-import type { OutlineControl, OutlineControls, OutlineKind } from '@/engine/index.ts';
+import type { OutlineControls, OutlineKind } from '@/engine/contracts.ts';
 import type { AnnotationParameters, AnnotationSettings } from '../../annotations/index.ts';
 import type { MountedSettingsInspector } from '../settingsInspectorActivation.ts';
-import { bindNumbers, bindValue, type NumericField } from './bindings.ts';
+import { bindNumbers, bindValue, type NumericSettings } from './bindings.ts';
 
 const filters = {
-  'Cross · 1 px': 'cross4',
-  'Square dilation': 'dilation',
   'DoG · contour + glow': 'pyramid-dog',
+  'Cross · 1 px': 'cross4',
 } satisfies Record<string, OutlineKind>;
 
 type AnnotationKey = Exclude<keyof AnnotationParameters, 'quorumThreshold'>;
@@ -33,20 +32,19 @@ const annotationGroups: Readonly<Record<string, readonly (readonly [AnnotationKe
   ],
 };
 
-function bindOutlineFilter<K extends string, P extends Record<K, number>>(
+function bindOutlineFilter<K extends string>(
   folder: FolderApi,
   container: HTMLElement,
-  filter: OutlineControl<OutlineKind, P>,
+  settings: NumericSettings<K>,
   labels: Readonly<Record<K, string>>,
-  integer?: NoInfer<K>,
+  write: (key: K, value: number) => void,
 ): () => void {
-  const fields = (Object.keys(labels) as K[]).map((key): NumericField<K> => ({
+  const fields = (Object.keys(labels) as K[]).map((key) => ({
     folder,
     key,
     label: labels[key],
-    ...(key === integer ? { integer: true } : {}),
   }));
-  return filter.onChange(bindNumbers(container, filter, fields));
+  return bindNumbers(container, settings, fields, write);
 }
 
 /** Mounts the two settings editors using only the viewer's configuration capabilities. */
@@ -69,8 +67,6 @@ export function mountSettingsInspector(
 
   const pane = new Pane({ container, title: 'Viewer settings' });
   const subscriptions: (() => void)[] = [];
-  let stopFilter: (() => void) | undefined;
-  let filterFolder: FolderApi | undefined;
 
   function setVisible(visible: boolean): void {
     // Keep the scroll layout and folder state while the viewer is being inspected.
@@ -83,7 +79,6 @@ export function mountSettingsInspector(
     for (const unsubscribe of subscriptions) {
       unsubscribe();
     }
-    stopFilter?.();
     pane.dispose();
     container.remove();
   }
@@ -93,57 +88,91 @@ export function mountSettingsInspector(
     const filter = bindValue(
       outline,
       container,
-      () => outlines.selected,
+      () => outlines.snapshot.selected,
       (value) => outlines.select(value),
       { label: 'Filter', options: filters },
     );
     const color = bindValue(
       outline,
       container,
-      () => outlines.appearance.color,
-      (value) => outlines.appearance.setColor(value),
+      () => outlines.snapshot.color,
+      (value) => outlines.configure({ color: value }),
       { label: 'Color' },
     );
 
-    function showFilter(): void {
-      filter.project();
-      stopFilter?.();
+    let filterFolder: FolderApi | undefined;
+    function showFilter(kind: OutlineKind): () => void {
       filterFolder?.dispose();
       const folder = outline.addFolder({ title: 'Parameters' });
       filterFolder = folder;
-      switch (outlines.selected) {
-        case 'cross4':
-          stopFilter = bindOutlineFilter(folder, container, outlines.cross4, {
-            threshold: 'Threshold',
-          });
-          break;
-        case 'dilation':
-          stopFilter = bindOutlineFilter(
-            folder,
-            container,
-            outlines.dilation,
-            { threshold: 'Threshold', radius: 'Radius (px)' },
-            'radius',
-          );
-          break;
-        case 'pyramid-dog':
-          stopFilter = bindOutlineFilter(folder, container, outlines.pyramid, {
-            maskSmoothing: 'Mask smoothing',
-            thresholdLow: 'Low threshold',
-            thresholdHigh: 'High threshold',
-            coreRadius: 'Core radius (px)',
-            coreGain: 'Core gain',
-            nearWeight: 'Near glow',
-            farWeight: 'Far glow',
-          });
-          break;
+      if (kind === 'cross4') {
+        return bindOutlineFilter(
+          folder,
+          container,
+          {
+            get parameters() {
+              return outlines.snapshot.cross4;
+            },
+            parameterDescriptors: outlines.parameterDescriptors.cross4,
+          },
+          { threshold: 'Threshold' },
+          (key, value) => outlines.configure({ cross4: { [key]: value } }),
+        );
       }
+      const descriptors = outlines.parameterDescriptors.pyramid;
+      return bindOutlineFilter(
+        folder,
+        container,
+        {
+          get parameters() {
+            return outlines.snapshot.pyramid;
+          },
+          get parameterDescriptors() {
+            const { thresholdLow, thresholdHigh } = outlines.snapshot.pyramid;
+            const low = descriptors.thresholdLow;
+            const high = descriptors.thresholdHigh;
+            // Keep API values reachable even when the gap is smaller than the slider step.
+            return {
+              ...descriptors,
+              thresholdLow: { ...low, max: Math.max(thresholdLow, thresholdHigh - low.step) },
+              thresholdHigh: { ...high, min: Math.min(thresholdHigh, thresholdLow + high.step) },
+            };
+          },
+        },
+        {
+          maskSmoothing: 'Mask smoothing',
+          thresholdLow: 'Low threshold',
+          thresholdHigh: 'High threshold',
+          coreRadius: 'Core radius (px)',
+          coreGain: 'Core gain',
+          nearWeight: 'Near glow',
+          farWeight: 'Far glow',
+        },
+        (key, value) => outlines.configure({ pyramid: { [key]: value } }),
+      );
     }
 
-    showFilter();
+    let shown = outlines.snapshot;
+    let projectFilter = showFilter(shown.selected);
     subscriptions.push(
-      outlines.onSelectionChange(showFilter),
-      outlines.appearance.onChange(() => color.project()),
+      outlines.onChange(() => {
+        const next = outlines.snapshot;
+        const previous = shown;
+        shown = next;
+        if (next.selected !== previous.selected) {
+          filter.project(next.selected);
+          projectFilter = showFilter(next.selected);
+        } else if (
+          next.selected === 'cross4'
+            ? next.cross4 !== previous.cross4
+            : next.pyramid !== previous.pyramid
+        ) {
+          projectFilter();
+        }
+        if (next.color !== previous.color) {
+          color.project(next.color);
+        }
+      }),
     );
 
     const annotationFolder = pane.addFolder({ title: 'Annotations', expanded: false });
@@ -166,7 +195,9 @@ export function mountSettingsInspector(
         annotations.reset();
       }
     });
-    const projectNumbers = bindNumbers(container, annotations, fields);
+    const projectNumbers = bindNumbers(container, annotations, fields, (key, value) =>
+      annotations.configure({ ...annotations.parameters, [key]: value }),
+    );
     subscriptions.push(
       annotations.onChange(() => {
         projectNumbers();

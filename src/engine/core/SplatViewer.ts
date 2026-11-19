@@ -3,7 +3,7 @@ import { AssemblyLoader, type SplatGeometrySource } from '../splats/AssemblyLoad
 import { CameraRig, type CameraNavigationMode } from './CameraRig.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
-import { OutlineController } from '../outline/OutlineController.ts';
+import { OutlineSystem } from '../outline/OutlineSystem.ts';
 import type { GraphicsRuntime } from '../graphics.ts';
 import { AnnotationController } from '../annotations/AnnotationController.ts';
 import type { AnnotationSnapshot } from '../annotations/index.ts';
@@ -47,7 +47,7 @@ export class SplatViewer<K extends string> {
   #scene = new THREE.Scene();
   #runtime: GraphicsRuntime | null = null;
   readonly #createRuntime: () => GraphicsRuntime;
-  readonly #outline: OutlineController;
+  readonly #outline: OutlineSystem;
   #pixelRatio = 1;
   #resourceRelease: Promise<void> | null = null;
   readonly #lifetime = new AbortController();
@@ -75,16 +75,14 @@ export class SplatViewer<K extends string> {
     this.#annotations = new AnnotationController(this.#onError);
     this.#createRuntime = options.createRuntime;
     this.#loader = new AssemblyLoader(options.geometrySource);
-    this.#outline = new OutlineController((filter) => {
-      if (this.#disposed) {
-        throw new Error('Viewer is disposed.');
-      }
-      // Before init only selection changes; afterward installation must succeed before publication.
-      this.#pipeline?.setOutline(filter);
+    this.#outline = new OutlineSystem({
+      install: (build) => this.#pipeline?.setOutline(build),
+      requestRender: this.#requestRender,
+      onError: this.#reportOutlineError,
     });
     // Bind at the owner once. Browser hosts expose this exact capability without mirroring it.
     this.view = Object.freeze({
-      outlines: this.#outline.controls,
+      outlines: this.#outline,
       loadAssembly: this.loadAssembly.bind(this),
       setHighlightedParts: this.setHighlightedParts.bind(this),
       focusPart: this.focusPart.bind(this),
@@ -312,6 +310,7 @@ export class SplatViewer<K extends string> {
       return this.#disposePromise;
     }
     this.#state = 'disposed';
+    this.#outline.dispose();
     this.#abortController?.abort();
     // Stop late inspector attachment now; renderer release waits for active GPU work.
     this.#lifetime.abort();
@@ -343,9 +342,10 @@ export class SplatViewer<K extends string> {
       renderer: this.#renderer,
       scene: this.#scene,
       camera: this.#rig.camera,
-      outline: this.#outline.filter,
-      outlineComposition: this.#outline.composition,
-      invalidate: () => this.#requestRender(),
+      buildOutline: this.#outline.build,
+      composeOutline: this.#outline.compose,
+      invalidate: this.#requestRender,
+      onError: this.#reportOutlineError,
     });
     await this.#renderer.setAnimationLoop(this.#render);
     if (this.#disposed) {
@@ -448,11 +448,20 @@ export class SplatViewer<K extends string> {
   };
 
   /** Uniform changes need a draw and must never replace pending camera/input work. */
-  #requestRender(): void {
+  #requestRender = (): void => {
     if (!this.#disposed && this.#frameRequest === 'none') {
       this.#frameRequest = 'render';
     }
-  }
+  };
+
+  #reportOutlineError = (error: unknown): void => {
+    try {
+      this.#onError(error);
+    } catch (handlerError: unknown) {
+      // A host error handler must not interrupt outline notifications or escape a cleanup task.
+      console.error('Outline error handler failed.', error, handlerError);
+    }
+  };
 
   /** Derives frame work without consuming requests while shader preparation owns the renderer. */
   #frameWork(timeMs: number): FrameWork | null {
@@ -511,7 +520,7 @@ export class SplatViewer<K extends string> {
     }
     this.#frameRequest = this.#frameRequest === 'update' ? 'update' : 'none';
     if (work !== 'sample') {
-      this.#pipeline!.render();
+      this.#pipeline.render(this.#assembly?.hasHighlights ?? false);
     }
     if (work !== 'render') {
       this.#annotations.observe(timeMs);
