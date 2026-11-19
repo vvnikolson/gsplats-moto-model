@@ -28,6 +28,11 @@ export class CanvasNavigation {
   }
 
   reset(): void {
+    for (const pointerId of this.#contacts.keys()) {
+      if (this.#canvas.hasPointerCapture(pointerId)) {
+        this.#canvas.releasePointerCapture(pointerId);
+      }
+    }
     this.#contacts.clear();
   }
   dispose(): void {

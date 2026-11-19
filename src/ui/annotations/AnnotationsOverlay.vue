@@ -28,8 +28,10 @@ const props = withDefaults(
     allowedParts?: readonly K[] | null;
     /** Defaults to true; applies to both depth and occlusion blur. */
     blurEnabled?: boolean;
+    /** Passive labels keep their placement and let pointer input reach the canvas. */
+    interactive?: boolean;
   }>(),
-  { blurEnabled: true },
+  { blurEnabled: true, interactive: true },
 );
 const emit = defineEmits<{
   activate: [key: K];
@@ -56,9 +58,9 @@ const presentation = useAnnotationPresentation({
 });
 const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
 
-// Source identity ends hover and focus even when the new asset reuses part and region keys.
+// A new source or a passive overlay retires the current button's hover and focus.
 watch(
-  () => presentation.value.sourceId,
+  [() => presentation.value.sourceId, () => props.interactive],
   () => {
     setHovered(null);
     const focused = document.activeElement;
@@ -102,6 +104,7 @@ function ownsEvent(event: Event): boolean {
 /** Frame DTOs are replaceable; part identity and current eligibility decide interaction. */
 function isInteractive(event: Event, key: K): boolean {
   return (
+    props.interactive &&
     ownsEvent(event) &&
     presentation.value.pins.some((pin) => pin.partKey === key && pin.interactive)
   );
@@ -130,7 +133,7 @@ onBeforeUnmount(() => {
     ref="overlay"
     class="part-annotations"
     role="group"
-    aria-label="Motorcycle parts"
+    aria-label="Part annotations"
     :style="{
       '--pin-max-width': `${PIN_MAX_WIDTH}px`,
       '--pin-height': `${PIN_HEIGHT}px`,
@@ -182,7 +185,7 @@ onBeforeUnmount(() => {
           :style="{ width: `${item.width}px` }"
           :class="{ 'is-hovered': hovered === item.partKey }"
           :aria-pressed="selected === item.partKey"
-          :disabled="!item.interactive"
+          :disabled="!interactive || !item.interactive"
           :title="labels.get(item.partKey) ?? item.partKey"
           @pointerenter="isInteractive($event, item.partKey) && setHovered(item.partKey)"
           @pointerleave="leave($event, item.partKey)"

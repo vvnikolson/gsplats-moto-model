@@ -19,6 +19,7 @@ import type {
   UnsubscribeFn,
 } from '@/engine/index.ts';
 import type {
+  CanvasInputMode,
   CanvasViewerFactory,
   CanvasViewerPort,
   ViewerDiagnostics,
@@ -44,21 +45,26 @@ interface SceneView {
   readonly parts: readonly { readonly key: K; readonly label: string }[];
   readonly annotations: AnnotationSnapshot<K>;
   readonly camera: CameraView<K>;
-  readonly selected: K | null;
-  readonly hover: Readonly<Record<'scene' | 'list' | 'annotation', K | null>>;
+  readonly hover: Readonly<Record<'scene' | 'annotation', K | null>>;
   /** Only the label survives this deadline; hover outlines and the cursor never use it. */
   readonly preview: { readonly partKey: K; readonly expiresAt: number } | null;
 }
 
-type DisplayMode = 'clean' | 'contextual' | 'all';
+type ViewMode = 'free' | 'parts';
+type FreeDisplay = 'clean' | 'contextual' | 'all';
+const viewModes = [
+  { value: 'free', label: 'Free' },
+  { value: 'parts', label: 'Parts' },
+] as const;
 const displayModes = [
   { value: 'clean', label: 'Only model' },
   { value: 'contextual', label: 'On hover' },
   { value: 'all', label: 'All annotations' },
 ] as const;
+const NO_HOVER = Object.freeze({ scene: null, annotation: null });
 
 /** Loading and failure may retain a working scene; a ready state always has one. */
-type WorkspaceState = { readonly mode: DisplayMode } & (
+type WorkspaceState = { readonly mode: ViewMode; readonly freeDisplay: FreeDisplay } & (
   | { readonly phase: 'loading'; readonly scene: SceneView | null }
   | { readonly phase: 'ready'; readonly scene: SceneView }
   | { readonly phase: 'error'; readonly scene: SceneView | null }
@@ -123,7 +129,12 @@ const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
 const cameraPanel = useTemplateRef<HTMLElement>('cameraPanel');
 const modePanel = useTemplateRef<HTMLElement>('modePanel');
 const annotationSettings = new AnnotationSettings();
-const workspace = shallowRef<WorkspaceState>({ mode: 'all', phase: 'loading', scene: null });
+const workspace = shallowRef<WorkspaceState>({
+  mode: 'free',
+  freeDisplay: 'all',
+  phase: 'loading',
+  scene: null,
+});
 const cameraStatus = shallowRef<CameraStatus | null>(null);
 const cameraLinkStatus = computed(() => cameraStatus.value?.message ?? '');
 const subscriptions: UnsubscribeFn[] = [];
@@ -135,23 +146,35 @@ let stopAnnotations: UnsubscribeFn | undefined;
 
 const scene = computed(() => workspace.value.scene);
 const mode = computed(() => workspace.value.mode);
+const freeDisplay = computed(() => workspace.value.freeDisplay);
+const annotationsEnabled = computed(() => mode.value === 'parts' || freeDisplay.value !== 'clean');
+const inputMode = computed<CanvasInputMode>(() =>
+  mode.value === 'parts'
+    ? 'focus-orbit'
+    : annotationsEnabled.value
+      ? 'free-picking'
+      : 'free-camera',
+);
 const interactiveParts = computed(() => scene.value?.parts ?? []);
 const snapshot = computed(() => scene.value?.annotations ?? EMPTY_ANNOTATION_SNAPSHOT);
-const highlights = computed<HighlightState<K>>(() => ({
-  hovered: mode.value === 'clean' || !scene.value ? null : hoveredPart(scene.value.hover),
-  selected: mode.value === 'clean' ? null : (scene.value?.selected ?? null),
-}));
-const allowedParts = computed(() =>
-  mode.value === 'all'
-    ? null
-    : [
-        ...new Set(
-          [highlights.value.hovered, scene.value?.preview?.partKey, scene.value?.selected].filter(
-            (key): key is K => key !== null && key !== undefined,
-          ),
-        ),
-      ],
+const focusedPart = computed(() => scene.value?.camera.focusedPart ?? null);
+const hovered = computed(() =>
+  inputMode.value === 'free-picking' && scene.value ? hoveredPart(scene.value.hover) : null,
 );
+const previewPart = computed(() => scene.value?.preview?.partKey ?? null);
+const highlights = computed<HighlightState<K>>(() => ({
+  hovered: hovered.value,
+  selected: annotationsEnabled.value ? focusedPart.value : null,
+}));
+const allowedParts = computed(() => {
+  const { hovered, selected } = highlights.value;
+  if (mode.value === 'parts') {
+    return selected === null ? [] : [selected];
+  }
+  return freeDisplay.value === 'all'
+    ? null
+    : [...new Set([hovered, previewPart.value, selected].filter((key): key is K => key !== null))];
+});
 const loadError = computed(() => workspace.value.phase === 'error');
 const cameraReady = computed(() => scene.value !== null);
 const cameraDisplay = computed(() =>
@@ -167,7 +190,7 @@ const viewport = useHudViewport(
 );
 
 function hoveredPart(hover: SceneView['hover']): K | null {
-  return hover.annotation ?? hover.list ?? hover.scene;
+  return hover.annotation ?? hover.scene;
 }
 
 function publishHighlights(): void {
@@ -187,16 +210,16 @@ function clearPreview(): void {
   }
 }
 
-/** Keep a warm sensor in both annotation modes; hover only changes presentation admission. */
+/** Keep one subscription across views that show pins. */
 function syncAnnotationSubscription(): void {
-  if (mode.value === 'clean') {
+  if (!annotationsEnabled.value) {
     stopAnnotations?.();
     stopAnnotations = undefined;
   } else if (viewer && !stopAnnotations) {
     stopAnnotations = viewer.view.onAnnotations((value) => {
       const current = scene.value;
       if (
-        mode.value !== 'clean' &&
+        annotationsEnabled.value &&
         current &&
         current.annotations !== value &&
         (value.sourceId === null || value.sourceId === current.sourceId)
@@ -207,38 +230,40 @@ function syncAnnotationSubscription(): void {
   }
 }
 
-function setMode(next: DisplayMode): void {
-  if (next === mode.value) {
+function setDisplay(nextMode: ViewMode, nextFreeDisplay: FreeDisplay): void {
+  const state = workspace.value;
+  const modeChanged = nextMode !== state.mode;
+  if (!modeChanged && nextFreeDisplay === state.freeDisplay) {
     return;
   }
   cancelPreviewTimer();
-  const state = workspace.value;
-  if (state.scene) {
-    const current = state.scene;
-    workspace.value = {
-      ...state,
-      mode: next,
-      scene: {
-        ...current,
-        preview: null,
-        ...(next === 'clean'
-          ? {
-              annotations: EMPTY_ANNOTATION_SNAPSHOT,
-              selected: null,
-              hover: { scene: null, list: null, annotation: null },
-              camera: { ...current.camera, focusedPart: null },
-            }
-          : {}),
-      },
-    };
-  } else {
-    workspace.value = { ...state, mode: next };
+  const current = state.scene;
+  const clean = nextMode === 'free' && nextFreeDisplay === 'clean';
+  let focusedPart = current?.camera.focusedPart ?? null;
+  if (current && viewer) {
+    if (clean || (modeChanged && nextMode === 'free')) {
+      focusedPart = viewer.view.focusPart(null);
+    } else if (modeChanged && focusedPart === null && current.parts[0]) {
+      focusedPart = viewer.view.focusPart(current.parts[0].key);
+    }
   }
+  const display = { mode: nextMode, freeDisplay: nextFreeDisplay };
+  workspace.value = current
+    ? {
+        ...state,
+        ...display,
+        scene: {
+          ...current,
+          camera: { ...current.camera, focusedPart },
+          annotations: clean ? EMPTY_ANNOTATION_SNAPSHOT : current.annotations,
+          hover: modeChanged || clean ? NO_HOVER : current.hover,
+          preview: null,
+        },
+      }
+    : { ...state, ...display };
+  // Disabling picking can emit a final hover event. The new view must already own it.
+  viewer?.setInputMode(inputMode.value);
   syncAnnotationSubscription();
-  viewer?.setPartInteractionEnabled(next !== 'clean');
-  if (next === 'clean') {
-    viewer?.view.focusPart(null);
-  }
   publishHighlights();
 }
 
@@ -265,7 +290,7 @@ function setHover(source: keyof SceneView['hover'], key: K | null): void {
   const current = scene.value;
   if (
     !current ||
-    mode.value === 'clean' ||
+    inputMode.value !== 'free-picking' ||
     current.hover[source] === key ||
     (key !== null && !current.parts.some((part) => part.key === key))
   ) {
@@ -277,7 +302,7 @@ function setHover(source: keyof SceneView['hover'], key: K | null): void {
   if (hoveredPart(hover) !== null) {
     cancelPreviewTimer();
     preview = null;
-  } else if (mode.value === 'contextual' && source !== 'list' && previous !== null) {
+  } else if (freeDisplay.value === 'contextual' && previous !== null) {
     cancelPreviewTimer();
     const retained = { partKey: previous, expiresAt: performance.now() + 200 };
     preview = retained;
@@ -294,20 +319,42 @@ function setHover(source: keyof SceneView['hover'], key: K | null): void {
   publishHighlights();
 }
 
-function activatePart(key: K | null): void {
+function activateFreePart(key: K | null): void {
   const current = scene.value;
   if (
-    mode.value === 'clean' ||
+    inputMode.value !== 'free-picking' ||
     !current ||
     (key !== null && !current.parts.some((part) => part.key === key))
   ) {
     return;
   }
+  focusPart(current, key);
+}
+
+function activateListPart(key: K, event: MouseEvent): void {
+  const current = scene.value;
+  if (
+    mode.value !== 'parts' ||
+    !current ||
+    !(event.currentTarget instanceof HTMLButtonElement) ||
+    event.currentTarget.dataset.source !== current.sourceId ||
+    key === current.camera.focusedPart ||
+    !current.parts.some((part) => part.key === key)
+  ) {
+    return;
+  }
+  focusPart(current, key);
+}
+
+function focusPart(current: SceneView, key: K | null): void {
+  if (!viewer) {
+    return;
+  }
   cancelPreviewTimer();
-  updateScene({ ...current, selected: key, preview: null });
-  // Click callbacks run before drawing; selection and focus must reach the engine synchronously.
+  const focusedPart = viewer.view.focusPart(key);
+  updateScene({ ...current, camera: { ...current.camera, focusedPart }, preview: null });
+  // Canvas clicks run before draw, so the accepted focus and mask reach the same frame.
   publishHighlights();
-  viewer?.view.focusPart(key);
 }
 
 function clearCameraLink(): void {
@@ -358,6 +405,7 @@ onMounted(() => {
     diagnostics: props.diagnostics,
   });
   viewer = instance;
+  instance.setInputMode(inputMode.value);
   syncAnnotationSubscription();
   const hidePreview = () => {
     if (document.hidden) {
@@ -377,18 +425,15 @@ onMounted(() => {
         return;
       }
       const moved = !sameCameraPose(current.camera.cameraPose, frame.cameraPose);
-      const lostSelection = current.selected !== null && frame.focusedPart !== current.selected;
       if (moved) {
         cancelPreviewTimer();
       }
-      // Selection owns the pinned label. Retire both when the camera leaves that focus.
       updateScene({
         ...current,
         camera: frame,
         preview: moved ? null : current.preview,
-        selected: lostSelection ? null : current.selected,
       });
-      if (lostSelection) {
+      if (frame.focusedPart !== current.camera.focusedPart) {
         publishHighlights();
       }
       if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
@@ -401,7 +446,7 @@ onMounted(() => {
       if (event.type === 'hover') {
         setHover('scene', event.partKey);
       } else {
-        activatePart(event.partKey);
+        activateFreePart(event.partKey);
       }
     }),
   );
@@ -411,7 +456,7 @@ onMounted(() => {
       const lifetime = new AbortController();
       onCleanup(() => lifetime.abort());
       const keys = manifest.parts.filter((part) => part.interactive).map((part) => part.key);
-      workspace.value = { mode: mode.value, phase: 'loading', scene: scene.value };
+      workspace.value = { ...workspace.value, phase: 'loading' };
       try {
         const loaded = await instance.view.loadAssembly(manifest, initialPose);
         if (lifetime.signal.aborted) {
@@ -419,8 +464,13 @@ onMounted(() => {
         }
         // Catalog, labels and selection switch only when this exact load has committed.
         cancelPreviewTimer();
+        const first = keys[0];
+        const camera =
+          mode.value === 'parts' && first !== undefined
+            ? { ...loaded, focusedPart: instance.view.focusPart(first) }
+            : loaded;
         workspace.value = {
-          mode: mode.value,
+          ...workspace.value,
           phase: 'ready',
           scene: {
             sourceId: loaded.sourceId,
@@ -430,10 +480,9 @@ onMounted(() => {
               keys.map((key) => Object.freeze({ key, label: props.labels[key] })),
             ),
             annotations: EMPTY_ANNOTATION_SNAPSHOT,
-            camera: loaded,
+            camera,
             preview: null,
-            selected: null,
-            hover: { scene: null, list: null, annotation: null },
+            hover: NO_HOVER,
           },
         };
         publishHighlights();
@@ -450,11 +499,7 @@ onMounted(() => {
         if (lifetime.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
           return;
         }
-        workspace.value = {
-          mode: mode.value,
-          phase: 'error',
-          scene: scene.value,
-        };
+        workspace.value = { ...workspace.value, phase: 'error' };
         console.error(error);
       }
     },
@@ -476,7 +521,11 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <main class="workspace" :data-display-mode="mode">
+  <main
+    class="workspace"
+    :data-view-mode="mode"
+    :data-display-mode="mode === 'free' ? freeDisplay : null"
+  >
     <div
       ref="container"
       class="viewer"
@@ -492,7 +541,7 @@ onScopeDispose(() => {
         }}
       </p>
       <AnnotationsOverlay
-        v-if="mode !== 'clean'"
+        v-if="annotationsEnabled"
         :snapshot="snapshot"
         :settings="annotationSettings"
         :viewport="viewport"
@@ -500,12 +549,13 @@ onScopeDispose(() => {
         :hovered="highlights.hovered"
         :selected="highlights.selected"
         :allowed-parts="allowedParts"
-        :blur-enabled="mode === 'all'"
-        @activate="activatePart"
+        :blur-enabled="mode === 'free' && freeDisplay === 'all'"
+        :interactive="mode === 'free'"
+        @activate="activateFreePart"
         @hover-change="setHover('annotation', $event)"
       />
       <section
-        v-show="mode !== 'clean'"
+        v-show="annotationsEnabled"
         ref="cameraPanel"
         class="camera-hud"
         aria-label="Camera pose"
@@ -517,28 +567,46 @@ onScopeDispose(() => {
         <span role="status">{{ cameraLinkStatus }}</span>
       </section>
     </div>
-    <section ref="modePanel" class="display-modes" role="group" aria-label="Display mode">
-      <button
-        v-for="item in displayModes"
-        :key="item.value"
-        type="button"
-        :data-mode="item.value"
-        :aria-pressed="mode === item.value"
-        @click="setMode(item.value)"
-      >
-        {{ item.label }}
-      </button>
+    <section ref="modePanel" class="display-modes">
+      <div class="view-modes" role="group" aria-label="View mode">
+        <button
+          v-for="item in viewModes"
+          :key="item.value"
+          type="button"
+          :data-mode="item.value"
+          :aria-pressed="mode === item.value"
+          @click="setDisplay(item.value, freeDisplay)"
+        >
+          {{ item.label }}
+        </button>
+      </div>
+      <div v-if="mode === 'free'" class="free-modes" role="group" aria-label="Annotation display">
+        <button
+          v-for="item in displayModes"
+          :key="item.value"
+          type="button"
+          :data-mode="item.value"
+          :aria-pressed="freeDisplay === item.value"
+          @click="setDisplay('free', item.value)"
+        >
+          {{ item.label }}
+        </button>
+      </div>
     </section>
-    <nav v-show="mode !== 'clean'" ref="partsPanel" class="parts" aria-label="Motorcycle parts">
+    <nav
+      v-show="mode === 'parts' && interactiveParts.length > 0"
+      ref="partsPanel"
+      class="parts"
+      aria-label="Motorcycle parts"
+    >
       <button
         v-for="part in interactiveParts"
-        :key="part.key"
+        :key="`${scene?.sourceId}:${part.key}`"
         type="button"
         :data-part="part.key"
+        :data-source="scene?.sourceId"
         :aria-pressed="highlights.selected === part.key"
-        @pointerenter="setHover('list', part.key)"
-        @pointerleave="setHover('list', null)"
-        @click="activatePart(part.key)"
+        @click="activateListPart(part.key, $event)"
       >
         {{ part.label }}
       </button>
@@ -573,8 +641,18 @@ onScopeDispose(() => {
   right: 12px;
   z-index: 3;
   display: grid;
-  gap: 4px;
+  gap: 8px;
   max-width: calc(50% - 18px);
+}
+
+.view-modes,
+.free-modes {
+  display: grid;
+  gap: 4px;
+}
+
+.view-modes {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .parts button,

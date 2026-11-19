@@ -58,5 +58,10 @@ test('real display modes pause observations and retain manual camera navigation'
     const entry = '/tests/annotations-browser.mjs';
     return (await import(entry)).runRealDisplayModes();
   });
+  const parts = page.getByRole('navigation', { name: 'Motorcycle parts' });
+  const mirror = parts.getByRole('button', { name: 'Right mirror' });
+  await mirror.focus();
+  await page.keyboard.press('Enter');
+  await expect(mirror).toHaveAttribute('aria-pressed', 'true');
   await page.screenshot({ path: test.info().outputPath('display-modes.png') });
 });

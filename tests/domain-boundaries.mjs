@@ -39,6 +39,8 @@ export async function runDisplayModeChecks() {
   try {
     app.mount('#app');
     await until(() => button('a') && !button('a').disabled && button('b') && !button('b').disabled);
+    const list = document.querySelector('.parts');
+    check(getComputedStyle(list).display === 'none', 'Free showed the parts list.');
     check(fake.annotationSubscriptions === 1, 'Initial mode must subscribe exactly once.');
     await mode('contextual');
     check(!button('a') && !button('b'), 'Contextual mode admitted idle annotations.');
@@ -101,12 +103,6 @@ export async function runDisplayModeChecks() {
       'Leaving the target did not retire selection and annotation together.',
     );
 
-    const list = document.querySelector('.parts button[data-part="b"]');
-    list.dispatchEvent(new PointerEvent('pointerenter'));
-    await until(() => button('b') && !button('b').disabled);
-    list.dispatchEvent(new PointerEvent('pointerleave'));
-    await nextTick();
-    check(!button('b'), 'List leave incorrectly retained a preview.');
     check(
       fake.annotationSubscriptions === 1 && fake.annotationUnsubscriptions === 0,
       'Contextual hover restarted the sensor subscription.',
@@ -150,6 +146,60 @@ export async function runDisplayModeChecks() {
       'All mode lost its depth blur.',
     );
     check(fake.annotationSubscriptions === 2, 'All/contextual transition restarted sampling.');
+
+    fake.emit({ type: 'click', partKey: 'b' });
+    button('b').focus();
+    const focusCount = fake.focused.length;
+    await mode('parts');
+    check(fake.focused.length === focusCount, 'Parts reframed an existing focus.');
+    check(fake.inputMode === 'focus-orbit', 'Parts did not restrict camera input.');
+    check(getComputedStyle(list).display !== 'none', 'Parts did not show its list.');
+    check(!document.querySelector('[data-mode="contextual"]'), 'Parts showed Free controls.');
+    check(!button('a') && button('b')?.disabled, 'Parts retained another pin or an active pin.');
+    check(document.activeElement !== button('b'), 'The passive pin retained keyboard focus.');
+    check(
+      getComputedStyle(button('b')).pointerEvents === 'none',
+      'The pin blocked canvas gestures.',
+    );
+    check(fake.annotationSubscriptions === 2, 'Parts restarted a warm annotation subscription.');
+    const partA = list.querySelector('[data-part="a"]');
+    const partB = list.querySelector('[data-part="b"]');
+    partB.click();
+    fake.emit({ type: 'hover', partKey: 'a' });
+    fake.emit({ type: 'click', partKey: 'a' });
+    check(fake.highlights.at(-1).hovered === null, 'Picking produced a Parts outline.');
+    check(fake.focused.length === focusCount, 'Repeated or canvas activation changed Parts focus.');
+    partA.click();
+    check(fake.highlights.at(-1).selected === 'a', 'Parts highlight missed the focus command.');
+    await nextTick();
+    check(!button('b'), 'The old pin waited for another sensor observation.');
+    await until(() => button('a')?.disabled);
+    check(partA.getAttribute('aria-pressed') === 'true', 'List disagreed with accepted focus.');
+
+    await mode('free');
+    check(fake.focused.at(-1) === null, 'Leaving Parts retained focus.');
+    check(
+      document.querySelector('[data-mode="all"]').getAttribute('aria-pressed') === 'true',
+      'Free did not restore its display preference.',
+    );
+    await mode('clean');
+    await mode('parts');
+    check(fake.focused.at(-1) === 'a', 'Parts did not default to the first part.');
+    await until(() => button('a')?.disabled);
+    await mode('free');
+    check(fake.inputMode === 'free-camera', 'Parts return enabled picking in Only model.');
+    check(
+      !document.querySelector('.part-annotations'),
+      'Parts return retained a pin in Only model.',
+    );
+    check(
+      fake.highlights.at(-1).selected === null,
+      'Parts return retained an outline in Only model.',
+    );
+    check(
+      fake.annotationSubscriptions === fake.annotationUnsubscriptions,
+      'Only model kept a live subscription.',
+    );
   } finally {
     app.unmount();
   }
@@ -220,6 +270,7 @@ export async function checkUnobservedFocusLoss() {
           // Accept the DOM command, but let the next camera frame report that it was interrupted.
           focusPart(key) {
             requested.push(key);
+            return key;
           },
         },
       };
@@ -228,10 +279,14 @@ export async function checkUnobservedFocusLoss() {
   const pin = () => document.querySelector('.spatial-pin button:not(:disabled)');
   try {
     app.mount('#app');
-    for (const source of ['list', 'annotation']) {
+    for (const source of ['scene', 'annotation']) {
       document.querySelector('[data-mode="all"]').click();
       await until(pin);
-      (source === 'list' ? document.querySelector('.parts button') : pin()).click();
+      if (source === 'scene') {
+        fake.emit({ type: 'click', partKey: 'a' });
+      } else {
+        pin().click();
+      }
       check(
         requested.at(-1) === 'a' && fake.highlights.at(-1).selected === 'a',
         'DOM activation did not synchronously select the requested part.',
@@ -257,74 +312,40 @@ export async function runWorkspaceChecks() {
       rootTransform: { rotation: [0, 0, 0] },
     },
     labels: { a: 'Part A', b: 'Part B' },
-    createViewer: () => (options) => {
-      const viewer = fake.createViewer(options);
-      return {
-        ...viewer,
-        view: {
-          ...viewer.view,
-          focusPart(key) {
-            check(
-              fake.highlights.at(-1).selected === key,
-              'Focus ran before the highlight commit.',
-            );
-            viewer.view.focusPart(key);
-          },
-        },
-      };
-    },
+    createViewer: () => fake.createViewer,
   });
   try {
     app.mount('#app');
     await until(() => document.querySelector('.spatial-pin button:not(:disabled)'));
     const host = document.querySelector('.viewer');
-    const list = document.querySelector('.parts button[data-part="a"]');
-    check(
-      list.textContent.trim() === 'Part A',
-      'List must display the label instead of the source key.',
-    );
     fake.emit({ type: 'hover', partKey: 'b' });
     check(
       fake.highlights.at(-1).hovered === 'b',
       'Scene hover did not reach the real synchronous Vue bridge.',
     );
-    list.dispatchEvent(new PointerEvent('pointerenter'));
-    check(fake.highlights.at(-1).hovered === 'a', 'List hover waited for a Vue render turn.');
-    await nextTick();
-    check(host.dataset.hoveredPart === 'a', 'List hover must override scene hover.');
-    await until(() => document.querySelector('.spatial-pin button[data-part="b"]:not(:disabled)'));
-    const hoverPin = document.querySelector('.spatial-pin button[data-part="b"]');
+    await until(() => document.querySelector('.spatial-pin button[data-part="a"]:not(:disabled)'));
+    const hoverPin = document.querySelector('.spatial-pin button[data-part="a"]');
     hoverPin.dispatchEvent(new PointerEvent('pointerenter'));
     check(
-      fake.highlights.at(-1).hovered === 'b',
-      'Annotation hover must override list hover immediately.',
+      fake.highlights.at(-1).hovered === 'a',
+      'Annotation hover must override scene hover immediately.',
     );
-    fake.emit({ type: 'hover', partKey: 'a' });
-    check(fake.highlights.at(-1).hovered === 'b', 'Scene hover overrode an active annotation.');
     await nextTick();
-    check(host.dataset.hoveredPart === 'b', 'Annotation hover did not reach the UI.');
+    check(host.dataset.hoveredPart === 'a', 'Annotation hover did not reach the UI.');
     hoverPin.dispatchEvent(new PointerEvent('pointerleave'));
     check(
-      fake.highlights.at(-1).hovered === 'a',
-      'Leaving annotation must restore list hover immediately.',
-    );
-    fake.emit({ type: 'hover', partKey: 'b' });
-    list.dispatchEvent(new PointerEvent('pointerleave'));
-    check(
       fake.highlights.at(-1).hovered === 'b',
-      'Leaving list must restore the latest scene hover.',
+      'Leaving the annotation must restore scene hover immediately.',
     );
-    await nextTick();
-    check(host.dataset.hoveredPart === 'b', 'Leaving the list must restore scene hover.');
-    list.click();
-    check(fake.highlights.at(-1).selected === 'a', 'List selection waited for a Vue render turn.');
+    hoverPin.click();
+    check(fake.highlights.at(-1).selected === 'a', 'Pin selection waited for a Vue render turn.');
     await nextTick();
     check(
       host.dataset.selectedPart === 'a' && fake.focused.at(-1) === 'a',
-      'List activation did not use the canonical command.',
+      'Pin activation did not use the canonical command.',
     );
     const focusCount = fake.focused.length;
-    list.click();
+    hoverPin.click();
     check(
       fake.focused.length === focusCount + 1 && fake.focused.at(-1) === 'a',
       'Repeated activation did not refocus the selected part.',
@@ -360,7 +381,7 @@ export async function runWorkspaceChecks() {
         .some((entry) => /three_webgpu|three_tsl|\/three\//.test(entry.name)),
       'Isolated UI loaded Three.js.',
     );
-    return { noGraphicsImports: true, activationSources: 3, hoverPriority: true };
+    return { noGraphicsImports: true, activationSources: 2, hoverPriority: true };
   } finally {
     app.unmount();
     check(fake.disposals === 1, 'UI unmount must dispose its host exactly once.');

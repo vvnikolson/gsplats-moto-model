@@ -19,7 +19,7 @@ export interface EngineFrame<K extends string = string> extends CameraView<K> {
 export interface CameraView<K extends string = string> {
   readonly cameraPose: CameraPose;
   readonly cameraPosition: { readonly x: number; readonly y: number; readonly z: number };
-  /** Accepted focus target. After arrival, orbit/zoom retain it; an aborted approach or pan clears it. */
+  /** Accepted focus target. After arrival, orbit and zoom retain it while the look-at stays fixed. */
   readonly focusedPart: K | null;
 }
 
@@ -105,6 +105,7 @@ export interface ViewerPort<K extends string> {
   readonly outlines: OutlineControls;
   /**
    * Commits a replacement and its optional initial pose together. Invalid poses use the overview.
+   * A replacement clears the previous assembly's highlights. The first load applies any staged highlights.
    * Source replacement retires old annotations with an empty snapshot; new-source observations
    * start on a later frame, after this promise settles.
    */
@@ -113,12 +114,17 @@ export interface ViewerPort<K extends string> {
     initialPose?: CameraPose,
   ): Promise<AssemblyLoadResult<K>>;
   setHighlightedParts(state: HighlightState<K>): void;
-  /** Focuses a part; null cancels the flight and focus at the displayed pose. */
-  focusPart(key: K | null): void;
+  /**
+   * Returns the accepted focus. An unknown or noninteractive key keeps the current focus.
+   * Null cancels the flight and clears focus at the displayed pose.
+   */
+  focusPart(key: K | null): K | null;
   /** Returns an independent, deeply frozen snapshot of the displayed orbit. */
   getCameraPose(): CameraPose;
   /**
    * Replaces a loaded scene's view, cancelling flight and inertia. Wraps azimuth and clamps polar.
+   * Moving the look-at clears part focus, even when the world position is unchanged.
+   * Throws Error if the host has restricted navigation to the focused part.
    * Throws RangeError for malformed data, invalid numbers or an unrepresentable pose.
    * Requires a loaded assembly.
    */

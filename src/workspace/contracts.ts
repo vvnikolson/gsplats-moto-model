@@ -18,12 +18,15 @@ export interface CanvasViewerOptions {
   readonly onError?: (error: unknown) => void;
 }
 
+/** Free camera with or without picking, or orbit and zoom around a reached part. */
+export type CanvasInputMode = 'free-picking' | 'free-camera' | 'focus-orbit';
+
 /** Application view of the browser host. Input and GPU plumbing stay private. */
 export interface CanvasViewerPort<K extends string> {
   /** Direct scene capability. Browser listeners and resource lifetime stay with this host. */
   readonly view: ViewerPort<K>;
-  /** Enables part picking and clicks. Camera navigation remains available. */
-  setPartInteractionEnabled(enabled: boolean): void;
+  /** Applies the browser picking and camera navigation policy together. */
+  setInputMode(mode: CanvasInputMode): void;
   onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn;
   dispose(): Promise<void>;
 }

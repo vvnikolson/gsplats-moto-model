@@ -104,9 +104,9 @@ function mount(manual = false) {
     get button() {
       return document.querySelector('.camera-hud button');
     },
-    reload(key = 'part', label = 'Part') {
+    reload(key = 'part', label = 'Part', interactive = true) {
       labels.value = reactive({ [key]: label });
-      manifest.value = { ...manifest.value, parts: [{ key, url: 'unused', interactive: true }] };
+      manifest.value = { ...manifest.value, parts: [{ key, url: 'unused', interactive }] };
     },
   };
 }
@@ -336,6 +336,12 @@ export async function checkSceneReplacement() {
       .map((button) => button.textContent.trim())
       .join(',');
   try {
+    document.querySelector('[data-mode="parts"]').click();
+    await nextTick();
+    check(
+      getComputedStyle(document.querySelector('.parts')).display === 'none',
+      'Loading showed an empty list.',
+    );
     fixture.loads[0].resolve();
     await waitFor(() => list() === 'Part', 'Initial catalog did not commit.');
     await waitFor(
@@ -343,7 +349,10 @@ export async function checkSceneReplacement() {
       'Initial labels did not appear.',
     );
     const previousAnnotations = fixture.annotations;
-    document.querySelector('.parts button').click();
+    check(
+      document.querySelector('.viewer').dataset.selectedPart === 'part',
+      'Late initial load did not adopt Parts.',
+    );
     fixture.reload('other', 'Other');
     await nextTick();
     check(list() === 'Part', 'Pending manifest replaced the visible scene catalog.');
@@ -367,8 +376,8 @@ export async function checkSceneReplacement() {
     await waitFor(() => list() === 'New part', 'New scene catalog did not commit.');
     check(!document.querySelector('.viewer-error'), 'Success retained the replacement error.');
     check(
-      document.querySelector('.viewer').dataset.selectedPart === undefined,
-      'Selection from the previous assembly survived replacement.',
+      document.querySelector('.viewer').dataset.selectedPart === 'new',
+      'Parts did not choose the new assembly’s first part.',
     );
     await waitFor(
       () => document.querySelector('.spatial-pin button[data-part=new]'),
@@ -383,6 +392,18 @@ export async function checkSceneReplacement() {
     check(
       document.querySelector('.spatial-pin button[data-part=new]'),
       'Late old-source observation retired the current labels.',
+    );
+    fixture.reload('body', 'Body', false);
+    await nextTick();
+    fixture.loads[3].resolve();
+    await waitFor(() => list() === '', 'Empty catalog kept list items.');
+    check(
+      getComputedStyle(document.querySelector('.parts')).display === 'none',
+      'Empty catalog showed a panel.',
+    );
+    check(
+      !document.querySelector('.viewer').dataset.selectedPart,
+      'Empty catalog retained selection.',
     );
   } finally {
     fixture.app.unmount();
@@ -475,6 +496,7 @@ export async function checkReactiveSceneLabels() {
   const annotation = () =>
     document.querySelector('.spatial-pin button[data-part=part]')?.textContent;
   try {
+    document.querySelector('[data-mode="parts"]').click();
     fixture.loads[0].resolve();
     await waitFor(() => annotation()?.includes('Part'), 'Initial annotation did not appear.');
     fixture.rename('part', 'Renamed A');

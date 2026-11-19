@@ -37,6 +37,9 @@ function createCameraSample(): CameraSample {
 type NavigationState = 'idle' | 'armed' | 'moving' | 'settling';
 type NavigationEvent = 'start' | 'change' | 'end' | 'settled' | 'reset';
 
+/** Manual navigation policy. Focused orbit and zoom start once the flight arrives. */
+export type CameraNavigationMode = 'free' | 'focus-orbit';
+
 // Position and linear speed scale with the view; angular speed stays in radians per second.
 const FOCUS_RELATIVE_POSITION_TOLERANCE = 1e-7;
 const FOCUS_RELATIVE_LINEAR_SPEED_TOLERANCE = 1e-7;
@@ -89,6 +92,7 @@ export class CameraRig {
   #minDistance = 0;
   #maxDistance = Infinity;
   #navigation: NavigationState | 'disposed' = 'idle';
+  #navigationMode: CameraNavigationMode = 'free';
   #flight: CameraFlight | null = null;
   #focusGoal: PartFocusTarget | null = null;
   #flightElapsedMs = 0;
@@ -133,21 +137,22 @@ export class CameraRig {
     if (this.#navigation === 'disposed') {
       return;
     }
+    if (this.#navigationMode === 'focus-orbit') {
+      throw new Error('Cannot set the camera pose in focus-orbit mode.');
+    }
     if (!this.#bounds) {
       throw new Error('Camera pose requires a loaded assembly.');
     }
     const orbit = this.#validatedOrbit(pose, this.#bounds);
-    const targetChanged = !this.#target.equals(pose.target);
-    const { x, y, z } = this.camera.position;
-    this.#interruptFlight();
+    if (this.#target.equals(pose.target)) {
+      this.#interruptFlight();
+    } else {
+      this.clearFocus();
+    }
     this.#cancelInput();
     this.#target.copy(pose.target);
     this.#orbit.copy(orbit);
     this.#updateCamera();
-    const position = this.camera.position;
-    if (targetChanged && (x !== position.x || y !== position.y || z !== position.z)) {
-      this.clearFocus();
-    }
     this.#updateDistanceLimits(this.#focusGoal?.bounds.radius ?? this.#bounds.radius);
     this.#navigate('reset');
   }
@@ -203,7 +208,7 @@ export class CameraRig {
     return this.#focusGoal !== null;
   }
 
-  /** Cancels automatic focus at the displayed pose; manual navigation keeps its own lifetime. */
+  /** Cancels focus at the displayed pose. Focused orbit also loses its manual input. */
   clearFocus(): void {
     if (this.#navigation === 'disposed' || !this.#focusGoal) {
       return;
@@ -213,6 +218,9 @@ export class CameraRig {
     }
     this.#focusGoal = null;
     this.#setFlight(null);
+    if (this.#navigationMode === 'focus-orbit') {
+      this.#resetManualMotion();
+    }
     this.#options.invalidate();
   }
 
@@ -251,6 +259,16 @@ export class CameraRig {
     this.#lastFlightTime = null;
   }
 
+  /** Switches manual input policy at the current pose, keeping any accepted flight. */
+  setNavigationMode(mode: CameraNavigationMode): void {
+    if (this.#navigation === 'disposed' || this.#navigationMode === mode) {
+      return;
+    }
+    this.#navigationMode = mode;
+    this.#resetManualMotion();
+    this.#options.invalidate();
+  }
+
   /** Queues a view command without changing selection or the rendered camera pose. */
   focus(target: PartFocusTarget): void {
     if (this.#navigation === 'disposed' || !this.#bounds) {
@@ -273,6 +291,7 @@ export class CameraRig {
       Math.max(from.target.length(), end.target.length()) * FOCUS_ROUNDOFF_MARGIN,
     );
     const linearSpeedTolerance = viewScale * FOCUS_RELATIVE_LINEAR_SPEED_TOLERANCE;
+    this.#resetManualMotion();
     this.#focusGoal = goal;
     if (
       from.target.distanceToSquared(end.target) <= positionTolerance ** 2 &&
@@ -285,14 +304,10 @@ export class CameraRig {
       Math.abs(from.polarVelocity) <= FOCUS_ANGULAR_SPEED_TOLERANCE &&
       Math.abs(from.azimuthVelocity) <= FOCUS_ANGULAR_SPEED_TOLERANCE
     ) {
-      this.#cancelInput();
-      this.#setNavigation('idle');
       this.#setFlight(null);
       this.#updateDistanceLimits(goal.bounds.radius);
       return;
     }
-    this.#cancelInput();
-    this.#setNavigation('idle');
     this.#setFlight(flight);
     this.#options.invalidate();
   }
@@ -399,6 +414,13 @@ export class CameraRig {
     this.#pan.set(0, 0, 0);
   }
 
+  #resetManualMotion(): void {
+    this.#cancelInput();
+    // The browser still owns the contact, so its next move arrives without a new start.
+    const held = this.#navigation === 'armed' || this.#navigation === 'moving';
+    this.#setNavigation(held ? 'armed' : 'idle');
+  }
+
   /** Damping changes the owned orbit; camera transforms are only its projection. */
   #updateInput(): boolean {
     const { x, y, z } = this.camera.position;
@@ -427,18 +449,14 @@ export class CameraRig {
     const position = this.camera.position;
     const targetChanged =
       targetX !== this.#target.x || targetY !== this.#target.y || targetZ !== this.#target.z;
-    // Orbit/zoom retain focus only if the flight has actually reached that part's target.
-    if (
+    if (targetChanged) {
+      this.clearFocus();
+    } else if (
       theta !== this.#orbit.theta ||
       phi !== this.#orbit.phi ||
-      radius !== this.#orbit.radius ||
-      targetChanged
+      radius !== this.#orbit.radius
     ) {
       this.#interruptFlight();
-    }
-    // Use committed coordinates, not the damping sleep threshold, to detect leaving the target.
-    if (targetChanged && (x !== position.x || y !== position.y || z !== position.z)) {
-      this.clearFocus();
     }
     this.#thetaDelta *= 1 - amount;
     this.#phiDelta *= 1 - amount;
@@ -620,13 +638,18 @@ export class CameraRig {
     ) {
       return;
     }
+    if (command.type === 'start' || command.type === 'end') {
+      this.#navigate(command.type);
+      return;
+    }
+    // Track contact lifetime during flight, but discard deltas before they can accumulate.
+    if (
+      this.#navigationMode === 'focus-orbit' &&
+      (command.type === 'pan' || this.#flight !== null || this.#focusGoal === null)
+    ) {
+      return;
+    }
     switch (command.type) {
-      case 'start':
-        this.#navigate('start');
-        return;
-      case 'end':
-        this.#navigate('end');
-        return;
       case 'orbit':
         this.#thetaDelta -= command.x * 2 * Math.PI;
         this.#phiDelta -= command.y * 2 * Math.PI;

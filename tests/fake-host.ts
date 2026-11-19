@@ -10,7 +10,11 @@ import type {
   ViewerPort,
 } from '../src/engine/index.ts';
 import { EMPTY_ANNOTATION_SNAPSHOT } from '../src/engine/index.ts';
-import type { CanvasViewerFactory, CanvasViewerPort } from '../src/workspace/index.ts';
+import type {
+  CanvasInputMode,
+  CanvasViewerFactory,
+  CanvasViewerPort,
+} from '../src/workspace/index.ts';
 
 /** A numeric control double. It has no graphics constructor or GPU build method. */
 function control<K extends OutlineKind, P extends object>(
@@ -56,7 +60,7 @@ export function fakeHost() {
   let disposals = 0;
   let annotationSubscriptions = 0,
     annotationUnsubscriptions = 0;
-  let interactionEnabled = true;
+  let inputMode: CanvasInputMode = 'free-picking';
   let send: (event: PartPointerEvent<string>) => void = () => {};
   const createViewer: CanvasViewerFactory = <K extends string>(): CanvasViewerPort<K> => {
     let disposed = false;
@@ -256,7 +260,8 @@ export function fakeHost() {
       },
       focusPart(key) {
         focused.push(key);
-        sendFrame(pose, undefined, key);
+        focusedPart = key;
+        return focusedPart;
       },
       onAnnotations(listener) {
         annotationSubscriptions++;
@@ -271,8 +276,8 @@ export function fakeHost() {
     };
     return {
       view,
-      setPartInteractionEnabled(enabled) {
-        interactionEnabled = enabled;
+      setInputMode(mode) {
+        inputMode = mode;
       },
       onPartPointerEvent(listener) {
         send = (event) => listener(event as PartPointerEvent<K>);
@@ -309,7 +314,10 @@ export function fakeHost() {
       return annotationUnsubscriptions;
     },
     get interactionEnabled() {
-      return interactionEnabled;
+      return inputMode === 'free-picking';
+    },
+    get inputMode() {
+      return inputMode;
     },
   };
 }

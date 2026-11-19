@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { AssemblyLoader, type SplatGeometrySource } from '../splats/AssemblyLoader.ts';
-import { CameraRig } from './CameraRig.ts';
+import { CameraRig, type CameraNavigationMode } from './CameraRig.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
 import { OutlineController } from '../outline/OutlineController.ts';
@@ -37,6 +37,8 @@ type FrameRequest = 'none' | 'render' | 'update';
 /** update includes drawing and observation; sample only refreshes pending visibility scores. */
 type FrameWork = 'update' | 'render' | 'observe' | 'sample';
 
+const EMPTY_HIGHLIGHTS = Object.freeze({ hovered: null, selected: null });
+
 /** Owns scene transactions, GPU resources and the ordered render loop. */
 export class SplatViewer<K extends string> {
   /** Public scene capability excludes GPU/browser lifetime and host-only input methods. */
@@ -53,7 +55,7 @@ export class SplatViewer<K extends string> {
   #pipeline: SplatFramePipeline | null = null;
   readonly #loader: AssemblyLoader;
   #assembly: SplatAssembly<K> | null = null;
-  #highlights: HighlightState<K> = Object.freeze({ hovered: null, selected: null });
+  #highlights: HighlightState<K> = EMPTY_HIGHLIGHTS;
   #focusedPart: K | null = null;
   #inputListeners = new Set<() => void>();
   #frameListeners = new Set<(frame: EngineFrame<K>) => void>();
@@ -166,14 +168,14 @@ export class SplatViewer<K extends string> {
     this.#requestRender();
   }
 
-  /** Requests or cancels a part view independently of selection. Missing parts are ignored. */
-  focusPart(key: K | null): void {
+  /** Requests or cancels a part view and returns the accepted focus. */
+  focusPart(key: K | null): K | null {
     if (this.#disposed) {
-      return;
+      return null;
     }
     const target = key === null ? null : this.#assembly?.getPartFocusTarget(key);
     if (key !== null && !target) {
-      return;
+      return this.#focusedPart;
     }
     const previous = this.#focusedPart;
     const interactive = this.#rig.isInteractive;
@@ -189,6 +191,7 @@ export class SplatViewer<K extends string> {
     if (interactive !== this.#rig.isInteractive) {
       this.#notifyView('navigation');
     }
+    return this.#focusedPart;
   }
 
   /** Snapshots the displayed orbit without exposing camera or controls. */
@@ -243,6 +246,17 @@ export class SplatViewer<K extends string> {
 
   get isInteractive(): boolean {
     return !this.#disposed && this.#rig.isInteractive;
+  }
+
+  /** Updates the camera's manual input policy without changing gesture ownership. */
+  setNavigationMode(mode: CameraNavigationMode): void {
+    if (!this.#disposed) {
+      const interactive = this.#rig.isInteractive;
+      this.#rig.setNavigationMode(mode);
+      if (interactive !== this.#rig.isInteractive) {
+        this.#notifyView('navigation');
+      }
+    }
   }
 
   /** Accepts semantic input; motion is applied at the next requested frame. */
@@ -369,10 +383,14 @@ export class SplatViewer<K extends string> {
     }
 
     let bounds: THREE.Sphere;
+    let nextHighlights: HighlightState<K>;
     try {
       await this.#pipeline!.prepare(candidate.object, signal);
-      candidate.setHighlightedParts(this.#highlights);
+      signal.throwIfAborted();
       bounds = candidate.getWorldBounds();
+      // Preload highlights belong to the first scene. Live highlights belong to the current scene.
+      nextHighlights = this.#assembly === null ? this.#highlights : EMPTY_HIGHLIGHTS;
+      candidate.setHighlightedParts(nextHighlights);
     } catch (error: unknown) {
       candidate.dispose();
       throw error;
@@ -389,6 +407,7 @@ export class SplatViewer<K extends string> {
     const previous = this.#assembly;
     this.#scene.add(candidate.object);
     this.#assembly = candidate;
+    this.#highlights = nextHighlights;
     this.#annotations.setSource(candidate.annotations);
     try {
       previous?.dispose();

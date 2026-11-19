@@ -179,10 +179,8 @@ export async function runAnnotationsAcceptance() {
     await nextTick();
     check(viewer.dataset.selectedPart === key, 'Pin activation missed canonical selection.');
     check(
-      [...document.querySelectorAll('.parts button')].some(
-        (button) => button.dataset.part === key && button.getAttribute('aria-pressed') === 'true',
-      ),
-      'List and pin selection diverged.',
+      getComputedStyle(document.querySelector('.parts')).display === 'none',
+      'Free showed the parts list.',
     );
     let quietSince = performance.now(),
       seen = observations;
@@ -315,15 +313,21 @@ export async function runRealDisplayModes() {
     mode('contextual');
     await nextTick();
     check(!pin(), 'Contextual mode retained idle labels.');
-    const list = document.querySelector(`.parts button[data-part="${key}"]`);
-    list.dispatchEvent(new PointerEvent('pointerenter'));
+    mode('all');
+    const overviewPin = () =>
+      document.querySelector(`.spatial-pin button[data-part="${key}"]:not(:disabled)`);
+    await waitFor(overviewPin, 'All mode did not restore the overview label.');
+    overviewPin().dispatchEvent(new PointerEvent('pointerenter'));
+    mode('contextual');
     await waitFor(pin, 'Real hover did not admit an annotation.');
     check(
       pin().closest('.spatial-pin').style.filter === 'blur(0px)',
       'Real contextual hover is blurred.',
     );
-    list.click();
-    list.dispatchEvent(new PointerEvent('pointerleave'));
+    const hoveredPin = pin();
+    check(hoveredPin.dataset.part === key, 'Contextual mode changed the hovered part.');
+    hoveredPin.click();
+    hoveredPin.dispatchEvent(new PointerEvent('pointerleave'));
     await waitFor(
       () => latestFrame?.focusedPart === key,
       'Real activation did not focus its part.',
@@ -356,8 +360,14 @@ export async function runRealDisplayModes() {
         !selectedPin(),
       'Leaving the real target did not clear focus, selection and annotation together.',
     );
-    list.click();
-    await waitFor(() => latestFrame.focusedPart === key, 'Part could not be refocused after pan.');
+    mode('all');
+    await waitFor(pin, 'All mode did not restore labels after pan.');
+    const nextKey = pin().dataset.part;
+    pin().click();
+    await waitFor(
+      () => latestFrame.focusedPart === nextKey,
+      'Part could not be refocused after pan.',
+    );
     const before = engine.view.getCameraPose();
     mode('clean');
     check(
@@ -384,6 +394,29 @@ export async function runRealDisplayModes() {
     engine.view.setCameraPose(overview);
     mode('all');
     await waitFor(pin, 'All mode did not restore overview annotations.');
+
+    mode('parts');
+    const part = document.querySelector('.parts button[data-part="case"]');
+    await waitFor(
+      () => part.getAttribute('aria-pressed') === 'true' && engine.isInteractive,
+      'Parts did not arrive at the first real part.',
+    );
+    const arrived = engine.view.getCameraPose();
+    engine.navigate({ type: 'pan', x: 0.08, y: 0 });
+    await frame();
+    check(
+      JSON.stringify(engine.view.getCameraPose()) === JSON.stringify(arrived),
+      'Parts allowed a manual target change.',
+    );
+    engine.navigate({ type: 'orbit', x: 0.002, y: 0 });
+    await waitFor(
+      () => engine.view.getCameraPose().azimuth !== arrived.azimuth,
+      'Parts blocked orbit after arrival.',
+    );
+    check(
+      JSON.stringify(engine.view.getCameraPose().target) === JSON.stringify(arrived.target),
+      'Parts orbit changed the target.',
+    );
   } finally {
     SplatViewer.prototype.loadAssembly = load;
     AnnotationSensor.prototype.project = project;

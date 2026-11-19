@@ -14,10 +14,12 @@ import { fakeHost } from './fake-host.ts';
 
 function setupCanvas(t: TestContext) {
   const documentEvents = new EventTarget();
+  const captured = new Set<number>();
   const canvas = Object.assign(new EventTarget(), {
     ownerDocument: documentEvents,
-    setPointerCapture() {},
-    releasePointerCapture() {},
+    setPointerCapture: (id: number) => captured.add(id),
+    hasPointerCapture: (id: number) => captured.has(id),
+    releasePointerCapture: (id: number) => captured.delete(id),
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }),
     remove: t.mock.fn(),
   });
@@ -39,6 +41,7 @@ function setupCanvas(t: TestContext) {
     },
     init: async () => {},
     isInteractive: true,
+    setNavigationMode: t.mock.fn(),
     navigate: t.mock.fn(),
     resize: t.mock.fn(),
     pick: t.mock.fn(() => 'part'),
@@ -212,8 +215,10 @@ void test('pose replacement resets a held browser gesture and refreshes pointer 
   pointer(canvas, 'pointermove');
   frame();
   pointer(canvas, 'pointerdown');
+  assert.equal(canvas.hasPointerCapture(1), true);
   const commands = navigate.mock.callCount();
   view('pose');
+  assert.equal(canvas.hasPointerCapture(1), false, 'reset releases capture before pointerup');
   pointer(documentEvents, 'pointermove', 500);
   pointer(canvas, 'pointerup');
   pointer(documentEvents, 'pointerup');

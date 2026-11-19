@@ -2,6 +2,7 @@ import { CanvasViewer } from './CanvasViewer.ts';
 import type { CanvasViewerFactory, CanvasViewerOptions, CanvasViewerPort } from './contracts.ts';
 
 export type {
+  CanvasInputMode,
   CanvasViewerFactory,
   CanvasViewerOptions,
   CanvasViewerPort,

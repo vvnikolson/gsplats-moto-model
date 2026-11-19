@@ -228,8 +228,23 @@ void test('replacement retires old annotations before the next frame, including 
   await viewer.loadAssembly(manifest);
   frame();
   const sourceId = snapshots.at(-1)!.sourceId;
+  const previousHighlights = { hovered: 'part', selected: 'part' };
+  const emptyHighlights = { hovered: null, selected: null };
+  viewer.setHighlightedParts(previousHighlights);
+  viewer.focusPart('part');
+  const highlight = t.mock.method(SplatAssembly.prototype, 'setHighlightedParts');
+  const committedHighlights: unknown[] = [];
+  viewer.onViewChange(({ reason }) => {
+    if (reason === 'assembly') {
+      committedHighlights.push(highlight.mock.calls.at(-1)?.arguments[0]);
+    }
+  });
   const release = t.mock.method(SplatAssembly.prototype, 'dispose');
-  await viewer.loadAssembly(manifest);
+  const loaded = await viewer.loadAssembly(manifest);
+  assert.equal(loaded.focusedPart, null);
+  assert.deepEqual(committedHighlights, [emptyHighlights]);
+  viewer.setHighlightedParts(previousHighlights);
+  assert.deepEqual(highlight.mock.calls.at(-1)?.arguments[0], previousHighlights);
   assert.equal(release.mock.callCount(), 1);
   assert.equal(snapshots.at(-1), EMPTY_ANNOTATION_SNAPSHOT);
   frame(50);

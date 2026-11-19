@@ -19,6 +19,9 @@ class Surface extends EventTarget {
     return { left: 0, top: 0, width: 800, height: 600 };
   }
   setPointerCapture() {}
+  hasPointerCapture() {
+    return false;
+  }
   releasePointerCapture() {}
 }
 
@@ -43,15 +46,22 @@ function createRig({
   return rig;
 }
 
-function pointer(target: EventTarget, type: string, x: number, button = 0) {
+function pointer(
+  target: EventTarget,
+  type: string,
+  x: number,
+  button = 0,
+  pointerId = 1,
+  pointerType = 'mouse',
+) {
   const event = new Event(type);
   Object.assign(event, {
     clientX: x,
     clientY: 100,
     pageX: x,
     pageY: 100,
-    pointerId: 1,
-    pointerType: 'mouse',
+    pointerId,
+    pointerType,
     button,
   });
   target.dispatchEvent(event);
@@ -249,6 +259,89 @@ function flightSetup(t: TestContext) {
   return { rig, surface };
 }
 
+void test('focused navigation preserves flight, then resumes a held pinch and orbit', (t) => {
+  const { rig, surface } = flightSetup(t);
+  const { rig: control } = flightSetup(t);
+  rig.setNavigationMode('focus-orbit');
+  wheel(surface, 100);
+  assert.equal(rig.needsUpdate, false, 'a focused view with no part ignores zoom');
+  const first = focusTarget();
+  const second = focusTarget(new Vector3(0, 0, 1));
+  const third = focusTarget(new Vector3(-1, 0, 0));
+  rig.focus(first);
+  control.focus(first);
+  rig.update(0);
+  control.update(0);
+  pointer(surface, 'pointerdown', 100, 0, 1, 'touch');
+  for (const [time, goal] of [
+    [300, second],
+    [600, third],
+  ] as const) {
+    wheel(surface, 80);
+    pointer(surface.ownerDocument, 'pointermove', 110 + time / 10, 0, 1, 'touch');
+    rig.navigate({ type: 'pan', x: 0.05, y: 0 });
+    rig.update(time);
+    control.update(time);
+    assert.deepEqual(rig.getPose(), control.getPose());
+    assert.throws(() => rig.setPose(rig.getPose()), /focus-orbit/u);
+    rig.focus(goal);
+    control.focus(goal);
+  }
+  rig.update(616);
+  control.update(616);
+  rig.update(1816);
+  control.update(1816);
+  const arrived = rig.getPose();
+  assert.deepEqual(arrived, control.getPose());
+  assert.deepEqual(arrived.target, { x: -1, y: 0, z: 0 });
+  pointer(surface, 'pointerdown', 250, 0, 2, 'touch');
+  pointer(surface.ownerDocument, 'pointermove', 300, 0, 2, 'touch');
+  rig.update(1832);
+  const pinched = rig.getPose();
+  assert.ok(pinched.distance < arrived.distance);
+  assert.equal(pinched.azimuth, arrived.azimuth, 'the original touch still belongs to the pinch');
+  assert.deepEqual(pinched.target, arrived.target);
+  pointer(surface.ownerDocument, 'pointerup', 300, 0, 2, 'touch');
+  pointer(surface.ownerDocument, 'pointermove', 200, 0, 1, 'touch');
+  rig.update(1848);
+  assert.notEqual(rig.getPose().azimuth, arrived.azimuth);
+  for (let time = 1864; time < 10000 && rig.needsUpdate; time += 16) {
+    rig.update(time);
+  }
+  assert.equal(rig.isInteractive, false, 'the original touch remains held after damping');
+  assert.deepEqual(rig.getPose().target, arrived.target);
+  pointer(surface.ownerDocument, 'pointerup', 200, 0, 1, 'touch');
+  rig.update(10016);
+  assert.equal(rig.isInteractive, true);
+});
+
+void test('mode changes discard pending motion and preserve an already reached part', (t) => {
+  const { rig } = flightSetup(t);
+  rig.focus(focusTarget());
+  rig.update(0);
+  rig.update(1200);
+  rig.navigate({ type: 'orbit', x: 0.05, y: 0 });
+  rig.update(1216);
+  const before = rig.getPose();
+  rig.navigate({ type: 'pan', x: 0.1, y: 0 });
+  rig.setNavigationMode('focus-orbit');
+  rig.navigate({ type: 'pan', x: 0.1, y: 0 });
+  rig.update(1232);
+  assert.deepEqual(rig.getPose(), before);
+  assert.equal(rig.isFocused, true);
+  rig.navigate({ type: 'orbit', x: 0.1, y: 0 });
+  rig.clearFocus();
+  rig.update(1248);
+  assert.deepEqual(rig.getPose(), before, 'clearing the part discards queued focused orbit');
+  rig.focus(focusTarget());
+  rig.update(1264);
+  rig.update(2464);
+  rig.setNavigationMode('free');
+  rig.navigate({ type: 'pan', x: 0.1, y: 0 });
+  rig.update(2480);
+  assert.equal(rig.isFocused, false);
+});
+
 void test('clamped input cannot leave a delta that interrupts the flight later', (t) => {
   const { rig } = flightSetup(t);
   const pose = { ...rig.getPose(), polar: sideLimits.minPolarAngle };
@@ -406,7 +499,7 @@ void test('focus at a restored destination updates zoom limits without starting 
   assert.equal(rig.isFocused, true);
 });
 
-void test('pose changes preserve focus until both target and camera position change', (t) => {
+void test('pose changes release focus when the look-at moves at a fixed camera position', (t) => {
   const { rig } = flightSetup(t);
   rig.focus(focusTarget());
   rig.update(0);
@@ -421,9 +514,8 @@ void test('pose changes preserve focus until both target and camera position cha
     polar: Math.PI / 2,
     distance: 2,
   });
-  assert.equal(rig.isFocused, true, 'changing only look-at must not release the part');
-  rig.setPose({ ...rig.getPose(), target: { x: 1, y: 0, z: 0 } });
-  assert.equal(rig.isFocused, false);
+  assert.deepEqual(rig.camera.position.toArray(), position.toArray());
+  assert.equal(rig.isFocused, false, 'changing the look-at releases the part');
 });
 
 for (const radius of [0.02, 0.5]) {

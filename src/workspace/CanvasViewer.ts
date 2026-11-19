@@ -6,7 +6,7 @@ import type {
   UnsubscribeFn,
   ViewerPort,
 } from '../engine/index.ts';
-import type { CanvasViewerOptions, CanvasViewerPort } from './contracts.ts';
+import type { CanvasInputMode, CanvasViewerOptions, CanvasViewerPort } from './contracts.ts';
 import { CanvasNavigation } from './CanvasNavigation.ts';
 import { InteractionController } from './InteractionController.ts';
 
@@ -105,8 +105,9 @@ export class CanvasViewer<K extends string> implements CanvasViewerPort<K> {
     }
   }
 
-  setPartInteractionEnabled(enabled: boolean): void {
-    this.#interaction?.setEnabled(enabled);
+  setInputMode(mode: CanvasInputMode): void {
+    this.#engine.setNavigationMode(mode === 'focus-orbit' ? mode : 'free');
+    this.#interaction?.setEnabled(mode === 'free-picking');
   }
 
   onPartPointerEvent(callback: (event: PartPointerEvent<K>) => void): UnsubscribeFn {

@@ -7,6 +7,7 @@ import type {
 } from './contracts.ts';
 import type { SplatViewerOptions } from './core/SplatViewer.ts';
 import { SplatViewer } from './core/SplatViewer.ts';
+import type { CameraNavigationMode } from './core/CameraRig.ts';
 import { ColorManagement, SRGBColorSpace } from 'three/webgpu';
 
 export type { GraphicsRuntime } from './graphics.ts';
@@ -18,6 +19,8 @@ export interface HostEngine<K extends string> {
   init(): Promise<void>;
   dispose(): Promise<void>;
   readonly isInteractive: boolean;
+  /** Changes manual input policy and clears accumulated motion on a real mode change. */
+  setNavigationMode(mode: CameraNavigationMode): void;
   navigate(command: NavigationCommand): void;
   resize(viewport: RenderViewport): void;
   pick(ndc: { readonly x: number; readonly y: number }): K | null;
