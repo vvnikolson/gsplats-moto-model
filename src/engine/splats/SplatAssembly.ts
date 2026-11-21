@@ -1,11 +1,8 @@
-import { Sphere, Vector3, type Vector2, type Node } from 'three/webgpu';
+import { Sphere, Vector3, type Node, type PerspectiveCamera, type Vector2 } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
 import type { HighlightState } from '../contracts.ts';
 import type { PartFocusTarget } from '../core/CameraRig.ts';
-import type { PerspectiveCamera } from 'three/webgpu';
-import { createAnnotationProjector } from '../annotations/AnnotationSensor.ts';
-import type { AnnotationProjector, OwnedAnnotationProjector } from '../annotations/contracts.ts';
 import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
 import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
 
@@ -17,18 +14,12 @@ export class SplatAssembly<K extends string> {
     hovered: uniform(0, 'uint'),
     selected: uniform(0, 'uint'),
   });
-  #compiled: CompiledSplatAssembly<K>;
-  readonly #annotationProjector: OwnedAnnotationProjector<K>;
+  readonly #compiled: CompiledSplatAssembly<K>;
   #disposed = false;
-  #pickQuery: CameraSplatPickQuery;
+  readonly #pickQuery: CameraSplatPickQuery;
 
   /** Takes ownership of compiled data only if construction succeeds. */
-  constructor(
-    compiled: CompiledSplatAssembly<K>,
-    camera: PerspectiveCamera,
-    onError: (error: unknown) => void,
-    now: () => number,
-  ) {
+  constructor(compiled: CompiledSplatAssembly<K>, camera: PerspectiveCamera) {
     this.#compiled = compiled;
     this.object = new GaussianSplat(compiled.mergedGeometry);
     const partId = this.partIdNode(this.object.sourceIndexNode);
@@ -53,20 +44,6 @@ export class SplatAssembly<K extends string> {
     this.object.scale.setScalar(transform.scale ?? 1);
     this.object.updateMatrixWorld(true);
     this.#pickQuery = new CameraSplatPickQuery(camera, this.object);
-    const annotations = createAnnotationProjector({
-      source: compiled.annotations,
-      object: this.object,
-      camera,
-      pick: (ndc) => this.pick(ndc),
-      now,
-      onError,
-    });
-    this.#annotationProjector = annotations;
-  }
-
-  /** Projection is borrowed; only this assembly may dispose the sensor. */
-  get annotations(): AnnotationProjector<K> {
-    return this.#annotationProjector;
   }
 
   /** Uses resolved IDs, so unknown and noninteractive parts leave the outline inactive. */
@@ -92,20 +69,32 @@ export class SplatAssembly<K extends string> {
     return textureLoad(lookup, uv).r.mul(255).round().toUint();
   }
 
-  /** Canonical camera query for pointer hits and annotation visibility, including body blockers. */
+  /** Pointer queries always pick at the current pose. */
   pick(ndc: Vector2): K | null {
+    return this.preparePick()(ndc);
+  }
+
+  /** Borrows a picker for one synchronous batch at the current pose. */
+  readonly preparePick = (): ((ndc: Vector2) => K | null) => {
+    if (!this.#disposed) {
+      this.#pickQuery.prepare();
+    }
+    return this.#pickPrepared;
+  };
+
+  readonly #pickPrepared = (ndc: Vector2): K | null => {
     if (this.#disposed) {
       return null;
     }
 
-    this.#pickQuery.setFromCamera(ndc);
+    this.#pickQuery.setRay(ndc);
     const hit = this.#compiled.pickIndex.firstHit(
       this.#pickQuery.ray,
       this.#pickQuery.containsCenter,
     );
     // Noninteractive hits still occlude parts on the far side.
     return hit === null ? null : this.#compiled.partKeyAt(hit);
-  }
+  };
 
   /** Copies the complete splat bounds into target in current world coordinates. */
   getWorldBounds(target = new Sphere()): Sphere {
@@ -145,7 +134,6 @@ export class SplatAssembly<K extends string> {
       return;
     }
     this.#disposed = true;
-    this.#annotationProjector.dispose();
     this.object.removeFromParent();
     this.object.geometry.dispose();
     this.object.material.dispose();

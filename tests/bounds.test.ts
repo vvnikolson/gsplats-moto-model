@@ -132,9 +132,7 @@ void test('world bounds apply current root and parent transforms without changin
     },
     new AbortController().signal,
   );
-  const assembly = new SplatAssembly(compiled, new PerspectiveCamera(), console.error, () =>
-    performance.now(),
-  );
+  const assembly = new SplatAssembly(compiled, new PerspectiveCamera());
   t.after(() => assembly.dispose());
   const local = compiled.getPartLocalBounds('part', new Sphere())!;
   const parent = new Group();

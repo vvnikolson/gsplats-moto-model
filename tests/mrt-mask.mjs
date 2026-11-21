@@ -65,7 +65,7 @@ export async function runMrtMaskChecks(renderer) {
   camera.position.set(0, 0, 3);
   camera.lookAt(0, 0, 0.4);
   camera.updateMatrixWorld();
-  const assembly = new SplatAssembly(compiled, camera, console.error, () => performance.now());
+  const assembly = new SplatAssembly(compiled, camera);
   const scene = new Scene();
   scene.add(assembly.object);
   const composite = new RenderTarget(size, size, { type: HalfFloatType, depthBuffer: false });

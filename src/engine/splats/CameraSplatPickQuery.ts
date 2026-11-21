@@ -5,16 +5,23 @@ import {
   type PerspectiveCamera,
   type Vector2,
 } from 'three/webgpu';
-import type { Ray3 } from '../../math/index.ts';
-import { isSplatCenterDepthVisible } from '../geometry/splatEligibility.ts';
+import type { Ray3 } from '../../math/geometry.ts';
+
+/** GaussianSplat rejects centers at or behind this camera-space depth. */
+export const MIN_SPLAT_CENTER_DEPTH = 0.01;
+
+/** Shared by ray hits and annotation anchors, independent of the clip-space convention. */
+export function isSplatCenterDepthVisible(depth: number, near: number, far: number): boolean {
+  return depth > MIN_SPLAT_CENTER_DEPTH && depth >= near && depth <= far;
+}
 
 /** One camera-bound query in source coordinates. Clipping applies to splat centers. */
 export class CameraSplatPickQuery {
   readonly #camera: PerspectiveCamera;
   readonly #object: Object3D;
-  #raycaster = new Raycaster();
-  #inverseWorld = new Matrix4();
-  #modelView = new Matrix4();
+  readonly #raycaster = new Raycaster();
+  readonly #inverseWorld = new Matrix4();
+  readonly #modelView = new Matrix4();
   readonly #numericRay = {
     origin: { x: 0, y: 0, z: 0 },
     direction: { x: 0, y: 0, z: -1 },
@@ -29,11 +36,15 @@ export class CameraSplatPickQuery {
     return this.#numericRay;
   }
 
-  /** Uses the committed camera matrices and current assembly/ancestor transforms. */
-  setFromCamera(ndc: Vector2): void {
+  /** Sets the transforms shared by rays at the current camera and object pose. */
+  prepare(): void {
     this.#object.updateWorldMatrix(true, false);
     this.#inverseWorld.copy(this.#object.matrixWorld).invert();
     this.#modelView.multiplyMatrices(this.#camera.matrixWorldInverse, this.#object.matrixWorld);
+  }
+
+  /** Builds a ray for the pose prepared by the owning assembly. */
+  setRay(ndc: Vector2): void {
     this.#raycaster.setFromCamera(ndc, this.#camera);
     const ray = this.#raycaster.ray.applyMatrix4(this.#inverseWorld);
     // BVH borrows numbers, never a Three.Ray disguised as a structural type.

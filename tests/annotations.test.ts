@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import {
   BufferAttribute,
   BufferGeometry,
+  Object3D,
   PerspectiveCamera,
   Sphere,
   Vector2,
@@ -10,40 +11,39 @@ import {
   WebGPUCoordinateSystem,
   WebGLCoordinateSystem,
 } from 'three/webgpu';
-import { compileAnnotationProbes } from '../src/engine/annotations/annotationProbes.ts';
-import { compileAnnotationSource } from '../src/engine/annotations/CompiledAnnotationSource.ts';
-import type { AnnotationSnapshot } from '../src/engine/annotations/index.ts';
-import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
+import { AnnotationSystem } from '../src/engine/annotations/AnnotationSystem.ts';
+import {
+  EMPTY_ANNOTATION_SNAPSHOT,
+  type AnnotationSnapshot,
+} from '../src/engine/annotations/index.ts';
+import {
+  compileSplatAssembly,
+  type CompiledSplatAssembly,
+} from '../src/engine/splats/CompiledSplatAssembly.ts';
 import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
+import { sampleSpatialRegions } from '../src/math/spatial-sampling.ts';
 
-void test('source data compiles independently of assembly classes and never lends owned geometry', (t) => {
-  const geometrySource = geometry([1, 2, 3, 4, 5, 6]);
-  t.after(() => geometrySource.dispose());
-  const source = compileAnnotationSource(
-    [{ partKey: 'part', interactive: true, geometry: geometrySource }],
-    geometrySource,
-    new Sphere(new Vector3(2, 3, 4), 5),
-  );
-  const parts: [string, number][] = [];
-  source.forEachPart((key, count) => parts.push([key, count]));
-  assert.deepEqual(parts, [['part', 2]]);
-  const anchor = source.copyAnchor('part', 0, new Vector3())!;
-  const original = anchor.clone();
-  anchor.set(100, 100, 100);
-  assert.deepEqual(source.copyAnchor('part', 0, anchor), original);
-  source.forEachProbe('part', 0, (...coordinates) => {
-    assert.equal(coordinates.length, 3);
-    coordinates.fill(100);
+void test('compiled annotations own coordinates and retain normalized attribute precision', (t) => {
+  const input = geometry([0, 0, 0, 0, 0, 0]);
+  const positions = new BufferAttribute(new Int16Array([1, 2, 3, 4, 5, 6]), 3, true);
+  input.setAttribute('position', positions);
+  t.after(() => input.dispose());
+  const compiled = compilePart(input);
+  t.after(() => compiled.dispose());
+  const expected = [0, 1].map((index) => {
+    const point = new Vector3().fromBufferAttribute(positions, index).toArray();
+    return new Float64Array([...point, ...point]);
   });
-  assert.deepEqual(source.copyAnchor('part', 0, anchor), original);
-  const bounds = source.copyLocalBounds(new Sphere());
+  assert.notEqual(expected[0]![0], Math.fround(expected[0]![0]));
+  assert.deepEqual(compiled.annotations.parts, [{ partKey: 'part', regions: expected }]);
+  positions.array.fill(0);
+  compiled.mergedGeometry.getAttribute('position').array.fill(0);
+  assert.deepEqual(compiled.annotations.parts, [{ partKey: 'part', regions: expected }]);
+  const bounds = compiled.getLocalBounds(new Sphere());
+  const localBounds = [...bounds.center.toArray(), bounds.radius];
   bounds.radius = 100;
-  assert.equal(source.copyLocalBounds(bounds).radius, 5);
-  const target = new Vector3(7, 8, 9);
-  // @ts-expect-error Unknown keys must also be rejected at runtime.
-  assert.equal(source.copyAnchor('missing', 0, target), null);
-  assert.deepEqual(target.toArray(), [7, 8, 9]);
+  assert.deepEqual(compiled.annotations.localBounds, localBounds);
 });
 
 function regions(snapshot: AnnotationSnapshot<string>) {
@@ -66,6 +66,39 @@ function geometry(points: readonly number[], opacity = 255): BufferGeometry {
     .setAttribute('color', new BufferAttribute(colors, 4, true));
 }
 
+function compilePart(input: BufferGeometry): CompiledSplatAssembly<'part'> {
+  return compileSplatAssembly(
+    new Map([['part', input]]),
+    new PartRegistry([{ key: 'part', url: 'part', interactive: true }]),
+    { rotation: [0, 0, 0] },
+  );
+}
+
+function observeAssembly<K extends string>(
+  t: TestContext,
+  compiled: CompiledSplatAssembly<K>,
+  assembly: SplatAssembly<K>,
+  view: PerspectiveCamera,
+): (timeMs: number) => AnnotationSnapshot<K> {
+  const errors: unknown[] = [];
+  const system = new AnnotationSystem<K>(view, (error) => errors.push(error));
+  t.after(() => {
+    system.dispose();
+    assert.deepEqual(errors, []);
+  });
+  system.setTarget({
+    data: compiled.annotations,
+    object: assembly.object,
+    preparePick: assembly.preparePick,
+  });
+  let snapshot: AnnotationSnapshot<K> = EMPTY_ANNOTATION_SNAPSHOT;
+  system.onAnnotations((value) => (snapshot = value));
+  return (timeMs) => {
+    system.observe(timeMs, () => 0);
+    return snapshot;
+  };
+}
+
 function camera(): PerspectiveCamera {
   const camera = new PerspectiveCamera(50, 4 / 3, 0.01, 100);
   camera.position.set(0, 0, 5);
@@ -83,8 +116,10 @@ void test('compilation trims anchor outliers but samples the full cloud without 
   points.push(100, 0, 0);
   const input = geometry(points);
   t.after(() => input.dispose());
-  const result = compileAnnotationProbes(input, 10)!;
-  assert.deepEqual(result, compileAnnotationProbes(input, 10));
+  const attribute = input.getAttribute('position');
+  const indices = Array.from({ length: attribute.count }, (_, index) => index);
+  const result = sampleSpatialRegions(attribute.array, indices.slice(), 10)!;
+  assert.deepEqual(result, sampleSpatialRegions(attribute.array, indices, 10));
   const probes = result.flatMap((region) => region.probes);
   assert.equal(result.length, 4);
   assert.equal(probes.length, 16);
@@ -95,6 +130,18 @@ void test('compilation trims anchor outliers but samples the full cloud without 
       result.every((region) => Object.isFrozen(region) && Object.isFrozen(region.probes)),
   );
   assert.deepEqual([...input.getAttribute('position').array], [...new Float32Array(points)]);
+  const compiled = compilePart(input);
+  t.after(() => compiled.dispose());
+  assert.deepEqual(
+    compiled.annotations.parts[0]?.regions,
+    result.map(({ anchor, probes }) =>
+      Float64Array.from(
+        [anchor, ...probes].flatMap((index) =>
+          new Vector3().fromBufferAttribute(attribute, index - 10).toArray(),
+        ),
+      ),
+    ),
+  );
   // Independent representatives must reach the cloud's outer cells, not just the anchor's neighborhood.
   const positions = probes.map((index) =>
     new Vector3().fromBufferAttribute(input.getAttribute('position'), index - 10),
@@ -110,10 +157,16 @@ void test('empty, faint, zero-size and coincident clouds have bounded annotation
     coincident = geometry(Array(300).fill(0));
   zero.getAttribute('covariance').array.fill(0);
   t.after(() => [empty, faint, zero, coincident].forEach((value) => value.dispose()));
-  for (const source of [empty, faint, zero]) {
-    assert.equal(compileAnnotationProbes(source, 0), null);
+  assert.equal(sampleSpatialRegions(empty.getAttribute('position').array, [], 0), null);
+  for (const source of [faint, zero]) {
+    const compiled = compilePart(source);
+    t.after(() => compiled.dispose());
+    assert.deepEqual(compiled.annotations.parts, []);
+    assert.equal(compiled.annotations.coverage.length, 1);
   }
-  assert.deepEqual(compileAnnotationProbes(coincident, 7), [{ anchor: 7, probes: [7] }]);
+  const compiled = compilePart(coincident);
+  t.after(() => compiled.dispose());
+  assert.deepEqual(compiled.annotations.parts[0]?.regions, [new Float64Array(6)]);
 });
 
 for (const [name, points] of [
@@ -139,16 +192,23 @@ for (const [name, points] of [
   void test(`${name} anchors are real, deterministic source splats`, (t) => {
     const source = geometry(points);
     t.after(() => source.dispose());
-    const result = compileAnnotationProbes(source, 0)!;
+    const first = compilePart(source);
+    const second = compilePart(source);
+    t.after(() => {
+      first.dispose();
+      second.dispose();
+    });
+    const result = first.annotations.parts[0]!.regions;
+    const packed = source.getAttribute('position').array;
     assert.ok(
-      result.every(
-        (region) =>
-          Number.isInteger(region.anchor) &&
-          region.anchor >= 0 &&
-          region.anchor < points.length / 3,
+      result.every(([x, y, z]) =>
+        packed.some(
+          (value, index) =>
+            index % 3 === 0 && value === x && packed[index + 1] === y && packed[index + 2] === z,
+        ),
       ),
     );
-    assert.deepEqual(result, compileAnnotationProbes(source, 0));
+    assert.deepEqual(result, second.annotations.parts[0]?.regions);
   });
 }
 
@@ -170,22 +230,23 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
     const view = camera();
     view.coordinateSystem = coordinateSystem;
     view.updateProjectionMatrix();
-    const assembly = new SplatAssembly(compiled, view, console.error, () => performance.now());
+    const assembly = new SplatAssembly(compiled, view);
+    const observe = observeAssembly(t, compiled, assembly, view);
     t.after(() => {
       assembly.dispose();
       body.dispose();
       part.dispose();
     });
-    assert.ok(
-      regions(assembly.annotations.project(0).snapshot).every((region) => region.visibility === 0),
-    );
+    const occluded = regions(observe(0));
+    assert.ok(occluded.length > 0);
+    assert.ok(occluded.every((region) => region.visibility === 0));
     view.position.z = -5;
     view.lookAt(0, 0, 0);
     view.updateMatrixWorld();
-    assert.equal(regions(assembly.annotations.project(50).snapshot)[0]!.partKey, 'part');
+    assert.equal(regions(observe(50))[0]!.visibility, 1);
     view.far = 1;
     view.updateProjectionMatrix();
-    assert.deepEqual(regions(assembly.annotations.project(100).snapshot), []);
+    assert.deepEqual(regions(observe(100)), []);
   });
 
   for (const [name, bodyDepth, partDepth, expected] of [
@@ -216,7 +277,8 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       view.coordinateSystem = coordinateSystem;
       view.updateProjectionMatrix();
       view.updateMatrixWorld();
-      const assembly = new SplatAssembly(compiled, view, console.error, () => performance.now());
+      const assembly = new SplatAssembly(compiled, view);
+      const observe = observeAssembly(t, compiled, assembly, view);
       t.after(() => {
         assembly.dispose();
         body.dispose();
@@ -224,7 +286,7 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
       });
       const projected = new Vector3(...point(partDepth)).project(view);
       assert.equal(assembly.pick(new Vector2(projected.x, projected.y)), expected);
-      const observed = regions(assembly.annotations.project(0).snapshot);
+      const observed = regions(observe(0));
       if (partDepth < 1 || partDepth > 3) {
         assert.deepEqual(observed, []);
       } else {
@@ -236,3 +298,128 @@ for (const coordinateSystem of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) 
     });
   }
 }
+
+void test('picking prepares once for a batch and skips preparation during cooldown or clipping', (t) => {
+  const input = geometry([-0.5, 0, 0, 0.5, 0, 0]);
+  const compiled = compilePart(input);
+  const view = camera();
+  const assembly = new SplatAssembly(compiled, view);
+  const errors: unknown[] = [];
+  const system = new AnnotationSystem<'part'>(view, (error) => errors.push(error));
+  t.after(() => {
+    system.dispose();
+    assembly.dispose();
+    input.dispose();
+    assert.deepEqual(errors, []);
+  });
+  const preparePick = t.mock.fn(assembly.preparePick);
+  const target = { data: compiled.annotations, object: assembly.object, preparePick };
+  system.setTarget(target);
+  const snapshots: AnnotationSnapshot<'part'>[] = [];
+  const stop = system.onAnnotations((snapshot) => snapshots.push(snapshot));
+  assert.deepEqual(snapshots, [EMPTY_ANNOTATION_SNAPSHOT]);
+  system.observe(0, () => 0);
+  assert.equal(preparePick.mock.callCount(), 1);
+  const visible = snapshots[1]!;
+  assert.deepEqual(
+    regions(visible).map((region) => region.visibility),
+    [1, 1],
+  );
+  assert.ok(visible.coverage[0]?.[0]);
+  assert.ok(Object.isFrozen(visible.coverage[0][0]));
+  system.setTarget({ ...target });
+  assert.equal(snapshots.length, 2);
+
+  view.position.z = 6;
+  view.updateMatrixWorld();
+  system.observe(10, () => 0);
+  assert.equal(system.nextUpdateAt, 50);
+  assert.equal(preparePick.mock.callCount(), 1);
+
+  view.far = 1;
+  view.updateProjectionMatrix();
+  system.observe(50, () => 0);
+  assert.equal(preparePick.mock.callCount(), 1);
+  assert.equal(system.nextUpdateAt, null);
+  stop();
+  system.onAnnotations((snapshot) => assert.equal(snapshot, EMPTY_ANNOTATION_SNAPSHOT));
+  assert.equal(system.nextUpdateAt, 0);
+});
+
+void test('a failed probe keeps the previous measurement for every region of that part', (t) => {
+  const input = geometry([-0.5, 0, 0, 0.5, 0, 0]);
+  const compiled = compilePart(input);
+  const view = camera();
+  const failure = new Error('second probe failed');
+  const errors: unknown[] = [];
+  const system = new AnnotationSystem<'part'>(view, (error) => errors.push(error));
+  t.after(() => {
+    system.dispose();
+    compiled.dispose();
+    input.dispose();
+  });
+  let shouldFail = false;
+  let rays = 0;
+  system.setTarget({
+    data: compiled.annotations,
+    object: new Object3D(),
+    preparePick: () => () => {
+      if (!shouldFail) {
+        return 'part';
+      }
+      if (++rays === 2) {
+        throw failure;
+      }
+      return null;
+    },
+  });
+  let snapshot: AnnotationSnapshot<'part'> = EMPTY_ANNOTATION_SNAPSHOT;
+  system.onAnnotations((value) => (snapshot = value));
+  system.observe(0, () => 0);
+  assert.deepEqual(
+    regions(snapshot).map((region) => region.visibility),
+    [1, 1],
+  );
+  shouldFail = true;
+  view.position.z = 6;
+  view.updateMatrixWorld();
+  system.observe(50, () => 0);
+  assert.deepEqual(errors, [failure]);
+  assert.equal(rays, 2);
+  assert.deepEqual(
+    regions(snapshot).map((region) => region.visibility),
+    [1, 1],
+  );
+  assert.equal(system.nextUpdateAt, 100);
+});
+
+void test('changing the object during publication stops delivery of the retired snapshot', (t) => {
+  const input = geometry([0, 0, 0]);
+  const compiled = compilePart(input);
+  const errors: unknown[] = [];
+  const system = new AnnotationSystem<'part'>(camera(), (error) => errors.push(error));
+  t.after(() => {
+    system.dispose();
+    compiled.dispose();
+    input.dispose();
+    assert.deepEqual(errors, []);
+  });
+  const preparePick = () => () => 'part' as const;
+  const first = { data: compiled.annotations, object: new Object3D(), preparePick };
+  const next = { ...first, object: new Object3D() };
+  system.setTarget(first);
+  let replacing = true;
+  system.onAnnotations((snapshot) => {
+    if (replacing && snapshot.sourceId !== null) {
+      replacing = false;
+      system.setTarget(next);
+    }
+  });
+  const received: (string | null)[] = [];
+  system.onAnnotations((snapshot) => received.push(snapshot.sourceId));
+  system.observe(0, () => 0);
+  assert.deepEqual(received, [null, null]);
+  assert.equal(system.nextUpdateAt, 0);
+  system.observe(1, () => 0);
+  assert.deepEqual(received, [null, null, compiled.annotations.sourceId]);
+});

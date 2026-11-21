@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
 import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
+import { AnnotationSystem } from '../src/engine/annotations/AnnotationSystem.ts';
 import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { AnnotationPresentation } from '../src/ui/annotations/AnnotationPresentation.ts';
@@ -39,20 +40,34 @@ const compiled = await new AssemblyLoader({
 const loadAndCompileMs = performance.now() - started;
 const camera = new PerspectiveCamera(50, 1, 0.01, 100);
 camera.coordinateSystem = WebGPUCoordinateSystem;
-const assembly = new SplatAssembly(compiled, camera, console.error, () => performance.now());
+const assembly = new SplatAssembly(compiled, camera);
+const annotations = new AnnotationSystem(camera, console.error);
 
 try {
   const bounds = assembly.getWorldBounds(new Sphere());
-  const pick = assembly.pick.bind(assembly);
+  const now = () => performance.now();
   let rays = 0,
+    preparations = 0,
     time = 0,
     maxRays = 0;
   const samples = [],
     cases = [];
-  assembly.pick = (ndc) => {
+  let pick;
+  const countRay = (ndc) => {
     rays++;
     return pick(ndc);
   };
+  annotations.setTarget({
+    data: compiled.annotations,
+    object: assembly.object,
+    preparePick: () => {
+      preparations++;
+      pick = assembly.preparePick();
+      return countRay;
+    },
+  });
+  let snapshot;
+  annotations.onAnnotations((value) => (snapshot = value));
   const sizes = manifest.parts
     .filter((part) => part.interactive)
     .map(({ key }) => ({ partKey: key, width: 160, height: 32 }));
@@ -82,18 +97,18 @@ try {
         );
       camera.lookAt(bounds.center);
       camera.updateMatrixWorld();
-      let observation,
-        ticks = 0;
+      let ticks = 0;
       do {
         rays = 0;
+        preparations = 0;
         const before = performance.now();
-        observation = assembly.annotations.project((time += 50));
+        annotations.observe((time += 50), now);
         samples.push(performance.now() - before);
         maxRays = Math.max(maxRays, rays);
         assert.ok(rays <= 32, 'Sampling budget exceeded');
+        assert.equal(preparations, Number(rays > 0), 'Expected one preparation per ray batch');
         assert.ok(++ticks <= 20, 'Sampling did not settle');
-      } while (observation.nextUpdateAt !== null);
-      const snapshot = observation.snapshot;
+      } while (annotations.nextUpdateAt !== null);
       assert.ok(
         snapshot.parts.some(
           (part) =>
@@ -150,7 +165,7 @@ try {
       {
         passed: true,
         splats: compiled.splatCount,
-        coverageBlocks: compiled.annotations.coverageCount,
+        coverageBlocks: compiled.annotations.coverage.length,
         loadAndCompileMs,
         maxRaysPerObservation: maxRays,
         observationCpuP95Ms: samples[Math.floor(samples.length * 0.95)],
@@ -161,5 +176,6 @@ try {
     ),
   );
 } finally {
+  annotations.dispose();
   assembly.dispose();
 }

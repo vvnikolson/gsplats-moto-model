@@ -5,7 +5,7 @@ import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
 import { OutlineSystem } from '../outline/OutlineSystem.ts';
 import type { GraphicsRuntime } from '../graphics.ts';
-import { AnnotationController } from '../annotations/AnnotationController.ts';
+import { AnnotationSystem } from '../annotations/AnnotationSystem.ts';
 import type { AnnotationSnapshot } from '../annotations/index.ts';
 import type {
   AssemblyManifest,
@@ -68,11 +68,10 @@ export class SplatViewer<K extends string> {
   #frameRequest: FrameRequest = 'update';
   #pointerNdc = new THREE.Vector2();
   #size = new THREE.Vector2();
-  readonly #annotations: AnnotationController<K>;
+  readonly #annotations: AnnotationSystem<K>;
 
   constructor(options: SplatViewerOptions) {
     this.#onError = options.onError ?? console.error;
-    this.#annotations = new AnnotationController(this.#onError);
     this.#createRuntime = options.createRuntime;
     this.#loader = new AssemblyLoader(options.geometrySource);
     this.#outline = new OutlineSystem({
@@ -95,6 +94,7 @@ export class SplatViewer<K extends string> {
       limits: options.navigationLimits,
       invalidate: this.#invalidate,
     });
+    this.#annotations = new AnnotationSystem(this.#rig.camera, this.#onError);
     this.#setViewport(options.viewport);
   }
 
@@ -376,7 +376,7 @@ export class SplatViewer<K extends string> {
       if (initialization.status === 'rejected') {
         throw initialization.reason;
       }
-      candidate = new SplatAssembly(compiled, this.#rig.camera, this.#onError, this.#runtime!.now);
+      candidate = new SplatAssembly(compiled, this.#rig.camera);
     } catch (error: unknown) {
       compiled.dispose();
       throw error;
@@ -400,7 +400,7 @@ export class SplatViewer<K extends string> {
     const restored = this.#rig.fitToSphere(bounds, initialPose);
     this.#focusedPart = null;
     const result: AssemblyLoadResult<K> = Object.freeze({
-      sourceId: candidate.annotations.sourceId,
+      sourceId: compiled.annotations.sourceId,
       cameraRestore: restored ? 'restored' : initialPose ? 'invalid-pose' : 'overview',
       ...this.#cameraView(),
     });
@@ -408,7 +408,11 @@ export class SplatViewer<K extends string> {
     this.#scene.add(candidate.object);
     this.#assembly = candidate;
     this.#highlights = nextHighlights;
-    this.#annotations.setSource(candidate.annotations);
+    this.#annotations.setTarget({
+      data: compiled.annotations,
+      object: candidate.object,
+      preparePick: candidate.preparePick,
+    });
     try {
       previous?.dispose();
     } catch (error: unknown) {
@@ -523,7 +527,7 @@ export class SplatViewer<K extends string> {
       this.#pipeline.render(this.#assembly?.hasHighlights ?? false);
     }
     if (work !== 'render') {
-      this.#annotations.observe(timeMs);
+      this.#annotations.observe(timeMs, this.#runtime!.now);
     }
   };
 

@@ -11,11 +11,25 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { AssemblyTransform } from '../contracts.ts';
 import type { PartRegistry } from './PartRegistry.ts';
-import { compileAnnotationSource } from '../annotations/CompiledAnnotationSource.ts';
-import type { AnnotationSourceData } from '../annotations/contracts.ts';
-import { includeSplatBounds, SplatBVH } from '../../math/index.ts';
-import { isPickableSplat } from '../geometry/splatEligibility.ts';
-import { numericAttribute } from '../geometry/numericAttribute.ts';
+import type { Bounds3 } from '../../math/geometry.ts';
+import { includeSplatBounds } from '../../math/splat-bounds.ts';
+import { SplatBVH } from '../../math/splat-bvh.ts';
+import { partitionSplatIndices } from '../../math/spatial-partition.ts';
+import { sampleSpatialRegions } from '../../math/spatial-sampling.ts';
+
+/** Assembly-local projection data. Engine consumers borrow it read-only. */
+export interface CompiledAnnotations<K extends string> {
+  readonly sourceId: string;
+  /** Center and radius of the full assembly in source coordinates. */
+  readonly localBounds: readonly [x: number, y: number, z: number, radius: number];
+  /** Boxes stay separate so coverage preserves gaps. */
+  readonly coverage: readonly Bounds3[];
+  readonly parts: readonly {
+    readonly partKey: K;
+    /** Each region stores the anchor XYZ followed by one or more probe XYZs in sampling order. */
+    readonly regions: readonly Float64Array[];
+  }[];
+}
 
 /** Ready resources transferred to the assembly. Callers must not mutate or release them afterward. */
 interface CompiledSplatAssemblyResources<K extends string> {
@@ -26,7 +40,7 @@ interface CompiledSplatAssemblyResources<K extends string> {
   readonly pickIndex: SplatBVH;
   readonly localBounds: Sphere;
   readonly partBounds: ReadonlyMap<K, Sphere>;
-  readonly annotations: AnnotationSourceData<K>;
+  readonly annotations: CompiledAnnotations<K>;
 }
 
 /**
@@ -43,7 +57,7 @@ export class CompiledSplatAssembly<K extends string> {
   readonly pickIndex: SplatBVH;
   readonly #localBounds: Sphere;
   readonly #partBounds: ReadonlyMap<K, Sphere>;
-  readonly annotations: AnnotationSourceData<K>;
+  readonly annotations: CompiledAnnotations<K>;
   #disposed = false;
 
   /** Takes ownership of ready resources without compiling or copying them. */
@@ -106,18 +120,20 @@ export function compileSplatAssembly<K extends string>(
   transform: AssemblyTransform,
 ): CompiledSplatAssembly<K> {
   const orderedGeometries: BufferGeometry[] = [];
+  const ranges: { key: K; id: number; start: number; end: number }[] = [];
   const partBounds = new Map<K, Sphere>();
   const wholeBox = new Box3();
   const partBox = new Box3();
   let splatCount = 0;
   // The registry owns ordering and identity, regardless of download or map insertion order.
-  for (const [key] of parts) {
+  for (const [key, id] of parts) {
     const geometry = geometries.get(key);
     if (!geometry) {
       throw new Error(`Missing source geometry for part: ${key}`);
     }
     const count = validateSourceGeometry(geometry);
     computePartBox(geometry, partBox);
+    ranges.push({ key, id, start: splatCount, end: splatCount + count });
     splatCount += count;
     partBounds.set(key, sphereFromBox(partBox, new Sphere()));
     wholeBox.union(partBox);
@@ -132,13 +148,6 @@ export function compileSplatAssembly<K extends string>(
   const width = Math.ceil(Math.sqrt(splatCount));
   const height = Math.ceil(splatCount / width);
   const partIds = new Uint8Array(width * height);
-  let offset = 0;
-  for (const [key, id] of parts) {
-    const count = geometries.get(key)!.getAttribute('position').count;
-    partIds.fill(id, offset, offset + count);
-    offset += count;
-  }
-
   const mergedGeometry = mergeGeometries(orderedGeometries);
   if (!mergedGeometry) {
     throw new Error('Assembly parts have incompatible splat attributes.');
@@ -150,14 +159,49 @@ export function compileSplatAssembly<K extends string>(
     const covariances = numericAttribute(
       mergedGeometry.getAttribute('covariance') as BufferAttribute,
     );
-    const covarianceAttribute = mergedGeometry.getAttribute('covariance') as BufferAttribute;
     const colors = mergedGeometry.getAttribute('color');
     const indices = new Uint32Array(splatCount);
+    const annotationParts: CompiledAnnotations<K>['parts'][number][] = [];
     let eligible = 0;
-    for (let index = 0; index < splatCount; index++) {
-      if (isPickableSplat(colors, covarianceAttribute, index)) {
-        indices[eligible++] = index;
+    for (const { key, id, start, end } of ranges) {
+      partIds.fill(id, start, end);
+      const firstEligible = eligible;
+      for (let index = start; index < end; index++) {
+        const covariance = index * 6;
+        if (
+          colors.getW(index) >= 0.2 &&
+          Math.max(
+            covariances[covariance]!,
+            covariances[covariance + 3]!,
+            covariances[covariance + 5]!,
+          ) > 0
+        ) {
+          indices[eligible++] = index;
+        }
       }
+      if (id === 0 || firstEligible === eligible) {
+        continue;
+      }
+      // The sampler sorts its own copy. The BVH later consumes and permutes the original indices.
+      const regions = sampleSpatialRegions(
+        positions,
+        Array.from(indices.subarray(firstEligible, eligible)),
+        0,
+      )!;
+      annotationParts.push({
+        partKey: key,
+        regions: regions.map(({ anchor, probes }) => {
+          const points = new Float64Array((probes.length + 1) * 3);
+          let offset = 0;
+          for (const index of [anchor, ...probes]) {
+            const source = index * 3;
+            points[offset++] = positions[source]!;
+            points[offset++] = positions[source + 1]!;
+            points[offset++] = positions[source + 2]!;
+          }
+          return points;
+        }),
+      });
     }
     pickIndex = new SplatBVH(positions, covariances, indices.subarray(0, eligible));
     // CPU picking and the texture share these exact bytes; no geometry attribute is needed.
@@ -168,6 +212,22 @@ export function compileSplatAssembly<K extends string>(
     partIdLookup.magFilter = NearestFilter;
     partIdLookup.generateMipmaps = false;
     partIdLookup.needsUpdate = true;
+    // Coverage uses the whole cloud, including splats excluded from picking.
+    const coverageIndices = new Uint32Array(splatCount);
+    for (let index = 0; index < splatCount; index++) {
+      coverageIndices[index] = index;
+    }
+    const coverage = partitionSplatIndices(positions, coverageIndices, 4).map((block) => {
+      const box: Bounds3 = {
+        min: { x: Infinity, y: Infinity, z: Infinity },
+        max: { x: -Infinity, y: -Infinity, z: -Infinity },
+      };
+      for (const index of block) {
+        includeSplatBounds(positions, covariances, index, box);
+      }
+      return box;
+    });
+    const { x, y, z } = localBounds.center;
     return new CompiledSplatAssembly({
       mergedGeometry,
       partIdLookup,
@@ -176,15 +236,12 @@ export function compileSplatAssembly<K extends string>(
       pickIndex,
       localBounds,
       partBounds,
-      annotations: compileAnnotationSource(
-        Array.from(parts, ([partKey, id]) => ({
-          partKey,
-          interactive: id !== 0,
-          geometry: geometries.get(partKey)!,
-        })),
-        mergedGeometry,
-        localBounds,
-      ),
+      annotations: {
+        sourceId: crypto.randomUUID(),
+        localBounds: [x, y, z, localBounds.radius],
+        parts: annotationParts,
+        coverage,
+      },
     });
   } catch (error) {
     // Until construction succeeds, the factory owns every allocated resource.
@@ -193,6 +250,16 @@ export function compileSplatAssembly<K extends string>(
     mergedGeometry.dispose();
     throw error;
   }
+}
+
+/** Borrows packed values, decoding normalized integers without rounding to Float32. */
+function numericAttribute(attribute: BufferAttribute): ArrayLike<number> {
+  if (!attribute.normalized) {
+    return attribute.array;
+  }
+  return Float64Array.from(attribute.array, (_, offset) =>
+    attribute.getComponent(Math.floor(offset / attribute.itemSize), offset % attribute.itemSize),
+  );
 }
 
 /** Computes one source part's AABB, including Gaussian extents, without per-splat objects or ID lookups. */

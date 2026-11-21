@@ -72,7 +72,7 @@ export async function runGaussianFoundationChecks(renderer) {
     new AbortController().signal,
   );
   const camera = new PerspectiveCamera(50, 1, 0.01, 10);
-  const assembly = new SplatAssembly(compiled, camera, console.error, () => performance.now());
+  const assembly = new SplatAssembly(compiled, camera);
   const target = new RenderTarget(64, 64);
   target.texture.name = 'output';
   target.texture.colorSpace = NoColorSpace;

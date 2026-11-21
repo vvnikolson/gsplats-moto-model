@@ -76,6 +76,22 @@ void test('spatial partitioning owns only the index permutation and breaks coord
   assert.deepEqual(partitionSplatIndices(new Float64Array(12), [0, 1, 2, 3], 8), [[0, 1, 2, 3]]);
 });
 
+void test('typed coverage blocks preserve ties across splits and keep coincident input order', () => {
+  const positions = new Float64Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 10, 0, 0]);
+  const indices = Uint32Array.of(4, 2, 1, 3, 0);
+  const blocks = partitionSplatIndices(positions, indices, 2);
+  assert.deepEqual(
+    blocks.map((block) => Array.from(block)),
+    [[0, 1], [2], [3, 4]],
+  );
+  assert.ok(blocks.every((block) => block.buffer === indices.buffer));
+
+  const coincident = Uint32Array.of(2, 0, 1);
+  assert.deepEqual(partitionSplatIndices(new Float64Array(9), coincident, 4), [
+    Uint32Array.of(2, 0, 1),
+  ]);
+});
+
 void test('spatial sampling keeps bounded real representatives, includes anchors and applies source offsets', () => {
   const positions = Float64Array.from(
     Array.from({ length: 101 }, (_, index) => [index, index % 7, 0]).flat(),
