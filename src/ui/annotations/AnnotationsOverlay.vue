@@ -1,10 +1,22 @@
 <script setup vapor lang="ts" generic="K extends string">
-import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
-import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/index.ts';
-import { AnnotationSettings } from './AnnotationSettings.ts';
-import { useAnnotationPresentation } from './useAnnotationPresentation.ts';
-import { useAnnotationMeasurements } from './useAnnotationMeasurements.ts';
-import type { AnnotationSnapshot } from '@/engine/index.ts';
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  shallowReactive,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue';
+import type { AnnotationSnapshot } from '@/engine/annotations/index.ts';
+import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/pin-solver.ts';
+import {
+  AnnotationPresentation,
+  EMPTY_ANNOTATION_PRESENTATION,
+  type AnnotationFrameInput,
+  type AnnotationPresentationResult,
+} from './AnnotationPresentation.ts';
+import type { AnnotationSettings } from './AnnotationSettings.ts';
 
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;
@@ -15,88 +27,210 @@ interface AnnotationLabel {
   readonly label: string;
 }
 
-const props = withDefaults(
-  defineProps<{
-    snapshot: AnnotationSnapshot<K>;
-    /** Fixed settings owner for this overlay lifetime. */
-    settings: AnnotationSettings;
-    viewport: SpatialPinViewport;
-    parts: readonly AnnotationLabel[];
-    hovered: K | null;
-    selected: K | null;
-    /** Null or omitted admits every part; membership never bypasses geometry eligibility. */
-    allowedParts?: readonly K[] | null;
-    /** Defaults to true; applies to both depth and occlusion blur. */
-    blurEnabled?: boolean;
-    /** Passive labels keep their placement and let pointer input reach the canvas. */
-    interactive?: boolean;
-  }>(),
-  { blurEnabled: true, interactive: true },
-);
+/** One stable ref and its current measurement button. */
+interface LabelRegistration {
+  button: HTMLButtonElement | null;
+  readonly ref: (value: unknown) => void;
+}
+
+/** Scene inputs and interaction state for this overlay. */
+interface OverlayProps {
+  snapshot: AnnotationSnapshot<K>;
+  /** Fixed settings owner for this overlay lifetime. */
+  settings: AnnotationSettings;
+  viewport: SpatialPinViewport;
+  parts: readonly AnnotationLabel[];
+  hovered: K | null;
+  selected: K | null;
+  /** Null or omitted admits every part; each still needs a valid slot. */
+  allowedParts?: readonly K[] | null;
+  /** Applies to both depth and occlusion blur. */
+  blurEnabled?: boolean;
+  /** Passive labels keep their placement and let pointer input reach the canvas. */
+  interactive?: boolean;
+}
+
+const props = withDefaults(defineProps<OverlayProps>(), { blurEnabled: true, interactive: true });
 const emit = defineEmits<{
   activate: [key: K];
   hoverChange: [key: K | null];
 }>();
 const overlay = useTemplateRef<HTMLDivElement>('overlay');
-const { widths, bind: measureLabel } = useAnnotationMeasurements<K>();
+const lifetime = new AbortController();
+const registrations = new Map<K, LabelRegistration>();
+const buttonKeys = new WeakMap<Element, K>();
+const widths = shallowReactive(new Map<K, number>());
+const settings = props.settings;
+const parameters = shallowRef(settings.parameters);
+const visible = shallowRef(false);
+const reducedMotion = shallowRef(false);
+const presenter = new AnnotationPresentation<K>();
+const presentation = shallowRef<AnnotationPresentationResult<K>>(EMPTY_ANNOTATION_PRESENTATION);
+let observer: ResizeObserver | null = null;
+let unsubscribeSettings: (() => void) | undefined;
+let frameId: number | null = null;
+let lastTime: number | null = null;
+let lastInput: AnnotationFrameInput<K> | null = null;
 let pointerPart: K | null = null;
 
 const sizes = computed(() =>
   props.parts.flatMap((part) => {
-    const width = widths.value.get(part.key);
+    const width = widths.get(part.key);
     return width === undefined ? [] : [{ partKey: part.key, width, height: PIN_HEIGHT }];
   }),
 );
-const presentation = useAnnotationPresentation({
-  settings: props.settings,
-  snapshot: () => props.snapshot,
-  viewport: () => props.viewport,
-  sizes: () => sizes.value,
-  selected: () => props.selected,
-  allowedParts: () => props.allowedParts ?? null,
-  blurEnabled: () => props.blurEnabled ?? true,
-});
+const frameInput = computed<AnnotationFrameInput<K>>(() => ({
+  parameters: parameters.value,
+  snapshot: props.snapshot,
+  viewport: props.viewport,
+  sizes: sizes.value,
+  selected: props.selected,
+  allowedParts: props.allowedParts ?? null,
+  blurEnabled: props.blurEnabled,
+  reducedMotion: reducedMotion.value,
+}));
 const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
 
-// A new source or a passive overlay retires the current button's hover and focus.
 watch(
-  [() => presentation.value.sourceId, () => props.interactive],
-  () => {
-    setHovered(null);
-    const focused = document.activeElement;
-    if (focused instanceof HTMLButtonElement && overlay.value?.contains(focused)) {
-      focused.blur();
+  () => (visible.value ? frameInput.value : null),
+  (input) => {
+    if (input) {
+      advance(input);
+    }
+  },
+  { flush: 'pre' },
+);
+
+watch(
+  () => props.interactive,
+  (interactive) => {
+    if (!interactive) {
+      clearInteraction();
     }
   },
   { flush: 'sync' },
 );
 
-watch(
-  presentation,
-  ({ pins: current }) => {
-    if (
-      pointerPart !== null &&
-      !current.some((pin) => pin.partKey === pointerPart && pin.interactive)
-    ) {
-      setHovered(null);
+function measureLabel(key: K): LabelRegistration['ref'] {
+  const existing = registrations.get(key);
+  if (existing) {
+    return existing.ref;
+  }
+  const registration: LabelRegistration = {
+    button: null,
+    ref(value) {
+      if (lifetime.signal.aborted || registrations.get(key) !== registration) {
+        return;
+      }
+      const button = value instanceof HTMLButtonElement ? value : null;
+      const previous = registration.button;
+      if (previous && previous === button) {
+        return;
+      }
+      if (previous) {
+        observer?.unobserve(previous);
+        buttonKeys.delete(previous);
+        widths.delete(key);
+      }
+      registration.button = button;
+      if (button) {
+        buttonKeys.set(button, key);
+        observer?.observe(button, { box: 'border-box' });
+      } else {
+        registrations.delete(key);
+      }
+    },
+  };
+  registrations.set(key, registration);
+  return registration.ref;
+}
+
+function advance(input: AnnotationFrameInput<K>): void {
+  if (lifetime.signal.aborted || !visible.value || document.hidden) {
+    return;
+  }
+  const timelineTime = document.timeline.currentTime;
+  const now = typeof timelineTime === 'number' ? timelineTime : performance.now();
+  // A Vue flush can run between the viewer's rAF and ours. Fresh inputs still apply at the same time.
+  if (now === lastTime && input === lastInput) {
+    if (presentation.value.animating) {
+      scheduleFrame();
     }
-    const focused = document.activeElement;
-    if (
-      focused instanceof HTMLButtonElement &&
-      overlay.value?.contains(focused) &&
-      !current.some((pin) => pin.partKey === focused.dataset.part && pin.interactive)
-    ) {
-      focused.blur();
-    }
-  },
-  { flush: 'post' },
-);
+    return;
+  }
+  const next = presenter.advance(now, input);
+  lastTime = now;
+  lastInput = input;
+  if (next.animating) {
+    scheduleFrame();
+  } else {
+    cancelFrame();
+  }
+  // Commit the next frame before blur or hover events can trigger a new update.
+  publish(next);
+}
+
+function scheduleFrame(): void {
+  if (frameId === null) {
+    frameId = requestAnimationFrame(() => {
+      frameId = null;
+      advance(frameInput.value);
+    });
+  }
+}
+
+function cancelFrame(): void {
+  if (frameId !== null) {
+    cancelAnimationFrame(frameId);
+    frameId = null;
+  }
+}
+
+function syncVisibility(): void {
+  const next = !document.hidden;
+  if (visible.value === next) {
+    return;
+  }
+  visible.value = next;
+  if (!next) {
+    cancelFrame();
+    presenter.reset();
+    lastInput = null;
+    lastTime = null;
+    publish(EMPTY_ANNOTATION_PRESENTATION);
+  }
+}
+
+function publish(next: AnnotationPresentationResult<K>): void {
+  const sourceChanged = next.sourceId !== presentation.value.sourceId;
+  presentation.value = next;
+  clearInteraction(sourceChanged || !props.interactive ? undefined : next);
+}
+
+/** Check the old DOM against the newly committed result before Vue patches the buttons. */
+function clearInteraction(next?: AnnotationPresentationResult<K>): void {
+  const isAvailable = (key: string | undefined) =>
+    next?.pins.some((pin) => pin.partKey === key && pin.interactive);
+  const focused = document.activeElement;
+  if (
+    focused instanceof HTMLButtonElement &&
+    overlay.value?.contains(focused) &&
+    !isAvailable(focused.dataset.part)
+  ) {
+    focused.blur();
+  }
+  if (pointerPart !== null && !isAvailable(pointerPart)) {
+    setHovered(null);
+  }
+}
 
 /** The old source's button may still be attached between publication and the keyed DOM patch. */
 function ownsEvent(event: Event): boolean {
   return (
+    !lifetime.signal.aborted &&
     event.currentTarget instanceof HTMLButtonElement &&
     overlay.value?.contains(event.currentTarget) === true &&
+    props.snapshot.sourceId === presentation.value.sourceId &&
     event.currentTarget.dataset.source === presentation.value.sourceId
   );
 }
@@ -123,7 +257,54 @@ function leave(event: PointerEvent, key: K): void {
   }
 }
 
+onMounted(() => {
+  observer = new ResizeObserver((entries) => {
+    if (lifetime.signal.aborted) {
+      return;
+    }
+    for (const entry of entries) {
+      const key = buttonKeys.get(entry.target);
+      const button = key === undefined ? null : registrations.get(key)?.button;
+      if (key === undefined || !button || button !== entry.target) {
+        continue;
+      }
+      // The layout needs the full button, including padding.
+      const width = entry.borderBoxSize?.[0]?.inlineSize ?? button.offsetWidth;
+      if (Number.isFinite(width) && width > 0) {
+        widths.set(key, width);
+      }
+    }
+  });
+  // Function refs are already bound when the observer starts.
+  for (const { button } of registrations.values()) {
+    if (button) {
+      observer.observe(button, { box: 'border-box' });
+    }
+  }
+  const readSettings = () => {
+    parameters.value = settings.parameters;
+  };
+  unsubscribeSettings = settings.onChange(readSettings);
+  readSettings();
+  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  reducedMotion.value = motion.matches;
+  motion.addEventListener(
+    'change',
+    (event) => {
+      reducedMotion.value = event.matches;
+    },
+    { signal: lifetime.signal },
+  );
+  document.addEventListener('visibilitychange', syncVisibility, { signal: lifetime.signal });
+  syncVisibility();
+});
+
 onBeforeUnmount(() => {
+  lifetime.abort();
+  cancelFrame();
+  observer?.disconnect();
+  unsubscribeSettings?.();
+  registrations.clear();
   setHovered(null);
 });
 </script>
@@ -164,7 +345,7 @@ onBeforeUnmount(() => {
         transform: `translate(${item.anchorX}px, ${item.anchorY}px)`,
         zIndex: item.zIndex,
         opacity: item.opacity,
-        filter: `blur(${item.blur}px)`,
+        filter: item.blur > 0 ? `blur(${item.blur}px)` : undefined,
       }"
     >
       <svg aria-hidden="true" class="pin-leader" width="1" height="1">

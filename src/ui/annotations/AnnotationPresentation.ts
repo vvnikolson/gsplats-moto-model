@@ -1,11 +1,15 @@
-import type { AnnotationPart, AnnotationSnapshot, RegionAnnotation } from '../../engine/index.ts';
-import type { Point2 } from '../../math/index.ts';
-import type { AnnotationSettings, AnnotationParameters } from './AnnotationSettings.ts';
+import type {
+  AnnotationPart,
+  AnnotationSnapshot,
+  RegionAnnotation,
+} from '../../engine/annotations/index.ts';
 import {
   SpatialPinLayout,
   type SpatialPinGeometry,
   type SpatialPinViewport,
-} from '../../math/index.ts';
+} from '../../math/pin-solver.ts';
+import type { Point2 } from '../../math/polygon.ts';
+import type { AnnotationParameters } from './AnnotationSettings.ts';
 
 /** Natural label dimensions, supplied in manifest order by the UI. */
 export interface SpatialPinSize<K extends string> {
@@ -14,18 +18,18 @@ export interface SpatialPinSize<K extends string> {
   readonly height: number;
 }
 
-/** Fixed input capabilities. The presenter has no Vue, DOM, camera or renderer dependency. */
-export interface AnnotationPresentationOptions<K extends string> {
-  readonly settings: AnnotationSettings;
-  readonly snapshot: () => AnnotationSnapshot<K>;
-  readonly viewport: () => SpatialPinViewport;
-  readonly sizes: () => readonly SpatialPinSize<K>[];
-  readonly selected: () => K | null;
+/** All data needed to lay out one frame. */
+export interface AnnotationFrameInput<K extends string> {
+  readonly parameters: Readonly<AnnotationParameters>;
+  readonly snapshot: AnnotationSnapshot<K>;
+  readonly viewport: SpatialPinViewport;
+  readonly sizes: readonly SpatialPinSize<K>[];
+  readonly selected: K | null;
   /** Null admits all parts; an empty list admits none. Applied before reserving layout slots. */
-  readonly allowedParts?: () => readonly K[] | null;
-  /** Defaults to true. Disabling blur keeps placement, visibility and optical scale unchanged. */
-  readonly blurEnabled?: () => boolean;
-  readonly reducedMotion: () => boolean;
+  readonly allowedParts: readonly K[] | null;
+  /** Applies to both depth and occlusion blur. */
+  readonly blurEnabled: boolean;
+  readonly reducedMotion: boolean;
 }
 
 /** Fully resolved display geometry. The DOM must not animate these values independently. */
@@ -42,7 +46,7 @@ export interface PresentedAnnotation<K extends string> extends SpatialPinGeometr
   readonly interactive: boolean;
 }
 
-/** A display update and whether the local driver needs another animation frame. */
+/** The pins for this source and whether they need another animation frame. */
 export interface AnnotationPresentationResult<K extends string> {
   readonly sourceId: string | null;
   readonly pins: readonly PresentedAnnotation<K>[];
@@ -65,6 +69,15 @@ interface PlacedPinState {
 }
 
 type PinState = HiddenPinState | PlacedPinState;
+
+/** A candidate to publish after checking its final slot. */
+interface PinPlacement {
+  readonly state: PlacedPinState;
+  readonly geometry: SpatialPinGeometry;
+  readonly target: Point2;
+  readonly effect: number;
+  readonly eligible: boolean;
+}
 
 /** Writable only while building this pass; never retained after publication. */
 type PinDraft<K extends string> = {
@@ -111,15 +124,10 @@ function chooseRegion<K extends string>(
 
 /** Chooses regions, retains local positions and owns every visible transition. */
 export class AnnotationPresentation<K extends string> {
-  readonly #options: AnnotationPresentationOptions<K>;
   #states = new Map<K, PinState>();
   #sourceId: string | null = null;
   #parameters: Readonly<AnnotationParameters> | null = null;
   #timeMs: number | null = null;
-
-  constructor(options: AnnotationPresentationOptions<K>) {
-    this.#options = options;
-  }
 
   /** Clears motion when the source or viewport lifetime ends, without resetting settings. */
   reset(): void {
@@ -130,9 +138,8 @@ export class AnnotationPresentation<K extends string> {
   }
 
   /** Idle time is not animation time. Repeated timestamps still apply fresh projections. */
-  advance(timeMs: number): AnnotationPresentationResult<K> {
-    const snapshot = this.#options.snapshot();
-    const viewport = this.#options.viewport();
+  advance(timeMs: number, input: AnnotationFrameInput<K>): AnnotationPresentationResult<K> {
+    const { snapshot, viewport, parameters: p, selected, allowedParts, blurEnabled } = input;
     if (snapshot.sourceId !== this.#sourceId) {
       this.reset();
       this.#sourceId = snapshot.sourceId;
@@ -141,7 +148,6 @@ export class AnnotationPresentation<K extends string> {
       this.reset();
       return EMPTY_ANNOTATION_PRESENTATION;
     }
-    const p = this.#options.settings.parameters;
     const previous = this.#parameters;
     const geometryChanged =
       previous === null ||
@@ -150,18 +156,15 @@ export class AnnotationPresentation<K extends string> {
       previous.coveragePadding !== p.coveragePadding ||
       previous.radialBias !== p.radialBias;
     this.#parameters = p;
-    const duration = this.#options.reducedMotion() ? 0 : p.transitionDuration;
+    const duration = input.reducedMotion ? 0 : p.transitionDuration;
     const now = this.#timeMs === null ? timeMs : Math.max(timeMs, this.#timeMs);
     const dt = this.#timeMs === null ? 0 : now - this.#timeMs;
     const amount = duration === 0 ? 1 : 1 - Math.exp(-dt / (duration / 3));
     const fadeStep = duration === 0 ? 1 : (2 * dt) / duration;
     const layout = new SpatialPinLayout(viewport, snapshot.coverage, p);
-    const selected = this.#options.selected();
-    const allowedParts = this.#options.allowedParts?.() ?? null;
     const allowed = allowedParts === null ? null : new Set(allowedParts);
-    const sizes = this.#options
-      .sizes()
-      .filter((size) => allowed === null || allowed.has(size.partKey));
+    const sizes =
+      allowed === null ? input.sizes : input.sizes.filter((size) => allowed.has(size.partKey));
     const parts = new Map(snapshot.parts.map((part) => [part.partKey, part]));
     const admittedKeys = new Set(sizes.map((size) => size.partKey));
     for (const key of this.#states.keys()) {
@@ -174,6 +177,104 @@ export class AnnotationPresentation<K extends string> {
     const depthOrder: number[] = [];
     let animating = false;
 
+    const stepPlaced = (
+      state: PlacedPinState,
+      geometry: SpatialPinGeometry,
+      target: Point2,
+      eligible: boolean,
+      visibility: number,
+    ): PlacedPinState => {
+      if (duration === 0) {
+        return { ...state, phase: 'visible', offset: target, presence: 1, visibility };
+      }
+      if (!eligible) {
+        const presence = Math.max(0, state.presence - fadeStep);
+        return { ...state, phase: 'region-out', presence, visibility };
+      }
+      if (!layout.canMove(geometry, state.offset, target)) {
+        const presence = Math.max(0, state.presence - fadeStep);
+        // Cross an obstacle only after the label has disappeared.
+        return {
+          ...state,
+          phase: presence === 0 ? 'entering' : 'relocate-out',
+          offset: presence === 0 ? target : state.offset,
+          presence,
+          visibility,
+        };
+      }
+      const dx = target.x - state.offset.x;
+      const dy = target.y - state.offset.y;
+      const offset =
+        Math.hypot(dx, dy) <= 0.1
+          ? target
+          : { x: state.offset.x + dx * amount, y: state.offset.y + dy * amount };
+      const presence = state.phase === 'visible' ? 1 : Math.min(1, state.presence + fadeStep);
+      return {
+        ...state,
+        phase: presence === 1 ? 'visible' : 'entering',
+        offset,
+        presence,
+        visibility,
+      };
+    };
+
+    const placeRegion = (
+      size: SpatialPinSize<K>,
+      region: RegionAnnotation,
+      state: PlacedPinState | null,
+    ): PinPlacement | 'retire' | null => {
+      let visibility = state
+        ? state.visibility + (region.visibility - state.visibility) * amount
+        : region.visibility;
+      if (Math.abs(region.visibility - visibility) < 0.001) {
+        visibility = region.visibility;
+      }
+      const effect = Math.max(
+        region.depth,
+        smoothstep(p.distanceNear, p.distanceFar, region.cameraDistance),
+      );
+      const geometry: SpatialPinGeometry = {
+        anchorX: region.u * viewport.width,
+        anchorY: region.v * viewport.height,
+        width: size.width,
+        height: size.height,
+        scale: (1 - p.depthScaleStrength * effect) * (0.9 + 0.1 * visibility),
+      };
+      const eligible = region.visibility >= p.quorumThreshold;
+      const destination = eligible
+        ? layout.find(
+            geometry,
+            snapshot.modelCenter,
+            geometryChanged ? null : (state?.offset ?? null),
+          )
+        : null;
+      if (state && !layout.isValid(geometry, state.offset)) {
+        // Prefer shortening a safe slot after a live cap edit, without restarting its fade.
+        const offset =
+          layout.shorten(geometry, state.offset) ??
+          (destination && layout.canMove(geometry, state.offset, destination) ? destination : null);
+        state = offset ? { ...state, offset } : null;
+      }
+      const target = eligible ? destination : (state?.offset ?? null);
+      if (!target) {
+        return eligible ? null : 'retire';
+      }
+      const placed: PlacedPinState = state
+        ? stepPlaced(state, geometry, target, eligible, visibility)
+        : {
+            phase: duration === 0 ? 'visible' : 'entering',
+            regionId: region.regionId,
+            offset: target,
+            // A fresh slot starts after the interval that just elapsed.
+            presence: duration === 0 ? 1 : 0,
+            visibility,
+          };
+      if (placed.phase === 'region-out' && placed.presence === 0) {
+        return 'retire';
+      }
+      return { state: placed, geometry, target, effect, eligible };
+    };
+
     // Selected priority changes traversal, not the placement path or output order.
     const place = (index: number): void => {
       const size = sizes[index]!;
@@ -181,180 +282,61 @@ export class AnnotationPresentation<K extends string> {
       if (!part) {
         return;
       }
-      let state: PinState = this.#states.get(size.partKey) ?? {
-        phase: 'hidden',
-        regionId: null,
-      };
-      const current = part.regions.find((region) => region.regionId === state.regionId);
+      const previous = this.#states.get(size.partKey);
+      const held = previous?.phase !== 'hidden' ? previous : undefined;
+      const current = held && part.regions.find((region) => region.regionId === held.regionId);
       let region =
-        current && state.phase !== 'hidden' && duration > 0
-          ? current
-          : chooseRegion(part, state.regionId, p.quorumThreshold);
-      if (!region || region.regionId !== state.regionId) {
-        state = { phase: 'hidden', regionId: region?.regionId ?? null };
+        (duration > 0 ? current : null) ??
+        chooseRegion(part, previous?.regionId ?? null, p.quorumThreshold);
+      let placement = region
+        ? placeRegion(size, region, held?.regionId === region.regionId ? held : null)
+        : null;
+      if (placement === 'retire') {
+        // Only an outgoing region releases its claim. An eligible region can wait for room.
+        region = chooseRegion(part, null, p.quorumThreshold);
+        placement = region ? placeRegion(size, region, null) : null;
+      }
+      if (
+        !region ||
+        !placement ||
+        placement === 'retire' ||
+        !layout.isValid(placement.geometry, placement.state.offset)
+      ) {
+        this.#states.set(size.partKey, { phase: 'hidden', regionId: region?.regionId ?? null });
+        return;
       }
 
-      // A region-out completion may re-enter here once, with a fresh unplaced region.
-      // Admission below consumes that step: the outgoing interval never fades the new slot in.
-      while (region) {
-        let visibility =
-          state.phase === 'hidden'
-            ? region.visibility
-            : state.visibility + (region.visibility - state.visibility) * amount;
-        if (Math.abs(region.visibility - visibility) < 0.001) {
-          visibility = region.visibility;
-        }
-        const effect = Math.max(
-          region.depth,
-          smoothstep(p.distanceNear, p.distanceFar, region.cameraDistance),
-        );
-        const geometry: SpatialPinGeometry = {
-          anchorX: region.u * viewport.width,
-          anchorY: region.v * viewport.height,
-          width: size.width,
-          height: size.height,
-          scale: (1 - p.depthScaleStrength * effect) * (0.9 + 0.1 * visibility),
-        };
-        const eligible = region.visibility >= p.quorumThreshold;
-        let target = eligible
-          ? layout.find(
-              geometry,
-              snapshot.modelCenter,
-              geometryChanged || state.phase === 'hidden' ? null : state.offset,
-            )
-          : state.phase === 'hidden'
-            ? null
-            : state.offset;
-
-        if (state.phase !== 'hidden' && !layout.isValid(geometry, state.offset)) {
-          // Live cap edits shorten a safe slot immediately instead of repeatedly fading it out.
-          const shortened = layout.shorten(geometry, state.offset);
-          if (shortened) {
-            state = { ...state, offset: shortened };
-          } else if (target && layout.canMove(geometry, state.offset, target)) {
-            state = { ...state, offset: target };
-          } else {
-            state = { phase: 'hidden', regionId: region.regionId };
-          }
-        }
-        if (!eligible) {
-          target = state.phase === 'hidden' ? null : state.offset;
-        }
-        if (!target) {
-          state = { phase: 'hidden', regionId: region.regionId };
-          if (!eligible) {
-            region = chooseRegion(part, null, p.quorumThreshold);
-            state = { phase: 'hidden', regionId: region?.regionId ?? null };
-            continue;
-          }
-          break;
-        }
-
-        if (state.phase === 'hidden') {
-          // This slot did not exist during dt, even if other pins were already animating.
-          state = {
-            phase: duration === 0 ? 'visible' : 'entering',
-            regionId: region.regionId,
-            offset: target,
-            presence: duration === 0 ? 1 : 0,
-            visibility,
-          };
-        } else {
-          let phase: PlacedPinState['phase'] = eligible
-            ? state.phase === 'region-out'
-              ? 'entering'
-              : state.phase
-            : 'region-out';
-          let offset = state.offset;
-          let presence = state.presence;
-          if (eligible) {
-            if (layout.canMove(geometry, offset, target)) {
-              if (phase === 'relocate-out') {
-                phase = 'entering';
-              }
-              const distance = Math.hypot(target.x - offset.x, target.y - offset.y);
-              offset =
-                distance <= 0.1
-                  ? target
-                  : {
-                      x: offset.x + (target.x - offset.x) * amount,
-                      y: offset.y + (target.y - offset.y) * amount,
-                    };
-            } else {
-              phase = 'relocate-out';
-            }
-          }
-          if (duration === 0) {
-            phase = 'visible';
-            presence = 1;
-            offset = target;
-          } else {
-            switch (phase) {
-              case 'region-out':
-                presence = Math.max(0, presence - fadeStep);
-                break;
-              case 'relocate-out':
-                presence = Math.max(0, presence - fadeStep);
-                if (presence === 0) {
-                  offset = target;
-                  phase = 'entering';
-                }
-                break;
-              case 'entering':
-                presence = Math.min(1, presence + fadeStep);
-                if (presence === 1) {
-                  phase = 'visible';
-                }
-                break;
-              case 'visible':
-                presence = 1;
-                break;
-              default:
-                phase satisfies never;
-            }
-          }
-          if (phase === 'region-out' && presence === 0) {
-            region = chooseRegion(part, null, p.quorumThreshold);
-            state = { phase: 'hidden', regionId: region?.regionId ?? null };
-            continue;
-          }
-          state = { phase, regionId: region.regionId, offset, presence, visibility };
-        }
-        if (!layout.isValid(geometry, state.offset)) {
-          state = { phase: 'hidden', regionId: region.regionId };
-          break;
-        }
-        const leader = layout.leader(geometry, state.offset);
-        layout.reserve(geometry, state.offset);
-        const active = size.partKey === selected;
-        drafts[index] = {
-          ...geometry,
-          partKey: size.partKey,
-          regionId: region.regionId,
-          offsetX: state.offset.x,
-          offsetY: state.offset.y,
-          leaderX: leader.x,
-          leaderY: leader.y,
-          opacity: state.presence * (active ? 1 : (1 - (1 - p.minOpacity) * effect) * visibility),
-          blur:
-            active || this.#options.blurEnabled?.() === false
-              ? 0
-              : Math.max(p.depthBlur * effect ** 2, p.occlusionBlur * (1 - visibility) ** 2),
-          zIndex: 0,
-          interactive:
-            eligible &&
-            state.presence > 0.01 &&
-            state.phase !== 'relocate-out' &&
-            state.phase !== 'region-out',
-        };
-        depths[index] = region.depth;
-        depthOrder.push(index);
-        animating ||=
-          state.phase !== 'visible' ||
-          visibility !== region.visibility ||
-          (eligible && Math.hypot(target.x - state.offset.x, target.y - state.offset.y) > 0.1);
-        break;
-      }
+      const { state, geometry, target, effect, eligible } = placement;
+      const { visibility } = state;
+      const leader = layout.leader(geometry, state.offset);
+      layout.reserve(geometry, state.offset);
+      const active = size.partKey === selected;
+      drafts[index] = {
+        ...geometry,
+        partKey: size.partKey,
+        regionId: region.regionId,
+        offsetX: state.offset.x,
+        offsetY: state.offset.y,
+        leaderX: leader.x,
+        leaderY: leader.y,
+        opacity: state.presence * (active ? 1 : (1 - (1 - p.minOpacity) * effect) * visibility),
+        blur:
+          active || !blurEnabled
+            ? 0
+            : Math.max(p.depthBlur * effect ** 2, p.occlusionBlur * (1 - visibility) ** 2),
+        zIndex: 0,
+        interactive:
+          eligible &&
+          state.presence > 0.01 &&
+          state.phase !== 'relocate-out' &&
+          state.phase !== 'region-out',
+      };
+      depths[index] = region.depth;
+      depthOrder.push(index);
+      animating ||=
+        state.phase !== 'visible' ||
+        visibility !== region.visibility ||
+        (eligible && Math.hypot(target.x - state.offset.x, target.y - state.offset.y) > 0.1);
       this.#states.set(size.partKey, state);
     };
 

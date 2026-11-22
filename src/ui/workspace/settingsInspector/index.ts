@@ -1,6 +1,10 @@
 import { Pane, type FolderApi } from 'tweakpane';
 import type { OutlineControls, OutlineKind } from '@/engine/contracts.ts';
-import type { AnnotationParameters, AnnotationSettings } from '../../annotations/index.ts';
+import {
+  ANNOTATION_PARAMETER_DESCRIPTORS,
+  type AnnotationNumericParameter,
+  type AnnotationSettings,
+} from '../../annotations/AnnotationSettings.ts';
 import type { MountedSettingsInspector } from '../settingsInspectorActivation.ts';
 import { bindNumbers, bindValue, type NumericSettings } from './bindings.ts';
 
@@ -9,9 +13,9 @@ const filters = {
   'Cross · 1 px': 'cross4',
 } satisfies Record<string, OutlineKind>;
 
-type AnnotationKey = Exclude<keyof AnnotationParameters, 'quorumThreshold'>;
-
-const annotationGroups: Readonly<Record<string, readonly (readonly [AnnotationKey, string])[]>> = {
+const annotationGroups: Readonly<
+  Record<string, readonly (readonly [AnnotationNumericParameter, string])[]>
+> = {
   Placement: [
     ['stemLength', 'Preferred line'],
     ['maxStemLength', 'Maximum line'],
@@ -184,7 +188,7 @@ export function mountSettingsInspector(
       annotationFolder,
       container,
       () => annotations.parameters.quorumThreshold,
-      (value) => annotations.configure({ ...annotations.parameters, quorumThreshold: value }),
+      (value) => annotations.configure({ quorumThreshold: value }),
       {
         label: 'Visibility quorum',
         options: { '25%': 0.25, '50%': 0.5, '75%': 0.75 },
@@ -195,8 +199,38 @@ export function mountSettingsInspector(
         annotations.reset();
       }
     });
-    const projectNumbers = bindNumbers(container, annotations, fields, (key, value) =>
-      annotations.configure({ ...annotations.parameters, [key]: value }),
+    const projectNumbers = bindNumbers(
+      container,
+      {
+        get parameters() {
+          return annotations.parameters;
+        },
+        get parameterDescriptors() {
+          const base = ANNOTATION_PARAMETER_DESCRIPTORS;
+          const { stemLength, maxStemLength, distanceNear, distanceFar } = annotations.parameters;
+          const near = base.distanceNear;
+          const far = base.distanceFar;
+          // Keep current values reachable even when the gap is smaller than one slider step.
+          return {
+            ...base,
+            stemLength: { ...base.stemLength, max: Math.min(base.stemLength.max, maxStemLength) },
+            maxStemLength: {
+              ...base.maxStemLength,
+              min: Math.max(base.maxStemLength.min, stemLength),
+            },
+            distanceNear: {
+              ...near,
+              max: Math.min(near.max, Math.max(distanceNear, distanceFar - near.step)),
+            },
+            distanceFar: {
+              ...far,
+              min: Math.max(far.min, Math.min(distanceFar, distanceNear + far.step)),
+            },
+          };
+        },
+      },
+      fields,
+      (key, value) => annotations.configure({ [key]: value }),
     );
     subscriptions.push(
       annotations.onChange(() => {

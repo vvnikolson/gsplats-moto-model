@@ -8,23 +8,23 @@ import {
   watch,
   type WatchStopHandle,
 } from 'vue';
-import { EMPTY_ANNOTATION_SNAPSHOT } from '@/engine/index.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from '@/engine/annotations/index.ts';
 import type {
-  AnnotationSnapshot,
   AssemblyManifest,
   CameraNavigationLimits,
   CameraPose,
   CameraView,
   HighlightState,
   UnsubscribeFn,
-} from '@/engine/index.ts';
+} from '@/engine/contracts.ts';
 import type {
   CanvasInputMode,
   CanvasViewerFactory,
   CanvasViewerPort,
   ViewerDiagnostics,
-} from '@/workspace/index.ts';
-import { AnnotationsOverlay, AnnotationSettings } from '../annotations/index.ts';
+} from '@/workspace/contracts.ts';
+import { AnnotationSettings } from '../annotations/AnnotationSettings.ts';
+import AnnotationsOverlay from '../annotations/AnnotationsOverlay.vue';
 import { bindSettingsInspector } from './settingsInspectorActivation.ts';
 import { useHudViewport } from './useHudViewport.ts';
 
@@ -44,10 +44,10 @@ interface SceneView {
   readonly manifest: AssemblyManifest<K>;
   readonly parts: readonly { readonly key: K; readonly label: string }[];
   readonly annotations: AnnotationSnapshot<K>;
-  readonly camera: CameraView<K>;
+  readonly focusedPart: K | null;
   readonly hover: Readonly<Record<'scene' | 'annotation', K | null>>;
-  /** Only the label survives this deadline; hover outlines and the cursor never use it. */
-  readonly preview: { readonly partKey: K; readonly expiresAt: number } | null;
+  /** The label lingers after hover ends. Outlines and the cursor follow live hover. */
+  readonly preview: K | null;
 }
 
 type ViewMode = 'free' | 'parts';
@@ -62,6 +62,7 @@ const displayModes = [
   { value: 'all', label: 'All annotations' },
 ] as const;
 const NO_HOVER = Object.freeze({ scene: null, annotation: null });
+const EMPTY_PARTS = Object.freeze([]);
 
 /** Loading and failure may retain a working scene; a ready state always has one. */
 type WorkspaceState = { readonly mode: ViewMode; readonly freeDisplay: FreeDisplay } & (
@@ -75,6 +76,9 @@ interface CameraStatus {
   readonly pose: CameraPose;
   readonly message: string;
 }
+
+/** The committed orbit and position shown in the HUD. */
+type CameraCoordinates = Pick<CameraView, 'cameraPose' | 'cameraPosition'>;
 
 function sameCameraPose(a: CameraPose, b: CameraPose): boolean {
   return (
@@ -114,7 +118,7 @@ function formatCameraPose(pose: CameraPose): string {
 }
 
 /** Coordinates come from the committed transform; the UI only rounds their text. */
-function cameraText({ cameraPose: pose, cameraPosition: position }: CameraView): string {
+function cameraText({ cameraPose: pose, cameraPosition: position }: CameraCoordinates): string {
   const xyz = (point: { readonly x: number; readonly y: number; readonly z: number }): string =>
     [point.x, point.y, point.z].map((value) => value.toFixed(3)).join(', ');
   return (
@@ -135,6 +139,7 @@ const workspace = shallowRef<WorkspaceState>({
   phase: 'loading',
   scene: null,
 });
+const cameraView = shallowRef<CameraCoordinates | null>(null);
 const cameraStatus = shallowRef<CameraStatus | null>(null);
 const cameraLinkStatus = computed(() => cameraStatus.value?.message ?? '');
 const subscriptions: UnsubscribeFn[] = [];
@@ -155,35 +160,43 @@ const inputMode = computed<CanvasInputMode>(() =>
       ? 'free-picking'
       : 'free-camera',
 );
-const interactiveParts = computed(() => scene.value?.parts ?? []);
+const interactiveParts = computed(() => scene.value?.parts ?? EMPTY_PARTS);
 const snapshot = computed(() => scene.value?.annotations ?? EMPTY_ANNOTATION_SNAPSHOT);
-const focusedPart = computed(() => scene.value?.camera.focusedPart ?? null);
+const focusedPart = computed(() => scene.value?.focusedPart ?? null);
 const hovered = computed(() =>
   inputMode.value === 'free-picking' && scene.value ? hoveredPart(scene.value.hover) : null,
 );
-const previewPart = computed(() => scene.value?.preview?.partKey ?? null);
+const previewPart = computed(() => scene.value?.preview ?? null);
 const highlights = computed<HighlightState<K>>(() => ({
   hovered: hovered.value,
   selected: annotationsEnabled.value ? focusedPart.value : null,
 }));
-const allowedParts = computed(() => {
-  const { hovered, selected } = highlights.value;
-  if (mode.value === 'parts') {
-    return selected === null ? [] : [selected];
+const allowedParts = computed<readonly K[] | null>((previous) => {
+  const partsMode = mode.value === 'parts';
+  if (!partsMode && freeDisplay.value === 'all') {
+    return null;
   }
-  return freeDisplay.value === 'all'
-    ? null
-    : [...new Set([hovered, previewPart.value, selected].filter((key): key is K => key !== null))];
+  const { hovered, selected } = highlights.value;
+  const candidates = partsMode ? [selected] : [hovered, previewPart.value, selected];
+  const keys = [...new Set(candidates.filter((key): key is K => key !== null))];
+  if (keys.length === 0) {
+    return EMPTY_PARTS;
+  }
+  // Leaving a label can move the same key from hover to preview. Only membership matters.
+  return previous?.length === keys.length && keys.every((key) => previous.includes(key))
+    ? previous
+    : keys;
 });
 const loadError = computed(() => workspace.value.phase === 'error');
 const cameraReady = computed(() => scene.value !== null);
-const cameraDisplay = computed(() =>
-  cameraReady.value
-    ? cameraText(scene.value!.camera)
+const cameraDisplay = computed(() => {
+  const camera = cameraView.value;
+  return camera
+    ? cameraText(camera)
     : loadError.value
       ? 'Camera unavailable: model loading failed.'
-      : 'Loading camera…',
-);
+      : 'Loading camera…';
+});
 const viewport = useHudViewport(
   () => container.value,
   () => [partsPanel.value, cameraPanel.value, modePanel.value],
@@ -205,7 +218,7 @@ function cancelPreviewTimer(): void {
 function clearPreview(): void {
   cancelPreviewTimer();
   const current = scene.value;
-  if (current?.preview) {
+  if (current && current.preview !== null) {
     updateScene({ ...current, preview: null });
   }
 }
@@ -239,7 +252,7 @@ function setDisplay(nextMode: ViewMode, nextFreeDisplay: FreeDisplay): void {
   cancelPreviewTimer();
   const current = state.scene;
   const clean = nextMode === 'free' && nextFreeDisplay === 'clean';
-  let focusedPart = current?.camera.focusedPart ?? null;
+  let focusedPart = current?.focusedPart ?? null;
   if (current && viewer) {
     if (clean || (modeChanged && nextMode === 'free')) {
       focusedPart = viewer.view.focusPart(null);
@@ -254,7 +267,7 @@ function setDisplay(nextMode: ViewMode, nextFreeDisplay: FreeDisplay): void {
         ...display,
         scene: {
           ...current,
-          camera: { ...current.camera, focusedPart },
+          focusedPart,
           annotations: clean ? EMPTY_ANNOTATION_SNAPSHOT : current.annotations,
           hover: modeChanged || clean ? NO_HOVER : current.hover,
           preview: null,
@@ -297,23 +310,14 @@ function setHover(source: keyof SceneView['hover'], key: K | null): void {
     return;
   }
   const hover = { ...current.hover, [source]: key };
-  const previous = hoveredPart(current.hover);
-  let preview = current.preview;
-  if (hoveredPart(hover) !== null) {
-    cancelPreviewTimer();
-    preview = null;
-  } else if (freeDisplay.value === 'contextual' && previous !== null) {
-    cancelPreviewTimer();
-    const retained = { partKey: previous, expiresAt: performance.now() + 200 };
-    preview = retained;
-    previewTimer = setTimeout(
-      () => {
-        if (scene.value?.preview === retained) {
-          clearPreview();
-        }
-      },
-      Math.max(0, retained.expiresAt - performance.now()),
-    );
+  cancelPreviewTimer();
+  // The overlay can clear its hover after our visibility handler has already run.
+  const preview =
+    !document.hidden && freeDisplay.value === 'contextual' && hoveredPart(hover) === null
+      ? hoveredPart(current.hover)
+      : null;
+  if (preview !== null) {
+    previewTimer = setTimeout(clearPreview, 200);
   }
   updateScene({ ...current, hover, preview });
   publishHighlights();
@@ -338,7 +342,7 @@ function activateListPart(key: K, event: MouseEvent): void {
     !current ||
     !(event.currentTarget instanceof HTMLButtonElement) ||
     event.currentTarget.dataset.source !== current.sourceId ||
-    key === current.camera.focusedPart ||
+    key === current.focusedPart ||
     !current.parts.some((part) => part.key === key)
   ) {
     return;
@@ -352,7 +356,7 @@ function focusPart(current: SceneView, key: K | null): void {
   }
   cancelPreviewTimer();
   const focusedPart = viewer.view.focusPart(key);
-  updateScene({ ...current, camera: { ...current.camera, focusedPart }, preview: null });
+  updateScene({ ...current, focusedPart, preview: null });
   // Canvas clicks run before draw, so the accepted focus and mask reach the same frame.
   publishHighlights();
 }
@@ -424,16 +428,24 @@ onMounted(() => {
       if (!current) {
         return;
       }
-      const moved = !sameCameraPose(current.camera.cameraPose, frame.cameraPose);
-      if (moved) {
+      const previousCamera = cameraView.value;
+      cameraView.value = frame;
+      const focusChanged = frame.focusedPart !== current.focusedPart;
+      const dropPreview =
+        current.preview !== null &&
+        previousCamera !== null &&
+        !sameCameraPose(previousCamera.cameraPose, frame.cameraPose);
+      if (dropPreview) {
         cancelPreviewTimer();
       }
-      updateScene({
-        ...current,
-        camera: frame,
-        preview: moved ? null : current.preview,
-      });
-      if (frame.focusedPart !== current.camera.focusedPart) {
+      if (focusChanged || dropPreview) {
+        updateScene({
+          ...current,
+          focusedPart: frame.focusedPart,
+          preview: dropPreview ? null : current.preview,
+        });
+      }
+      if (focusChanged) {
         publishHighlights();
       }
       if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
@@ -465,10 +477,11 @@ onMounted(() => {
         // Catalog, labels and selection switch only when this exact load has committed.
         cancelPreviewTimer();
         const first = keys[0];
-        const camera =
+        const focusedPart =
           mode.value === 'parts' && first !== undefined
-            ? { ...loaded, focusedPart: instance.view.focusPart(first) }
-            : loaded;
+            ? instance.view.focusPart(first)
+            : loaded.focusedPart;
+        cameraView.value = loaded;
         workspace.value = {
           ...workspace.value,
           phase: 'ready',
@@ -480,7 +493,7 @@ onMounted(() => {
               keys.map((key) => Object.freeze({ key, label: props.labels[key] })),
             ),
             annotations: EMPTY_ANNOTATION_SNAPSHOT,
-            camera,
+            focusedPart,
             preview: null,
             hover: NO_HOVER,
           },

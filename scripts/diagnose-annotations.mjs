@@ -6,7 +6,7 @@ import { AnnotationSystem } from '../src/engine/annotations/AnnotationSystem.ts'
 import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
 import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
 import { AnnotationPresentation } from '../src/ui/annotations/AnnotationPresentation.ts';
-import { AnnotationSettings } from '../src/ui/annotations/AnnotationSettings.ts';
+import { DEFAULT_ANNOTATION_PARAMETERS } from '../src/ui/annotations/AnnotationSettings.ts';
 
 // Optional local-model check: the SPZ files are deliberately not part of the unit suite.
 const manifest = {
@@ -77,15 +77,7 @@ try {
   ]) {
     camera.aspect = viewport.width / viewport.height;
     camera.updateProjectionMatrix();
-    let current;
-    const presentation = new AnnotationPresentation({
-      settings: new AnnotationSettings(),
-      snapshot: () => current,
-      viewport: () => viewport,
-      sizes: () => sizes,
-      selected: () => 'crash_bars',
-      reducedMotion: () => false,
-    });
+    const presentation = new AnnotationPresentation();
     for (let angle = 0; angle < 360; angle += 30) {
       const a = (angle * Math.PI) / 180;
       camera.position
@@ -132,12 +124,21 @@ try {
             point.y <= 1,
         );
       }
-      current = snapshot;
+      const input = {
+        parameters: DEFAULT_ANNOTATION_PARAMETERS,
+        snapshot,
+        viewport,
+        sizes,
+        selected: 'crash_bars',
+        allowedParts: null,
+        blurEnabled: true,
+        reducedMotion: false,
+      };
       let result,
         frames = 0;
       const uiStart = performance.now();
       do {
-        result = presentation.advance((time += 8));
+        result = presentation.advance((time += 8), input);
         for (const pin of result.pins) {
           const length = Math.hypot(pin.leaderX, pin.leaderY);
           assert.ok(length >= 8 - 1e-6 && length <= 120 + 1e-6);
