@@ -1,8 +1,8 @@
 <script setup vapor lang="ts" generic="K extends string">
 import {
   computed,
+  onBeforeUnmount,
   onMounted,
-  onScopeDispose,
   shallowRef,
   useTemplateRef,
   watch,
@@ -17,14 +17,9 @@ import type {
   HighlightState,
   UnsubscribeFn,
 } from '@/engine/contracts.ts';
-import type {
-  CanvasInputMode,
-  CanvasViewerFactory,
-  CanvasViewerPort,
-  ViewerDiagnostics,
-} from '@/workspace/contracts.ts';
 import { AnnotationSettings } from '../annotations/AnnotationSettings.ts';
 import AnnotationsOverlay from '../annotations/AnnotationsOverlay.vue';
+import { CanvasViewer, type CanvasInputMode } from './CanvasViewer.ts';
 import { bindSettingsInspector } from './settingsInspectorActivation.ts';
 import { useHudViewport } from './useHudViewport.ts';
 
@@ -32,9 +27,7 @@ const props = defineProps<{
   manifest: AssemblyManifest<K>;
   /** Labels belong to this manifest; a pending replacement cannot relabel the displayed scene. */
   labels: Readonly<Record<K, string>>;
-  createViewer: CanvasViewerFactory;
   navigationLimits?: CameraNavigationLimits;
-  diagnostics?: ViewerDiagnostics;
 }>();
 
 /** One committed scene's presentation. Requested manifests stay inputs until loading succeeds. */
@@ -129,6 +122,7 @@ function cameraText({ cameraPose: pose, cameraPosition: position }: CameraCoordi
   );
 }
 const container = useTemplateRef<HTMLElement>('container');
+const canvas = useTemplateRef<HTMLCanvasElement>('canvas');
 const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
 const cameraPanel = useTemplateRef<HTMLElement>('cameraPanel');
 const modePanel = useTemplateRef<HTMLElement>('modePanel');
@@ -143,7 +137,7 @@ const cameraView = shallowRef<CameraCoordinates | null>(null);
 const cameraStatus = shallowRef<CameraStatus | null>(null);
 const cameraLinkStatus = computed(() => cameraStatus.value?.message ?? '');
 const subscriptions: UnsubscribeFn[] = [];
-let viewer: CanvasViewerPort<K> | null = null;
+let viewer: CanvasViewer<K> | null = null;
 let stopLoading: WatchStopHandle | undefined;
 let copyGeneration = 0;
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -400,14 +394,27 @@ async function saveCameraLink(): Promise<void> {
 }
 
 onMounted(() => {
-  if (!container.value) {
+  if (!canvas.value) {
     return;
   }
-  const instance = props.createViewer<K>({
-    container: container.value,
-    navigationLimits: props.navigationLimits,
-    diagnostics: props.diagnostics,
-  });
+  let instance: CanvasViewer<K>;
+  try {
+    instance = new CanvasViewer<K>({
+      canvas: canvas.value,
+      navigationLimits: props.navigationLimits,
+      onPartPointerEvent: (event) => {
+        if (event.type === 'hover') {
+          setHover('scene', event.partKey);
+        } else {
+          activateFreePart(event.partKey);
+        }
+      },
+    });
+  } catch (error: unknown) {
+    workspace.value = { ...workspace.value, phase: 'error' };
+    console.error(error);
+    return;
+  }
   viewer = instance;
   instance.setInputMode(inputMode.value);
   syncAnnotationSubscription();
@@ -450,15 +457,6 @@ onMounted(() => {
       }
       if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
         clearCameraLink();
-      }
-    }),
-  );
-  subscriptions.push(
-    instance.onPartPointerEvent((event) => {
-      if (event.type === 'hover') {
-        setHover('scene', event.partKey);
-      } else {
-        activateFreePart(event.partKey);
       }
     }),
   );
@@ -520,16 +518,20 @@ onMounted(() => {
   );
 });
 
-onScopeDispose(() => {
-  stopLoading?.();
-  cancelPreviewTimer();
-  stopAnnotations?.();
-  clearCameraLink();
-  for (const unsubscribe of subscriptions) {
-    unsubscribe();
-  }
-  void viewer?.dispose().catch(console.error);
+onBeforeUnmount(() => {
+  const instance = viewer;
   viewer = null;
+  try {
+    stopLoading?.();
+    cancelPreviewTimer();
+    stopAnnotations?.();
+    clearCameraLink();
+    for (const unsubscribe of subscriptions) {
+      unsubscribe();
+    }
+  } finally {
+    void instance?.dispose().catch(console.error);
+  }
 });
 </script>
 
@@ -546,6 +548,7 @@ onScopeDispose(() => {
       :data-hovered-part="highlights.hovered"
       :data-selected-part="highlights.selected"
     >
+      <canvas ref="canvas" class="viewer-canvas"></canvas>
       <p v-if="loadError" class="viewer-error" role="alert">
         {{
           scene
@@ -705,7 +708,7 @@ onScopeDispose(() => {
   min-height: 0;
   width: 100%;
 }
-.viewer :deep(canvas) {
+.viewer-canvas {
   display: block;
   width: 100%;
   height: 100%;

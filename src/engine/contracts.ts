@@ -1,4 +1,4 @@
-import type { PolarLimits } from '../math/index.ts';
+import type { PolarLimits } from '../math/camera-flight.ts';
 import type { AnnotationSnapshot } from './annotations/index.ts';
 
 /** Logical canvas size and device scale, supplied by the host. Zero size suspends drawing. */
@@ -88,12 +88,6 @@ export interface AssemblyManifest<K extends string> {
 export interface HighlightState<K extends string> {
   readonly hovered: K | null;
   readonly selected: K | null;
-}
-
-/** Click or hover result. Misses and noninteractive parts return null. */
-export interface PartPointerEvent<K extends string> {
-  readonly type: 'hover' | 'click';
-  readonly partKey: K | null;
 }
 
 /** Removes an event subscription. Calling it again has no effect. */

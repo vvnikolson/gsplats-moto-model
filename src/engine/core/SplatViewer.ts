@@ -1,10 +1,9 @@
 import * as THREE from 'three/webgpu';
-import { AssemblyLoader, type SplatGeometrySource } from '../splats/AssemblyLoader.ts';
+import { AssemblyLoader, SPZGeometrySource } from '../splats/AssemblyLoader.ts';
 import { CameraRig, type CameraNavigationMode } from './CameraRig.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
 import { OutlineSystem } from '../outline/OutlineSystem.ts';
-import type { GraphicsRuntime } from '../graphics.ts';
 import { AnnotationSystem } from '../annotations/AnnotationSystem.ts';
 import type { AnnotationSnapshot } from '../annotations/index.ts';
 import type {
@@ -22,10 +21,12 @@ import type {
   UnsubscribeFn,
 } from '../contracts.ts';
 
-/** Fixed dependencies. Each created runtime belongs exclusively to this viewer. */
+/** Graphics setup and initial camera policy for one viewer. */
 export interface SplatViewerOptions {
-  readonly createRuntime: () => GraphicsRuntime;
-  readonly geometrySource: SplatGeometrySource;
+  /** Creates an uninitialized renderer. The viewer owns it from this point on. */
+  readonly createRenderer: () => THREE.WebGPURenderer;
+  /** Lazily loads an inspector constructor and opts in to continuous drawing. */
+  readonly loadInspector?: () => Promise<() => THREE.InspectorBase>;
   readonly viewport: RenderViewport;
   readonly onError?: (error: unknown) => void;
   readonly navigationLimits?: CameraNavigationLimits;
@@ -38,19 +39,20 @@ type FrameRequest = 'none' | 'render' | 'update';
 type FrameWork = 'update' | 'render' | 'observe' | 'sample';
 
 const EMPTY_HIGHLIGHTS = Object.freeze({ hovered: null, selected: null });
+const now = () => performance.now();
 
 /** Owns scene transactions, GPU resources and the ordered render loop. */
 export class SplatViewer<K extends string> {
   /** Public scene capability excludes GPU/browser lifetime and host-only input methods. */
   readonly view: ViewerPort<K>;
   readonly #onError: (error: unknown) => void;
-  #scene = new THREE.Scene();
-  #runtime: GraphicsRuntime | null = null;
-  readonly #createRuntime: () => GraphicsRuntime;
+  readonly #scene: THREE.Scene;
+  #renderer: THREE.WebGPURenderer | null = null;
+  readonly #createRenderer: SplatViewerOptions['createRenderer'];
+  readonly #loadInspector: SplatViewerOptions['loadInspector'];
   readonly #outline: OutlineSystem;
   #pixelRatio = 1;
   #resourceRelease: Promise<void> | null = null;
-  readonly #lifetime = new AbortController();
   #rig: CameraRig;
   #pipeline: SplatFramePipeline | null = null;
   readonly #loader: AssemblyLoader;
@@ -71,9 +73,13 @@ export class SplatViewer<K extends string> {
   readonly #annotations: AnnotationSystem<K>;
 
   constructor(options: SplatViewerOptions) {
+    // OutlineSystem constructs color uniforms before GPU initialization.
+    THREE.ColorManagement.workingColorSpace = THREE.SRGBColorSpace;
+    this.#scene = new THREE.Scene();
     this.#onError = options.onError ?? console.error;
-    this.#createRuntime = options.createRuntime;
-    this.#loader = new AssemblyLoader(options.geometrySource);
+    this.#createRenderer = options.createRenderer;
+    this.#loadInspector = options.loadInspector;
+    this.#loader = new AssemblyLoader(new SPZGeometrySource());
     this.#outline = new OutlineSystem({
       install: (build) => this.#pipeline?.setOutline(build),
       requestRender: this.#requestRender,
@@ -312,8 +318,6 @@ export class SplatViewer<K extends string> {
     this.#state = 'disposed';
     this.#outline.dispose();
     this.#abortController?.abort();
-    // Stop late inspector attachment now; renderer release waits for active GPU work.
-    this.#lifetime.abort();
     this.#frameListeners.clear();
     this.#inputListeners.clear();
     this.#viewListeners.clear();
@@ -327,19 +331,31 @@ export class SplatViewer<K extends string> {
 
   async #initialize(): Promise<void> {
     this.#state = 'initializing';
-    // No runtime or GPU graph is created by the constructor.
-    this.#runtime = this.#createRuntime();
-    await this.#runtime.init(this.#lifetime.signal);
+    const renderer = (this.#renderer = this.#createRenderer());
+    // Settle both before cleanup, even if either operation fails first.
+    const [gpu, inspector] = await Promise.allSettled([
+      renderer.init(),
+      Promise.resolve().then(() => this.#loadInspector?.()),
+    ]);
+    if (gpu.status === 'rejected') {
+      throw gpu.reason;
+    }
+    if (inspector.status === 'rejected') {
+      throw inspector.reason;
+    }
     if (this.#disposed) {
       return;
     }
-    if (!this.#renderer.hasFeature('core-features-and-limits')) {
+    if (inspector.value) {
+      renderer.inspector = inspector.value();
+    }
+    if (!renderer.hasFeature('core-features-and-limits')) {
       throw new Error('Full-silhouette outlines require WebGPU with independent MRT blending.');
     }
-    this.#renderer.setPixelRatio(this.#pixelRatio);
-    this.#renderer.setSize(Math.max(1, this.#size.x), Math.max(1, this.#size.y), false);
+    renderer.setPixelRatio(this.#pixelRatio);
+    renderer.setSize(Math.max(1, this.#size.x), Math.max(1, this.#size.y), false);
     this.#pipeline = new SplatFramePipeline({
-      renderer: this.#renderer,
+      renderer,
       scene: this.#scene,
       camera: this.#rig.camera,
       buildOutline: this.#outline.build,
@@ -347,7 +363,7 @@ export class SplatViewer<K extends string> {
       invalidate: this.#requestRender,
       onError: this.#reportOutlineError,
     });
-    await this.#renderer.setAnimationLoop(this.#render);
+    await renderer.setAnimationLoop(this.#render);
     if (this.#disposed) {
       return;
     }
@@ -434,8 +450,8 @@ export class SplatViewer<K extends string> {
     }
     this.#size.set(width, height);
     this.#pixelRatio = pixelRatio;
-    this.#runtime?.renderer.setPixelRatio(pixelRatio);
-    this.#runtime?.renderer.setSize(Math.max(1, width), Math.max(1, height), false);
+    this.#renderer?.setPixelRatio(pixelRatio);
+    this.#renderer?.setSize(Math.max(1, width), Math.max(1, height), false);
     if (width === 0 || height === 0) {
       this.#rig.pause();
       this.#annotations.reset();
@@ -480,7 +496,7 @@ export class SplatViewer<K extends string> {
     if (this.#frameRequest === 'update') {
       return 'update';
     }
-    const draw = this.#frameRequest === 'render' || this.#runtime?.renderMode === 'continuous';
+    const draw = this.#frameRequest === 'render' || this.#loadInspector !== undefined;
     const deadline = this.#annotations.nextUpdateAt;
     if (deadline !== null && timeMs >= deadline) {
       return draw ? 'observe' : 'sample';
@@ -527,7 +543,7 @@ export class SplatViewer<K extends string> {
       this.#pipeline.render(this.#assembly?.hasHighlights ?? false);
     }
     if (work !== 'render') {
-      this.#annotations.observe(timeMs, this.#runtime!.now);
+      this.#annotations.observe(timeMs, now);
     }
   };
 
@@ -574,13 +590,6 @@ export class SplatViewer<K extends string> {
     await this.#releaseResources();
   }
 
-  get #renderer(): THREE.WebGPURenderer {
-    if (!this.#runtime) {
-      throw new Error('Graphics runtime is not initialized.');
-    }
-    return this.#runtime.renderer;
-  }
-
   #releaseResources(): Promise<void> {
     return (this.#resourceRelease ??= this.#freeResources());
   }
@@ -605,8 +614,13 @@ export class SplatViewer<K extends string> {
       errors.push(error);
     }
     this.#pipeline = null;
+    const renderer = this.#renderer;
+    this.#renderer = null;
     try {
-      await this.#runtime?.dispose();
+      // Three's dispose() re-awaits init(), including a rejected init promise.
+      if (renderer?.hasInitialized()) {
+        await renderer.dispose();
+      }
     } catch (error: unknown) {
       errors.push(error);
     }
