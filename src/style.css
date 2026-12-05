@@ -3,28 +3,28 @@
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities);
 
-@layer base {
-  :root {
-    color-scheme: light dark;
-  }
+:root {
+  color-scheme: dark;
+  --ui-primary: #ff4d00;
+  --ui-primary-hover: var(--ui-primary);
+  --ui-primary-contrast: #111317;
+  --ui-surface: #111317;
+  --ui-muted: #1b1e24;
+  --ui-muted-hover: #252930;
+  --ui-border: #2a2e35;
+  --ui-border-strong: #5a606b;
+  --ui-text: #e5e5e0;
+  --ui-text-muted: #a1a7b0;
+  --ui-danger: var(--ui-primary);
+  --ui-danger-hover: var(--ui-primary-hover);
+  --ui-danger-contrast: var(--ui-primary-contrast);
+  --ui-danger-solid: var(--ui-danger);
+  --ui-danger-solid-hover: var(--ui-danger-hover);
+}
 
+@layer base {
   body {
     margin: 0;
-  }
-
-  #app {
-    --ui-primary: #8931cd;
-    --ui-surface: #fff;
-    --ui-text: #08060d;
-    --ui-border: #e5e4e7;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    #app {
-      --ui-primary: #c084fc;
-      --ui-surface: #16171d;
-      --ui-text: #f3f4f6;
-      --ui-border: #2e303a;
-    }
+    background: var(--ui-surface);
   }
 }

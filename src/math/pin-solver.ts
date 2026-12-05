@@ -1,6 +1,6 @@
 import type { Point2, Rectangle } from './polygon.ts';
 
-export const PIN_CORNER_RADIUS = 6;
+export const PIN_CORNER_RADIUS = 2;
 const MARGIN = 12;
 const GAP = 8;
 const MIN_STEM_LENGTH = 8;
@@ -332,7 +332,7 @@ export class SpatialPinLayout {
     this.#leaders.push(pin.anchorX, pin.anchorY, pin.anchorX + end.x, pin.anchorY + end.y);
   }
 
-  /** Relative endpoint at the actual capsule edge, including its optical scale. */
+  /** Relative endpoint at the rounded button edge, including its optical scale. */
   leader(pin: SpatialPinGeometry, offset: Point2): Point2 {
     const distance = Math.hypot(offset.x, offset.y);
     if (distance <= EPSILON) {

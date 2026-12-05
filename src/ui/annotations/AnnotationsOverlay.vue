@@ -22,7 +22,7 @@ import type { AnnotationSettings } from './AnnotationSettings.ts';
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;
 const pinButtonUi = {
-  root: 'box-border h-(--pin-height) w-max max-w-(--pin-max-width) -translate-1/2 rounded-(--pin-corner-radius) px-2 py-0 text-xs/5 font-normal text-(--ui-primary) [--ui-button-bg:var(--ui-surface)] aria-pressed:text-(--ui-text) data-hovered:text-(--ui-text) focus-visible:outline-offset-[-2px] disabled:opacity-100',
+  root: 'box-border h-(--pin-height) w-max max-w-(--pin-max-width) -translate-1/2 rounded-(--pin-corner-radius) px-2 py-0 text-xs/5 font-normal text-[color:var(--pin-accent,var(--ui-text))] [--ui-button-bg:var(--ui-surface)] [--ui-button-border:var(--pin-accent,var(--ui-border))] focus-visible:outline-offset-[-2px] focus-visible:outline-(--ui-text) disabled:opacity-100',
   content: 'min-w-0',
   label: 'truncate [text-box:initial]',
 };
@@ -345,9 +345,10 @@ onBeforeUnmount(() => {
     <div
       v-for="item in presentation.pins"
       :key="`${presentation.sourceId}:${item.partKey}`"
-      class="absolute top-0 left-0"
+      class="absolute top-0 left-0 data-highlighted:[--pin-accent:var(--ui-primary)]"
       :data-part="item.partKey"
       :data-region="item.regionId"
+      :data-highlighted="hovered === item.partKey || selected === item.partKey || undefined"
       :style="{
         transform: `translate(${item.anchorX}px, ${item.anchorY}px)`,
         zIndex: item.zIndex,
@@ -357,10 +358,10 @@ onBeforeUnmount(() => {
     >
       <svg
         aria-hidden="true"
-        class="absolute top-0 left-0 overflow-visible fill-current stroke-current text-(--ui-primary)"
+        class="absolute top-0 left-0 overflow-visible fill-current stroke-current text-[color:var(--pin-accent,var(--ui-border-strong))]"
         width="1"
         height="1"
-        stroke-width="1.5"
+        stroke-width="1"
       >
         <line x1="0" y1="0" :x2="item.leaderX" :y2="item.leaderY" />
         <circle cx="0" cy="0" r="2.5" />
@@ -378,7 +379,6 @@ onBeforeUnmount(() => {
           :data-part="item.partKey"
           :data-source="presentation.sourceId"
           :style="{ width: `${item.width}px` }"
-          :data-hovered="hovered === item.partKey || undefined"
           :pressed="selected === item.partKey"
           :disabled="!interactive || !item.interactive"
           :title="labels.get(item.partKey) ?? item.partKey"

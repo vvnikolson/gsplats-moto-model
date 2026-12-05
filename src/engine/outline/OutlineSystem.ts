@@ -1,6 +1,6 @@
 import { Color, type Node, type UniformNode } from 'three/webgpu';
 import { max, mix, uniform, vec4 } from 'three/tsl';
-import { createChangeSignal } from '../../shared/changeSignal.ts';
+import { createChangeSignal } from '@/shared/changeSignal';
 import type {
   OutlineControls,
   OutlineKind,
@@ -9,7 +9,7 @@ import type {
   OutlineSnapshot,
   UnsubscribeFn,
 } from '../contracts.ts';
-import { buildCross4, buildPyramidDoG, type OutlineBuilder, type OutlineGraph } from './filters.ts';
+import { buildCross4, buildPyramidDoG, type OutlineBuilder, type OutlineGraph } from './filters';
 
 const parameterDescriptors = Object.freeze({
   cross4: Object.freeze({
@@ -92,7 +92,7 @@ export class OutlineSystem implements OutlineControls {
     selected: 'pyramid-dog',
     cross4: this.#cross4.defaults,
     pyramid: this.#pyramid.defaults,
-    color: '#00ffff',
+    color: '#ff4d00',
     hiddenOpacity: 0.35,
   });
   readonly #color = uniform(new Color(this.#snapshot.color));
