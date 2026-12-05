@@ -22,7 +22,7 @@ import type { AnnotationSettings } from './AnnotationSettings.ts';
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;
 const pinButtonUi = {
-  root: 'box-border h-(--pin-height) w-max max-w-(--pin-max-width) -translate-1/2 rounded-(--pin-corner-radius) px-2 py-0 text-xs/5 font-normal text-[color:var(--pin-accent,var(--ui-text))] [--ui-button-bg:var(--ui-surface)] [--ui-button-border:var(--pin-accent,var(--ui-border))] focus-visible:outline-offset-[-2px] focus-visible:outline-(--ui-text) disabled:opacity-100',
+  root: 'box-border h-(--pin-height) w-max max-w-(--pin-max-width) -translate-1/2 rounded-(--pin-corner-radius) px-2 py-0 font-mono text-[11px]/5 font-normal uppercase text-[color:var(--pin-accent,#b8bdc7)] [--ui-button-bg:rgba(12,13,15,0.9)] [--ui-button-border:var(--pin-accent,var(--ui-border))] focus-visible:outline-offset-[-2px] focus-visible:outline-(--ui-text) disabled:opacity-100',
   content: 'min-w-0',
   label: 'truncate [text-box:initial]',
 };
@@ -50,13 +50,11 @@ interface OverlayProps {
   selected: K | null;
   /** Null or omitted admits every part; each still needs a valid slot. */
   allowedParts?: readonly K[] | null;
-  /** Applies to both depth and occlusion blur. */
-  blurEnabled?: boolean;
   /** Passive labels keep their placement and let pointer input reach the canvas. */
   interactive?: boolean;
 }
 
-const props = withDefaults(defineProps<OverlayProps>(), { blurEnabled: true, interactive: true });
+const props = withDefaults(defineProps<OverlayProps>(), { interactive: true });
 const emit = defineEmits<{
   activate: [key: K];
   hoverChange: [key: K | null];
@@ -92,10 +90,17 @@ const frameInput = computed<AnnotationFrameInput<K>>(() => ({
   sizes: sizes.value,
   selected: props.selected,
   allowedParts: props.allowedParts ?? null,
-  blurEnabled: props.blurEnabled,
   reducedMotion: reducedMotion.value,
 }));
-const labels = computed(() => new Map(props.parts.map((part) => [part.key, part.label])));
+const labels = computed(
+  () =>
+    new Map(
+      props.parts.map((part, index) => [
+        part.key,
+        `${String(index + 1).padStart(2, '0')} ${part.label}`,
+      ]),
+    ),
+);
 
 watch(
   () => (visible.value ? frameInput.value : null),
@@ -339,7 +344,7 @@ onBeforeUnmount(() => {
         disabled
         :data-measure-part="part.key"
       >
-        {{ part.label }}
+        {{ labels.get(part.key) }}
       </Button>
     </div>
     <div
@@ -352,8 +357,6 @@ onBeforeUnmount(() => {
       :style="{
         transform: `translate(${item.anchorX}px, ${item.anchorY}px)`,
         zIndex: item.zIndex,
-        opacity: item.opacity,
-        filter: item.blur > 0 ? `blur(${item.blur}px)` : undefined,
       }"
     >
       <svg
@@ -362,6 +365,7 @@ onBeforeUnmount(() => {
         width="1"
         height="1"
         stroke-width="1"
+        :style="{ opacity: item.leaderOpacity }"
       >
         <line x1="0" y1="0" :x2="item.leaderX" :y2="item.leaderY" />
         <circle cx="0" cy="0" r="2.5" />
@@ -370,6 +374,7 @@ onBeforeUnmount(() => {
         class="absolute top-0 left-0 w-max origin-top-left"
         :style="{
           transform: `translate(${item.offsetX}px, ${item.offsetY}px) scale(${item.scale})`,
+          opacity: item.labelOpacity,
         }"
       >
         <Button

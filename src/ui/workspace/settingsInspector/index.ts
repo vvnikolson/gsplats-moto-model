@@ -27,10 +27,8 @@ const annotationGroups: Readonly<
     ['transitionDuration', 'Transition (ms)'],
   ],
   Optics: [
-    ['depthBlur', 'Depth blur'],
-    ['occlusionBlur', 'Occlusion blur'],
-    ['minOpacity', 'Far opacity'],
-    ['depthScaleStrength', 'Depth shrink'],
+    ['minOpacity', 'Minimum leader opacity'],
+    ['depthScaleStrength', 'Maximum shrink'],
     ['distanceNear', 'Distance start (radii)'],
     ['distanceFar', 'Distance end (radii)'],
   ],

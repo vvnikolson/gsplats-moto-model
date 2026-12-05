@@ -1,5 +1,5 @@
 import { Color, type Node, type UniformNode } from 'three/webgpu';
-import { max, mix, uniform, vec4 } from 'three/tsl';
+import { max, mix, uniform, vec2, vec4 } from 'three/tsl';
 import { createChangeSignal } from '@/shared/changeSignal';
 import type {
   OutlineControls,
@@ -192,11 +192,11 @@ export class OutlineSystem implements OutlineControls {
   /** Builds the initial graph for the latest selection. The pipeline owns the result. */
   readonly build: OutlineBuilder = (source) => this.#builder(this.#snapshot.selected)(source);
 
-  /** Applies the shared style to both channels before merging their coverage. */
+  /** Boosts visible selection while retaining the shared hidden opacity. */
   readonly compose = (color: Node<'vec4'>, graph: OutlineGraph): Node<'vec4'> => {
-    const channels = graph.coverage.mul(mix(this.#hiddenOpacity, 1, graph.visibility)).toVar();
-    // Overlapping channels share the same brightness cap.
-    return mix(color, this.#colorNode, max(channels.x, channels.y));
+    const gains = mix(vec2(this.#hiddenOpacity), vec2(1, 1.25), graph.visibility);
+    const channels = graph.coverage.mul(gains).toVar();
+    return mix(color, this.#colorNode, max(channels.x, channels.y).min(1));
   };
 
   #requireHost(): OutlineHost {

@@ -12,8 +12,8 @@ import { DEFAULT_ANNOTATION_PARAMETERS } from '../src/ui/annotations/AnnotationS
 const manifest = {
   parts: [
     'body.spz',
-    'Case.spz',
     'Crash_bars.spz',
+    'Case.spz',
     'Exhaust_pipe.spz',
     'Rear_brake_pedal.spz',
     'Right_footpeg.spz',
@@ -131,7 +131,6 @@ try {
         sizes,
         selected: 'crash_bars',
         allowedParts: null,
-        blurEnabled: true,
         reducedMotion: false,
       };
       let result,

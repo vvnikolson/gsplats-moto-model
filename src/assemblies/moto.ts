@@ -19,16 +19,16 @@ export const motoAssembly = {
   parts: [
     { key: 'body', url: BODY_URL, interactive: false },
     {
-      key: 'case',
-      url: CASE_URL,
-      interactive: true,
-      viewPreset: { direction: [-0.6, -0.18, 1] },
-    },
-    {
       key: 'crash_bars',
       url: CRASH_BARS_URL,
       interactive: true,
       viewPreset: { direction: [-1, -0.12, -0.35] },
+    },
+    {
+      key: 'case',
+      url: CASE_URL,
+      interactive: true,
+      viewPreset: { direction: [-0.6, -0.18, 1] },
     },
     {
       key: 'exhaust_pipe',

@@ -27,8 +27,6 @@ export interface AnnotationFrameInput<K extends string> {
   readonly selected: K | null;
   /** Null admits all parts; an empty list admits none. Applied before reserving layout slots. */
   readonly allowedParts: readonly K[] | null;
-  /** Applies to both depth and occlusion blur. */
-  readonly blurEnabled: boolean;
   readonly reducedMotion: boolean;
 }
 
@@ -40,8 +38,8 @@ export interface PresentedAnnotation<K extends string> extends SpatialPinGeometr
   readonly offsetY: number;
   readonly leaderX: number;
   readonly leaderY: number;
-  readonly opacity: number;
-  readonly blur: number;
+  readonly leaderOpacity: number;
+  readonly labelOpacity: number;
   readonly zIndex: number;
   readonly interactive: boolean;
 }
@@ -75,7 +73,7 @@ interface PinPlacement {
   readonly state: PlacedPinState;
   readonly geometry: SpatialPinGeometry;
   readonly target: Point2;
-  readonly effect: number;
+  readonly depthEffect: number;
   readonly eligible: boolean;
 }
 
@@ -139,7 +137,7 @@ export class AnnotationPresentation<K extends string> {
 
   /** Idle time is not animation time. Repeated timestamps still apply fresh projections. */
   advance(timeMs: number, input: AnnotationFrameInput<K>): AnnotationPresentationResult<K> {
-    const { snapshot, viewport, parameters: p, selected, allowedParts, blurEnabled } = input;
+    const { snapshot, viewport, parameters: p, selected, allowedParts } = input;
     if (snapshot.sourceId !== this.#sourceId) {
       this.reset();
       this.#sourceId = snapshot.sourceId;
@@ -229,16 +227,17 @@ export class AnnotationPresentation<K extends string> {
       if (Math.abs(region.visibility - visibility) < 0.001) {
         visibility = region.visibility;
       }
-      const effect = Math.max(
+      const depthEffect = Math.max(
         region.depth,
         smoothstep(p.distanceNear, p.distanceFar, region.cameraDistance),
       );
+      const prominence = (1 - depthEffect) * visibility;
       const geometry: SpatialPinGeometry = {
         anchorX: region.u * viewport.width,
         anchorY: region.v * viewport.height,
         width: size.width,
         height: size.height,
-        scale: (1 - p.depthScaleStrength * effect) * (0.9 + 0.1 * visibility),
+        scale: 1 - p.depthScaleStrength * (1 - prominence),
       };
       const eligible = region.visibility >= p.quorumThreshold;
       const destination = eligible
@@ -272,7 +271,7 @@ export class AnnotationPresentation<K extends string> {
       if (placed.phase === 'region-out' && placed.presence === 0) {
         return 'retire';
       }
-      return { state: placed, geometry, target, effect, eligible };
+      return { state: placed, geometry, target, depthEffect, eligible };
     };
 
     // Selected priority changes traversal, not the placement path or output order.
@@ -306,11 +305,13 @@ export class AnnotationPresentation<K extends string> {
         return;
       }
 
-      const { state, geometry, target, effect, eligible } = placement;
+      const { state, geometry, target, depthEffect, eligible } = placement;
       const { visibility } = state;
       const leader = layout.leader(geometry, state.offset);
       layout.reserve(geometry, state.offset);
       const active = size.partKey === selected;
+      const labelOpacity = state.presence * (active ? 1 : visibility);
+      const depthOpacity = p.minOpacity + (1 - p.minOpacity) * (1 - depthEffect);
       drafts[index] = {
         ...geometry,
         partKey: size.partKey,
@@ -319,11 +320,8 @@ export class AnnotationPresentation<K extends string> {
         offsetY: state.offset.y,
         leaderX: leader.x,
         leaderY: leader.y,
-        opacity: state.presence * (active ? 1 : (1 - (1 - p.minOpacity) * effect) * visibility),
-        blur:
-          active || !blurEnabled
-            ? 0
-            : Math.max(p.depthBlur * effect ** 2, p.occlusionBlur * (1 - visibility) ** 2),
+        leaderOpacity: labelOpacity * (active ? 1 : depthOpacity),
+        labelOpacity,
         zIndex: 0,
         interactive:
           eligible &&

@@ -574,7 +574,6 @@ onBeforeUnmount(() => {
         :hovered="highlights.hovered"
         :selected="highlights.selected"
         :allowed-parts="allowedParts"
-        :blur-enabled="mode === 'free' && freeDisplay === 'all'"
         :interactive="mode === 'free'"
         @activate="activateFreePart"
         @hover-change="setHover('annotation', $event)"

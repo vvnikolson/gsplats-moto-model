@@ -5,13 +5,9 @@ import { createChangeSignal } from '../../shared/changeSignal.ts';
 export interface AnnotationParameters extends PinSolverParameters {
   /** Full outgoing/incoming fade duration, in milliseconds; zero resolves immediately. */
   readonly transitionDuration: number;
-  /** Maximum depth/distance blur radius, in CSS pixels. */
-  readonly depthBlur: number;
-  /** Maximum occlusion blur radius, in CSS pixels. */
-  readonly occlusionBlur: number;
-  /** Far opacity before visibility and presence are applied. */
+  /** Minimum leader opacity from distance/depth, before occlusion and presence. */
   readonly minOpacity: number;
-  /** Maximum fractional size reduction from depth/distance. */
+  /** Maximum fractional size reduction from depth and occlusion. */
   readonly depthScaleStrength: number;
   /** Start of distance attenuation, in world assembly radii. */
   readonly distanceNear: number;
@@ -41,9 +37,7 @@ export const ANNOTATION_PARAMETER_DESCRIPTORS: Readonly<
   stickiness: { min: 0, max: 0.9, step: 0.05 },
   radialBias: { min: 0, max: 1, step: 0.05 },
   transitionDuration: { min: 0, max: 250, step: 10 },
-  depthBlur: { min: 0, max: 8, step: 0.1 },
-  occlusionBlur: { min: 0, max: 8, step: 0.1 },
-  minOpacity: { min: 0.1, max: 1, step: 0.05 },
+  minOpacity: { min: 0.45, max: 1, step: 0.01 },
   depthScaleStrength: { min: 0, max: 0.5, step: 0.05 },
   distanceNear: { min: 0.5, max: 20, step: 0.1 },
   distanceFar: { min: 0.5, max: 20, step: 0.1 },
@@ -59,10 +53,8 @@ export const DEFAULT_ANNOTATION_PARAMETERS: Readonly<AnnotationParameters> = Obj
   stickiness: 0.35,
   radialBias: 0.5,
   transitionDuration: 100,
-  depthBlur: 3.5,
-  occlusionBlur: 3.5,
-  minOpacity: 0.4,
-  depthScaleStrength: 0.2,
+  minOpacity: 0.45,
+  depthScaleStrength: 0.1,
   distanceNear: 2,
   distanceFar: 6,
   quorumThreshold: 0.5,
