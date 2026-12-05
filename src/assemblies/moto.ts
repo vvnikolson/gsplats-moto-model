@@ -14,7 +14,7 @@ export const motoNavigationLimits: CameraNavigationLimits = {
   maxPolarAngle: (2 * Math.PI) / 3,
 };
 
-/** The files are already aligned. Only the shared Y-down root needs correction. */
+/** All parts share the SPZ axes and the studio calibration. */
 export const motoAssembly = {
   parts: [
     { key: 'body', url: BODY_URL, interactive: false },
@@ -61,7 +61,17 @@ export const motoAssembly = {
       viewPreset: { direction: [-1, -0.12, 0.2] },
     },
   ],
-  rootTransform: { rotation: [Math.PI, 0, 0] },
+  // The shared rotation flips Y down, then levels the three contacts. Scale uses a 1.55 m wheelbase.
+  rootTransform: {
+    rotation: [-3.10502127, 0.00120707, 0.06598027],
+    position: [0.27667503, -0.0490954, 0.0585035],
+    scale: 0.09716229,
+  },
+  studioContacts: {
+    frontWheel: [-7.5599, -0.21645, -5.71554],
+    rearWheel: [1.81201, -0.37174, 6.94905],
+    sideStand: [0.68935, -0.60004, -1.30164],
+  },
 } as const satisfies AssemblyManifest<string>;
 
 /** Domain names come from the manifest; numeric GPU IDs remain inside the viewer. */

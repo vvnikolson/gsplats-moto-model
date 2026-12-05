@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { AssemblyLoader, SPZGeometrySource } from '../splats/AssemblyLoader.ts';
 import { CameraRig, type CameraNavigationMode } from './CameraRig.ts';
+import { createStudioFloor } from './studioFloor.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
 import { OutlineSystem } from '../outline/OutlineSystem.ts';
@@ -37,6 +38,7 @@ type FrameRequest = 'none' | 'render' | 'update';
 
 /** update includes drawing and observation; sample only refreshes pending visibility scores. */
 type FrameWork = 'update' | 'render' | 'observe' | 'sample';
+type StudioFloor = ReturnType<typeof createStudioFloor>;
 
 const EMPTY_HIGHLIGHTS = Object.freeze({ hovered: null, selected: null });
 const now = () => performance.now();
@@ -47,6 +49,8 @@ export class SplatViewer<K extends string> {
   readonly view: ViewerPort<K>;
   readonly #onError: (error: unknown) => void;
   readonly #scene: THREE.Scene;
+  readonly #studioBackground: THREE.Color;
+  #studioFloor: StudioFloor | null = null;
   #renderer: THREE.WebGPURenderer | null = null;
   readonly #createRenderer: SplatViewerOptions['createRenderer'];
   readonly #loadInspector: SplatViewerOptions['loadInspector'];
@@ -76,6 +80,7 @@ export class SplatViewer<K extends string> {
     // OutlineSystem constructs color uniforms before GPU initialization.
     THREE.ColorManagement.workingColorSpace = THREE.SRGBColorSpace;
     this.#scene = new THREE.Scene();
+    this.#studioBackground = new THREE.Color(0x0c0d0f);
     this.#onError = options.onError ?? console.error;
     this.#createRenderer = options.createRenderer;
     this.#loadInspector = options.loadInspector;
@@ -376,6 +381,14 @@ export class SplatViewer<K extends string> {
     signal: AbortSignal,
     initialPose?: CameraPose,
   ): Promise<AssemblyLoadResult<K>> {
+    const contacts = manifest.studioContacts;
+    const studioContacts =
+      contacts &&
+      ([
+        new THREE.Vector3(...contacts.frontWheel),
+        new THREE.Vector3(...contacts.rearWheel),
+        new THREE.Vector3(...contacts.sideStand),
+      ] as const);
     // Initialization and I/O may finish in either order. Both must settle before cleanup.
     const [initialization, compilation] = await Promise.allSettled([
       this.init(),
@@ -400,15 +413,29 @@ export class SplatViewer<K extends string> {
 
     let bounds: THREE.Sphere;
     let nextHighlights: HighlightState<K>;
+    let floor: StudioFloor | null = null;
     try {
-      await this.#pipeline!.prepare(candidate.object, signal);
+      let preparation: THREE.Object3D = candidate.object;
+      if (studioContacts) {
+        for (const point of studioContacts) {
+          point.applyMatrix4(candidate.object.matrixWorld);
+        }
+        floor = createStudioFloor(studioContacts, this.#studioBackground);
+        // Compile both draws together. The live scene keeps its floor until commit.
+        preparation = new THREE.Group().add(candidate.object, floor);
+      }
+      await this.#pipeline!.prepare(preparation, signal);
       signal.throwIfAborted();
       bounds = candidate.getWorldBounds();
       // Preload highlights belong to the first scene. Live highlights belong to the current scene.
       nextHighlights = this.#assembly === null ? this.#highlights : EMPTY_HIGHLIGHTS;
       candidate.setHighlightedParts(nextHighlights);
     } catch (error: unknown) {
-      candidate.dispose();
+      try {
+        candidate.dispose();
+      } finally {
+        this.#disposeStudioFloor(floor);
+      }
       throw error;
     }
 
@@ -421,7 +448,13 @@ export class SplatViewer<K extends string> {
       ...this.#cameraView(),
     });
     const previous = this.#assembly;
+    const previousFloor = this.#studioFloor;
     this.#scene.add(candidate.object);
+    if (floor) {
+      this.#scene.add(floor);
+    }
+    this.#scene.background = floor ? this.#studioBackground : null;
+    this.#studioFloor = floor;
     this.#assembly = candidate;
     this.#highlights = nextHighlights;
     this.#annotations.setTarget({
@@ -430,13 +463,28 @@ export class SplatViewer<K extends string> {
       preparePick: candidate.preparePick,
     });
     try {
-      previous?.dispose();
+      try {
+        previous?.dispose();
+      } finally {
+        this.#disposeStudioFloor(previousFloor);
+      }
     } catch (error: unknown) {
       this.#onError(error);
     }
     this.#notifyView('assembly');
     this.#invalidate();
     return result;
+  }
+
+  #disposeStudioFloor(floor: StudioFloor | null): void {
+    if (floor) {
+      floor.removeFromParent();
+      try {
+        floor.geometry.dispose();
+      } finally {
+        floor.material.dispose();
+      }
+    }
   }
 
   #setViewport({ width, height, pixelRatio }: RenderViewport): void {
@@ -608,6 +656,12 @@ export class SplatViewer<K extends string> {
       errors.push(error);
     }
     this.#assembly = null;
+    try {
+      this.#disposeStudioFloor(this.#studioFloor);
+    } catch (error: unknown) {
+      errors.push(error);
+    }
+    this.#studioFloor = null;
     try {
       await this.#pipeline?.dispose();
     } catch (error: unknown) {

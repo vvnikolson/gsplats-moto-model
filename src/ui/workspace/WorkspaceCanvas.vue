@@ -1,4 +1,5 @@
 <script setup vapor lang="ts" generic="K extends string">
+import { Button, ButtonGroup, Card, Message } from 'vael-ui/vapor';
 import {
   computed,
   onBeforeUnmount,
@@ -56,6 +57,7 @@ const displayModes = [
 ] as const;
 const NO_HOVER = Object.freeze({ scene: null, annotation: null });
 const EMPTY_PARTS = Object.freeze([]);
+const CAMERA_LINK_VERSION = 'v2';
 
 /** Loading and failure may retain a working scene; a ready state always has one. */
 type WorkspaceState = { readonly mode: ViewMode; readonly freeDisplay: FreeDisplay } & (
@@ -84,14 +86,18 @@ function sameCameraPose(a: CameraPose, b: CameraPose): boolean {
   );
 }
 
-/** Decode syntax only. The camera owner decides whether the numbers form a valid pose. */
+/** Decode studio coordinates. The camera owner validates the resulting pose. */
 function parseCameraPose(raw: string | null): CameraPose | undefined {
   if (raw === null) {
     return undefined;
   }
-  const fields = raw.split(',');
+  const [version, ...fields] = raw.split(',');
   const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
-  if (fields.length !== 6 || !fields.every((field) => decimal.test(field))) {
+  if (
+    version !== CAMERA_LINK_VERSION ||
+    fields.length !== 6 ||
+    !fields.every((field) => decimal.test(field))
+  ) {
     return undefined;
   }
   const [x, y, z, azimuth, polar, distance] = fields.map(Number) as [
@@ -107,18 +113,21 @@ function parseCameraPose(raw: string | null): CameraPose | undefined {
 
 function formatCameraPose(pose: CameraPose): string {
   const { target, azimuth, polar, distance } = pose;
-  return [target.x, target.y, target.z, azimuth, polar, distance].map(String).join(',');
+  return [CAMERA_LINK_VERSION, target.x, target.y, target.z, azimuth, polar, distance].join(',');
 }
 
 /** Coordinates come from the committed transform; the UI only rounds their text. */
-function cameraText({ cameraPose: pose, cameraPosition: position }: CameraCoordinates): string {
+function cameraText(
+  { cameraPose: pose, cameraPosition: position }: CameraCoordinates,
+  distanceUnit: 'm' | 'world units',
+): string {
   const xyz = (point: { readonly x: number; readonly y: number; readonly z: number }): string =>
     [point.x, point.y, point.z].map((value) => value.toFixed(3)).join(', ');
   return (
     `position: ${xyz(position)}\n` +
     `target:   ${xyz(pose.target)}\n` +
     `azimuth: ${pose.azimuth.toFixed(3)} rad · polar: ${pose.polar.toFixed(3)} rad\n` +
-    `distance: ${pose.distance.toFixed(3)} world units`
+    `distance: ${pose.distance.toFixed(3)} ${distanceUnit}`
   );
 }
 const container = useTemplateRef<HTMLElement>('container');
@@ -186,7 +195,7 @@ const cameraReady = computed(() => scene.value !== null);
 const cameraDisplay = computed(() => {
   const camera = cameraView.value;
   return camera
-    ? cameraText(camera)
+    ? cameraText(camera, scene.value?.manifest.studioContacts ? 'm' : 'world units')
     : loadError.value
       ? 'Camera unavailable: model loading failed.'
       : 'Loading camera…';
@@ -537,25 +546,25 @@ onBeforeUnmount(() => {
 
 <template>
   <main
-    class="workspace"
+    class="relative flex h-dvh w-full"
     :data-view-mode="mode"
     :data-display-mode="mode === 'free' ? freeDisplay : null"
   >
     <div
       ref="container"
-      class="viewer"
-      :style="{ cursor: highlights.hovered ? 'pointer' : 'grab' }"
+      class="relative min-h-0 w-full flex-1"
+      :class="highlights.hovered ? 'cursor-pointer' : 'cursor-grab'"
       :data-hovered-part="highlights.hovered"
       :data-selected-part="highlights.selected"
     >
-      <canvas ref="canvas" class="viewer-canvas"></canvas>
-      <p v-if="loadError" class="viewer-error" role="alert">
+      <canvas ref="canvas" class="block size-full touch-none"></canvas>
+      <Message v-if="loadError" variant="error" class="absolute inset-x-4 top-4 z-4">
         {{
           scene
             ? 'Could not load replacement; showing previous model.'
             : 'Could not load the model.'
         }}
-      </p>
+      </Message>
       <AnnotationsOverlay
         v-if="annotationsEnabled"
         :snapshot="snapshot"
@@ -573,200 +582,98 @@ onBeforeUnmount(() => {
       <section
         v-show="annotationsEnabled"
         ref="cameraPanel"
-        class="camera-hud"
+        class="absolute right-3 bottom-3 z-3 max-w-[calc(100%-1.5rem)] cursor-auto text-left select-text"
         aria-label="Camera pose"
       >
-        <output aria-label="Camera coordinates" aria-live="off">{{ cameraDisplay }}</output>
-        <button type="button" :disabled="!cameraReady" @click="saveCameraLink">
-          Save camera link
-        </button>
-        <span role="status">{{ cameraLinkStatus }}</span>
+        <Card
+          :ui="{
+            root: 'border-(--ui-border)',
+            body: 'grid gap-1.5 p-2.5 font-mono text-[11px]/normal',
+          }"
+        >
+          <output
+            class="wrap-anywhere whitespace-pre-wrap"
+            aria-label="Camera coordinates"
+            aria-live="off"
+          >
+            {{ cameraDisplay }}
+          </output>
+          <Button
+            variant="outline"
+            class="justify-self-start text-[11px]"
+            :disabled="!cameraReady"
+            @click="saveCameraLink"
+          >
+            Save camera link
+          </Button>
+          <span class="empty:hidden" role="status">{{ cameraLinkStatus }}</span>
+        </Card>
       </section>
     </div>
-    <section ref="modePanel" class="display-modes">
-      <div class="view-modes" role="group" aria-label="View mode">
-        <button
+    <section
+      ref="modePanel"
+      class="absolute top-3 right-3 z-3 grid max-w-[calc(50%-1.125rem)] gap-2"
+    >
+      <ButtonGroup
+        :model-value="mode"
+        :allow-empty="false"
+        aria-label="View mode"
+        @update:model-value="
+          ($event === 'free' || $event === 'parts') && setDisplay($event, freeDisplay)
+        "
+      >
+        <Button
           v-for="item in viewModes"
           :key="item.value"
-          type="button"
+          :value="item.value"
           :data-mode="item.value"
-          :aria-pressed="mode === item.value"
-          @click="setDisplay(item.value, freeDisplay)"
+          variant="secondary"
+          class="min-w-0 flex-1 px-1.5 font-mono text-xs aria-pressed:text-(--ui-primary)"
         >
           {{ item.label }}
-        </button>
-      </div>
-      <div v-if="mode === 'free'" class="free-modes" role="group" aria-label="Annotation display">
-        <button
+        </Button>
+      </ButtonGroup>
+      <ButtonGroup
+        v-if="mode === 'free'"
+        :model-value="freeDisplay"
+        :allow-empty="false"
+        orientation="vertical"
+        aria-label="Annotation display"
+        @update:model-value="
+          ($event === 'clean' || $event === 'contextual' || $event === 'all') &&
+          setDisplay('free', $event)
+        "
+      >
+        <Button
           v-for="item in displayModes"
           :key="item.value"
-          type="button"
+          :value="item.value"
           :data-mode="item.value"
-          :aria-pressed="freeDisplay === item.value"
-          @click="setDisplay('free', item.value)"
+          variant="secondary"
+          class="h-auto min-h-7 justify-start px-2 py-1.5 text-left font-mono text-xs aria-pressed:text-(--ui-primary)"
         >
           {{ item.label }}
-        </button>
-      </div>
+        </Button>
+      </ButtonGroup>
     </section>
     <nav
       v-show="mode === 'parts' && interactiveParts.length > 0"
       ref="partsPanel"
-      class="parts"
+      class="absolute top-3 left-3 z-3 flex max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] flex-col gap-1 overflow-auto max-[600px]:max-h-[calc(50%-1.125rem)] max-[600px]:max-w-[calc(50%-1.125rem)]"
       aria-label="Motorcycle parts"
     >
-      <button
+      <Button
         v-for="part in interactiveParts"
         :key="`${scene?.sourceId}:${part.key}`"
-        type="button"
+        variant="outline"
+        class="h-auto min-h-7 shrink-0 justify-start px-2.5 py-1.5 text-left font-mono text-xs [--ui-button-bg:var(--ui-surface)] hover:[--ui-button-bg:var(--ui-muted)] aria-pressed:text-(--ui-primary) aria-pressed:[--ui-button-border:var(--ui-primary)] focus-visible:outline-offset-[-2px]"
         :data-part="part.key"
         :data-source="scene?.sourceId"
-        :aria-pressed="highlights.selected === part.key"
-        @click="activateListPart(part.key, $event)"
+        :pressed="highlights.selected === part.key"
+        @click.prevent="activateListPart(part.key, $event)"
       >
         {{ part.label }}
-      </button>
+      </Button>
     </nav>
   </main>
 </template>
-
-<style scoped>
-.workspace {
-  position: relative;
-  display: flex;
-  width: 100%;
-  height: 100dvh;
-}
-
-.parts {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: calc(100% - 24px);
-  max-width: calc(100% - 24px);
-  overflow: auto;
-}
-
-.display-modes {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 3;
-  display: grid;
-  gap: 8px;
-  max-width: calc(50% - 18px);
-}
-
-.view-modes,
-.free-modes {
-  display: grid;
-  gap: 4px;
-}
-
-.view-modes {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.parts button,
-.display-modes button {
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg);
-  color: var(--text-h);
-  font: 12px/1.4 var(--mono);
-  text-align: left;
-  cursor: pointer;
-}
-
-.parts button[aria-pressed='true'],
-.display-modes button[aria-pressed='true'] {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.parts button:focus-visible,
-.display-modes button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-@media (max-width: 600px) {
-  .parts {
-    max-width: calc(50% - 18px);
-    max-height: calc(50% - 18px);
-  }
-}
-
-.viewer {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-}
-.viewer-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  touch-action: none;
-}
-.viewer-error {
-  position: absolute;
-  inset: 1rem;
-  z-index: 4;
-  height: fit-content;
-  padding: 1rem;
-  background: var(--bg);
-  color: var(--text-h);
-}
-
-.camera-hud {
-  box-sizing: border-box;
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  z-index: 3;
-  display: grid;
-  gap: 6px;
-  max-width: calc(100% - 24px);
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg);
-  color: var(--text-h);
-  font: 11px/1.5 var(--mono);
-  text-align: left;
-  user-select: text;
-}
-
-.camera-hud output {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.camera-hud button {
-  justify-self: start;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg);
-  color: var(--text-h);
-  font: inherit;
-  cursor: pointer;
-}
-
-.camera-hud button:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-.camera-hud button:focus-visible {
-  outline: 2px solid var(--accent);
-}
-.camera-hud span:empty {
-  display: none;
-}
-</style>

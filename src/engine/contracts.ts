@@ -78,10 +78,19 @@ export interface AssemblyTransform {
   readonly scale?: number;
 }
 
+/** Three support points in SPZ coordinates. The root transform places them on the studio floor. */
+export interface StudioContacts {
+  readonly frontWheel: readonly [number, number, number];
+  readonly rearWheel: readonly [number, number, number];
+  readonly sideStand: readonly [number, number, number];
+}
+
 /** Nonempty assembly and its shared transform, snapshotted before downloads. */
 export interface AssemblyManifest<K extends string> {
   readonly parts: readonly [PartDescriptor<K>, ...PartDescriptor<K>[]];
   readonly rootTransform: AssemblyTransform;
+  /** Opts into a studio floor. The transformed contacts must lie on y = 0 in meters. */
+  readonly studioContacts?: StudioContacts;
 }
 
 /** Current hover and selection. Both update together; null clears a field. */

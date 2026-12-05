@@ -1,12 +1,14 @@
 import { fileURLToPath, URL } from 'node:url';
 
+import tailwindcss from '@tailwindcss/vite';
 import vue from '@vitejs/plugin-vue';
-import { defineConfig } from 'vite-plus';
+import { defineConfig, type PluginOption } from 'vite-plus';
 import vueDevTools from 'vite-plugin-vue-devtools';
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
-  plugins: mode === 'test' ? [vue()] : [vue(), vueDevTools()],
+  // Vite+ and the plugins resolve their types from different Vite packages.
+  plugins: [vue(), tailwindcss(), mode !== 'test' && vueDevTools()] as unknown as PluginOption[],
   lint: {
     plugins: ['typescript', 'unicorn', 'oxc', 'vue'],
     categories: {

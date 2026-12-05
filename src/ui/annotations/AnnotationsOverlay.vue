@@ -1,4 +1,5 @@
 <script setup vapor lang="ts" generic="K extends string">
+import { Button } from 'vael-ui/vapor';
 import {
   computed,
   onBeforeUnmount,
@@ -20,6 +21,11 @@ import type { AnnotationSettings } from './AnnotationSettings.ts';
 
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;
+const pinButtonUi = {
+  root: 'box-border h-(--pin-height) w-max max-w-(--pin-max-width) -translate-1/2 rounded-(--pin-corner-radius) px-2 py-0 text-xs/5 font-normal text-(--ui-primary) [--ui-button-bg:var(--ui-surface)] aria-pressed:text-(--ui-text) data-hovered:text-(--ui-text) focus-visible:outline-offset-[-2px] disabled:opacity-100',
+  content: 'min-w-0',
+  label: 'truncate [text-box:initial]',
+};
 
 /** Application-owned text and identity, in manifest order. */
 interface AnnotationLabel {
@@ -30,7 +36,7 @@ interface AnnotationLabel {
 /** One stable ref and its current measurement button. */
 interface LabelRegistration {
   button: HTMLButtonElement | null;
-  readonly ref: (value: unknown) => void;
+  readonly ref: (control: unknown) => void;
 }
 
 /** Scene inputs and interaction state for this overlay. */
@@ -118,11 +124,12 @@ function measureLabel(key: K): LabelRegistration['ref'] {
   }
   const registration: LabelRegistration = {
     button: null,
-    ref(value) {
+    ref(control) {
       if (lifetime.signal.aborted || registrations.get(key) !== registration) {
         return;
       }
-      const button = value instanceof HTMLButtonElement ? value : null;
+      const element = control && typeof control === 'object' && 'el' in control ? control.el : null;
+      const button = element instanceof HTMLButtonElement ? element : null;
       const previous = registration.button;
       if (previous && previous === button) {
         return;
@@ -312,7 +319,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="overlay"
-    class="part-annotations"
+    class="pointer-events-none absolute inset-0 isolate z-2 overflow-hidden"
     role="group"
     aria-label="Part annotations"
     :style="{
@@ -322,23 +329,23 @@ onBeforeUnmount(() => {
     }"
   >
     <!-- Real buttons keep text defaults and font metrics identical to the displayed labels. -->
-    <div class="pin-measurements" aria-hidden="true" inert>
-      <button
-        type="button"
-        disabled
+    <div class="invisible absolute" aria-hidden="true" inert>
+      <Button
         v-for="part in parts"
         :key="part.key"
         :ref="measureLabel(part.key)"
-        class="part-annotation"
+        variant="ghost"
+        :ui="pinButtonUi"
+        disabled
         :data-measure-part="part.key"
       >
         {{ part.label }}
-      </button>
+      </Button>
     </div>
     <div
       v-for="item in presentation.pins"
       :key="`${presentation.sourceId}:${item.partKey}`"
-      class="spatial-pin"
+      class="absolute top-0 left-0"
       :data-part="item.partKey"
       :data-region="item.regionId"
       :style="{
@@ -348,98 +355,40 @@ onBeforeUnmount(() => {
         filter: item.blur > 0 ? `blur(${item.blur}px)` : undefined,
       }"
     >
-      <svg aria-hidden="true" class="pin-leader" width="1" height="1">
+      <svg
+        aria-hidden="true"
+        class="absolute top-0 left-0 overflow-visible fill-current stroke-current text-(--ui-primary)"
+        width="1"
+        height="1"
+        stroke-width="1.5"
+      >
         <line x1="0" y1="0" :x2="item.leaderX" :y2="item.leaderY" />
         <circle cx="0" cy="0" r="2.5" />
       </svg>
       <div
-        class="pin-offset"
+        class="absolute top-0 left-0 w-max origin-top-left"
         :style="{
           transform: `translate(${item.offsetX}px, ${item.offsetY}px) scale(${item.scale})`,
         }"
       >
-        <button
-          type="button"
-          class="part-annotation"
+        <Button
+          variant="ghost"
+          :ui="pinButtonUi"
+          class="pointer-events-auto disabled:pointer-events-none"
           :data-part="item.partKey"
           :data-source="presentation.sourceId"
           :style="{ width: `${item.width}px` }"
-          :class="{ 'is-hovered': hovered === item.partKey }"
-          :aria-pressed="selected === item.partKey"
+          :data-hovered="hovered === item.partKey || undefined"
+          :pressed="selected === item.partKey"
           :disabled="!interactive || !item.interactive"
           :title="labels.get(item.partKey) ?? item.partKey"
           @pointerenter="isInteractive($event, item.partKey) && setHovered(item.partKey)"
           @pointerleave="leave($event, item.partKey)"
-          @click="isInteractive($event, item.partKey) && emit('activate', item.partKey)"
+          @click.prevent="isInteractive($event, item.partKey) && emit('activate', item.partKey)"
         >
           {{ labels.get(item.partKey) ?? item.partKey }}
-        </button>
+        </Button>
       </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.part-annotations {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  overflow: hidden;
-  isolation: isolate;
-  pointer-events: none;
-}
-.pin-measurements {
-  position: absolute;
-  visibility: hidden;
-}
-.spatial-pin,
-.pin-leader,
-.pin-offset {
-  position: absolute;
-  top: 0;
-  left: 0;
-}
-.pin-leader {
-  overflow: visible;
-  fill: var(--accent);
-  stroke: var(--accent);
-  stroke-width: 1.5;
-}
-.pin-offset {
-  width: max-content;
-  transform-origin: 0 0;
-}
-.part-annotation {
-  display: block;
-  box-sizing: border-box;
-  width: max-content;
-  max-width: var(--pin-max-width);
-  height: var(--pin-height);
-  padding: 5px 8px;
-  border: 0;
-  border-radius: var(--pin-corner-radius);
-  background: var(--bg);
-  color: var(--accent);
-  font: 12px/20px var(--sans);
-  text-align: center;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-}
-button.part-annotation {
-  cursor: pointer;
-  pointer-events: auto;
-  transform: translate(-50%, -50%);
-}
-.part-annotation:disabled {
-  pointer-events: none;
-}
-.part-annotation.is-hovered,
-.part-annotation[aria-pressed='true'] {
-  color: var(--text-h);
-}
-.part-annotation:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-</style>
