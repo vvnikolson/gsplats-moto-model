@@ -14,27 +14,26 @@ import type {
   AssemblyManifest,
   CameraNavigationLimits,
   CameraPose,
-  CameraView,
   HighlightState,
 } from '@/engine/contracts.ts';
 import { AnnotationSettings } from '../annotations/AnnotationSettings.ts';
 import AnnotationsOverlay from '../annotations/AnnotationsOverlay.vue';
+import {
+  cameraText,
+  formatCameraPose,
+  parseCameraPose,
+  sameCameraPose,
+  type CameraCoordinates,
+} from './cameraLink.ts';
 import { CanvasViewer } from './CanvasViewer.ts';
+import DamageZoneList, { type DamageZone } from './DamageZoneList.vue';
 import { bindSettingsInspector } from './settingsInspectorActivation.ts';
 import { useHudViewport } from './useHudViewport.ts';
-
-/** One named inspection zone. Its report may be filled after the scan lands. */
-interface DamageZone {
-  readonly key: K;
-  readonly label: string;
-  readonly status: string | null;
-  readonly description: string | null;
-}
 
 const props = defineProps<{
   manifest: AssemblyManifest<K>;
   /** Zones are ordered for the HUD and belong to this manifest. */
-  zones: readonly DamageZone[];
+  zones: readonly DamageZone<K>[];
   navigationLimits?: CameraNavigationLimits;
 }>();
 
@@ -42,85 +41,26 @@ const props = defineProps<{
 interface SceneView {
   readonly sourceId: string;
   readonly manifest: AssemblyManifest<K>;
-  readonly zones: readonly DamageZone[];
+  readonly zones: readonly DamageZone<K>[];
   readonly annotations: AnnotationSnapshot<K>;
   readonly focusedPart: K | null;
   readonly returnPose: CameraPose | null;
 }
 
 const NO_HOVER = { scene: null, pin: null, row: null, keyboard: null } as const;
-const EMPTY_ZONES: readonly DamageZone[] = Object.freeze([]);
-const CAMERA_LINK_VERSION = 'v2';
+const EMPTY_ZONES: readonly DamageZone<K>[] = Object.freeze([]);
 const COMPACT_QUERY = '(width < 640px)';
 
-/** Clipboard feedback is valid for one displayed pose. */
-interface CameraStatus {
-  readonly pose: CameraPose;
+/** Clipboard feedback follows the selected part key or the exact overview pose. */
+interface LinkStatus {
+  readonly view: K | CameraPose;
   readonly message: string;
 }
 
-/** The committed orbit and actual position shown in the HUD. */
-type CameraCoordinates = Pick<CameraView, 'cameraPose' | 'cameraPosition'>;
-
-function sameCameraPose(a: CameraPose, b: CameraPose): boolean {
-  return (
-    a.target.x === b.target.x &&
-    a.target.y === b.target.y &&
-    a.target.z === b.target.z &&
-    a.azimuth === b.azimuth &&
-    a.polar === b.polar &&
-    a.distance === b.distance
-  );
-}
-
-/** Decode studio coordinates. The camera owner validates the resulting pose. */
-function parseCameraPose(raw: string | null): CameraPose | undefined {
-  if (raw === null) {
-    return undefined;
-  }
-  const [version, ...fields] = raw.split(',');
-  const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
-  if (
-    version !== CAMERA_LINK_VERSION ||
-    fields.length !== 6 ||
-    !fields.every((field) => decimal.test(field))
-  ) {
-    return undefined;
-  }
-  const [x, y, z, azimuth, polar, distance] = fields.map(Number) as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
-  return { target: { x, y, z }, azimuth, polar, distance };
-}
-
-function formatCameraPose(pose: CameraPose): string {
-  const { target, azimuth, polar, distance } = pose;
-  return [CAMERA_LINK_VERSION, target.x, target.y, target.z, azimuth, polar, distance].join(',');
-}
-
-/** Coordinates come from the committed transform; the UI only rounds their text. */
-function cameraText(
-  { cameraPose: pose, cameraPosition: position }: CameraCoordinates,
-  distanceUnit: 'm' | 'world units',
-): string {
-  const xyz = (point: { readonly x: number; readonly y: number; readonly z: number }): string =>
-    [point.x, point.y, point.z].map((value) => value.toFixed(3)).join(', ');
-  return (
-    `position: ${xyz(position)}\n` +
-    `target:   ${xyz(pose.target)}\n` +
-    `azimuth: ${pose.azimuth.toFixed(3)} rad · polar: ${pose.polar.toFixed(3)} rad\n` +
-    `distance: ${pose.distance.toFixed(3)} ${distanceUnit}`
-  );
-}
 const container = useTemplateRef<HTMLElement>('container');
 const canvas = useTemplateRef<HTMLCanvasElement>('canvas');
 const header = useTemplateRef<HTMLElement>('header');
-const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
+const zoneList = useTemplateRef<{ readonly el: HTMLElement | null }>('zoneList');
 const cameraPanel = useTemplateRef<HTMLElement>('cameraPanel');
 const annotationSettings = new AnnotationSettings();
 const scene = shallowRef<SceneView | null>(null);
@@ -130,13 +70,14 @@ const compact = shallowRef(false);
 const zonesOpen = shallowRef(false);
 const hover = shallowRef<Readonly<Record<keyof typeof NO_HOVER, K | null>>>(NO_HOVER);
 const cameraView = shallowRef<CameraCoordinates | null>(null);
-const cameraStatus = shallowRef<CameraStatus | null>(null);
+const linkStatus = shallowRef<LinkStatus | null>(null);
 let viewer: CanvasViewer<K> | null = null;
 let inspector: ReturnType<typeof bindSettingsInspector> | undefined;
 let stopAnnotations: (() => void) | undefined;
 let cleanup: (() => void) | undefined;
 let copyGeneration = 0;
 
+const partsPanel = computed(() => zoneList.value?.el ?? null);
 const activeZones = computed(() => scene.value?.zones ?? EMPTY_ZONES);
 const snapshot = computed(() => scene.value?.annotations ?? EMPTY_ANNOTATION_SNAPSHOT);
 const selected = computed(() => scene.value?.focusedPart ?? null);
@@ -184,9 +125,11 @@ function setHover(source: keyof typeof NO_HOVER, key: K | null): void {
   publishHighlights();
 }
 
-function previewRow(event: FocusEvent, key: K): void {
-  if (event.currentTarget instanceof HTMLElement && event.currentTarget.matches(':focus-visible')) {
-    setHover('keyboard', key);
+function previewRow(event: FocusEvent): void {
+  const row = event.target;
+  if (row instanceof HTMLButtonElement && row.matches(':focus-visible')) {
+    const zone = activeZones.value.find(({ key }) => key === row.dataset.zone);
+    setHover('keyboard', zone?.key ?? null);
   }
 }
 
@@ -244,14 +187,19 @@ function toggleHud(): void {
   }
 }
 
-function selectPart(key: K, event?: MouseEvent): void {
+function selectListedPart(key: K): void {
+  // A scene can commit before Vue updates the rows from its previous source.
+  if (partsPanel.value?.dataset.source === scene.value?.sourceId) {
+    selectPart(key);
+  }
+}
+
+function selectPart(key: K): void {
   const current = scene.value;
   if (
     !viewer ||
     !current ||
-    !hudVisible.value ||
     key === current.focusedPart ||
-    (event && (event.currentTarget as HTMLElement).dataset.source !== current.sourceId) ||
     !current.zones.some((zone) => zone.key === key)
   ) {
     return;
@@ -262,6 +210,7 @@ function selectPart(key: K, event?: MouseEvent): void {
   const focusedPart = viewer.view.focusPart(key);
   if (focusedPart === key) {
     scene.value = { ...current, focusedPart, returnPose };
+    clearLinkStatus();
     publishHighlights();
   }
 }
@@ -285,6 +234,7 @@ function flyFromSelection(pose?: CameraPose): void {
   }
   viewer.view.flyToCameraPose(pose);
   scene.value = { ...current, focusedPart: null, returnPose: null };
+  clearLinkStatus();
   hover.value = { ...hover.value, scene: null, pin: null };
   publishHighlights();
 }
@@ -332,25 +282,35 @@ function onShortcut(event: KeyboardEvent): void {
   }
 }
 
-function clearCameraLink(): void {
-  cameraStatus.value = null;
+function clearLinkStatus(): void {
+  linkStatus.value = null;
   copyGeneration++;
 }
 
-async function saveCameraLink(): Promise<void> {
+function sameLinkedView(a: K | CameraPose, b: K | CameraPose): boolean {
+  return typeof a === 'string' || typeof b === 'string' ? a === b : sameCameraPose(a, b);
+}
+
+async function saveViewLink(): Promise<void> {
   const instance = viewer;
   if (!instance || !scene.value) {
     return;
   }
-  const pose = instance.view.getCameraPose();
+  const view = selected.value ?? instance.view.getCameraPose();
   const generation = ++copyGeneration;
-  cameraStatus.value = { pose, message: '' };
+  linkStatus.value = { view, message: '' };
   const url = new URL(window.location.href);
-  url.searchParams.set('cam', formatCameraPose(pose));
+  if (typeof view === 'string') {
+    url.searchParams.delete('cam');
+    url.searchParams.set('part', view);
+  } else {
+    url.searchParams.delete('part');
+    url.searchParams.set('cam', formatCameraPose(view));
+  }
   try {
     window.history.replaceState(window.history.state, '', url);
   } catch {
-    cameraStatus.value = { pose, message: 'Could not save the link.' };
+    linkStatus.value = { view, message: 'Could not save the link.' };
     return;
   }
   let message: string;
@@ -364,9 +324,9 @@ async function saveCameraLink(): Promise<void> {
   if (
     viewer === instance &&
     copyGeneration === generation &&
-    sameCameraPose(pose, instance.view.getCameraPose())
+    sameLinkedView(view, selected.value ?? instance.view.getCameraPose())
   ) {
-    cameraStatus.value = { pose, message };
+    linkStatus.value = { view, message };
   }
 }
 
@@ -410,9 +370,7 @@ onMounted(() => {
   syncCompact();
   media.addEventListener('change', syncCompact, { signal: lifetime.signal });
   document.addEventListener('keydown', onShortcut, { signal: lifetime.signal });
-  const params = new URL(window.location.href).searchParams.getAll('cam');
-  let initialPose = params.length === 1 ? parseCameraPose(params[0]!) : undefined;
-  let invalidLink = params.length > 0 && !initialPose;
+  let initialParams: URLSearchParams | undefined = new URLSearchParams(window.location.search);
 
   const stopFrame = instance.view.onFrame((frame) => {
     if (!scene.value) {
@@ -423,8 +381,11 @@ onMounted(() => {
       scene.value = { ...scene.value, focusedPart: frame.focusedPart, returnPose: null };
       publishHighlights();
     }
-    if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
-      clearCameraLink();
+    if (
+      linkStatus.value &&
+      !sameLinkedView(linkStatus.value.view, frame.focusedPart ?? frame.cameraPose)
+    ) {
+      clearLinkStatus();
     }
   });
   const stopZones = watch(
@@ -444,32 +405,52 @@ onMounted(() => {
         cancelled = true;
       });
       loadError.value = false;
+      const partParams = initialParams?.getAll('part') ?? [];
+      // Part links use the standard focus shot, even if a camera pose was also supplied.
+      const camParams = partParams.length === 0 ? (initialParams?.getAll('cam') ?? []) : [];
+      const initialPose = camParams.length === 1 ? parseCameraPose(camParams[0]!) : undefined;
       try {
         const loaded = await instance.view.loadAssembly(manifest, initialPose);
         if (cancelled) {
           return;
         }
         // Keep the new source and its numbered catalog in the same commit.
+        const zones = catalogFor(manifest);
         cameraView.value = loaded;
         hover.value = NO_HOVER;
         scene.value = {
           sourceId: loaded.sourceId,
           manifest,
-          zones: catalogFor(manifest),
+          zones,
           annotations: EMPTY_ANNOTATION_SNAPSHOT,
           focusedPart: loaded.focusedPart,
           returnPose: null,
         };
-        publishHighlights();
-        clearCameraLink();
-        if (invalidLink || loaded.cameraRestore === 'invalid-pose') {
-          cameraStatus.value = {
-            pose: loaded.cameraPose,
+        initialParams = undefined;
+        clearLinkStatus();
+        // Resolve the key in the committed catalog so linked and clicked parts use the same flow.
+        const initialZone =
+          partParams.length === 1 ? zones.find(({ key }) => key === partParams[0]) : undefined;
+        if (initialZone) {
+          selectPart(initialZone.key);
+        }
+        if (selected.value === null) {
+          publishHighlights();
+        }
+        if (partParams.length > 0 && selected.value === null) {
+          linkStatus.value = {
+            view: loaded.cameraPose,
+            message: 'Invalid part link. Showing overview.',
+          };
+        } else if (
+          (camParams.length > 0 && !initialPose) ||
+          loaded.cameraRestore === 'invalid-pose'
+        ) {
+          linkStatus.value = {
+            view: loaded.cameraPose,
             message: 'Invalid camera link; showing overview.',
           };
         }
-        initialPose = undefined;
-        invalidLink = false;
       } catch (error: unknown) {
         if (!cancelled && !(error instanceof Error && error.name === 'AbortError')) {
           loadError.value = true;
@@ -489,7 +470,7 @@ onMounted(() => {
 });
 
 /** The loaded manifest determines which catalog entries can interact with this scene. */
-function catalogFor(manifest: AssemblyManifest<K>): readonly DamageZone[] {
+function catalogFor(manifest: AssemblyManifest<K>): readonly DamageZone<K>[] {
   const keys = new Set(manifest.parts.filter((part) => part.interactive).map((part) => part.key));
   return props.zones.filter(({ key }) => keys.has(key)).map((zone) => ({ ...zone }));
 }
@@ -500,7 +481,7 @@ onBeforeUnmount(() => {
   try {
     cleanup?.();
     stopAnnotations?.();
-    clearCameraLink();
+    clearLinkStatus();
   } finally {
     void instance?.dispose().catch(console.error);
   }
@@ -548,50 +529,21 @@ onBeforeUnmount(() => {
     />
 
     <div v-show="hudVisible" class="right-hud">
-      <nav
+      <DamageZoneList
         v-show="(!compact || zonesOpen) && activeZones.length"
-        id="damage-zones"
-        ref="partsPanel"
-        class="zone-list"
-        aria-label="Damage zones"
-      >
-        <ol>
-          <li v-for="(zone, index) in activeZones" :key="scene?.sourceId + ':' + zone.key">
-            <Button
-              variant="text"
-              class="zone-row"
-              :ui="{ content: 'w-full', label: 'w-full' }"
-              :data-zone="zone.key"
-              :data-source="scene?.sourceId"
-              :data-hovered="highlights.hovered === zone.key || undefined"
-              :pressed="selected === zone.key"
-              :aria-label="
-                [String(index + 1).padStart(2, '0'), zone.label, zone.status]
-                  .filter(Boolean)
-                  .join(' ')
-              "
-              :aria-describedby="selected === zone.key ? 'damage-note-' + zone.key : undefined"
-              @pointerenter="setHover('row', zone.key)"
-              @pointerleave="setHover('row', null)"
-              @focus="previewRow($event, zone.key)"
-              @blur="setHover('keyboard', null)"
-              @click="selectPart(zone.key, $event)"
-            >
-              <span class="zone-cells">
-                <span class="zone-number">{{ String(index + 1).padStart(2, '0') }}</span>
-                <span>{{ zone.label }}</span>
-                <span class="zone-status">{{ zone.status || '—' }}</span>
-              </span>
-            </Button>
-            <p v-if="selected === zone.key" :id="'damage-note-' + zone.key" class="damage-note">
-              {{ zone.description || 'Damage description pending.' }}
-            </p>
-          </li>
-        </ol>
-      </nav>
+        ref="zoneList"
+        :zones="activeZones"
+        :selected="selected"
+        :hovered="highlights.hovered"
+        :source-id="scene?.sourceId ?? null"
+        @select="selectListedPart"
+        @hover="setHover('row', $event)"
+        @focusin="previewRow"
+        @focusout="setHover('keyboard', null)"
+      />
 
       <section ref="cameraPanel" class="camera-hud" aria-label="Camera">
-        <p v-if="compact && !zonesOpen && selectedZone" class="damage-note compact-note">
+        <p v-if="compact && !zonesOpen && selectedZone" class="compact-note">
           {{ selectedZone.description || 'Damage description pending.' }}
         </p>
         <output
@@ -613,15 +565,15 @@ onBeforeUnmount(() => {
           >
             ZONES ({{ activeZones.length }})
           </Button>
-          <Button variant="text" class="hud-action" :disabled="!scene" @click="saveCameraLink">
-            {{ compact ? 'COPY LINK' : 'COPY CAMERA LINK' }}
+          <Button variant="text" class="hud-action" :disabled="!scene" @click="saveViewLink">
+            {{ compact ? 'COPY LINK' : selected === null ? 'COPY CAMERA LINK' : 'COPY PART LINK' }}
           </Button>
           <Button variant="text" class="hud-action" :disabled="!scene" @click="resetView">
             {{ compact ? 'RESET' : 'RESET VIEW' }}
           </Button>
         </div>
-        <p v-if="cameraStatus?.message" class="camera-message" role="status">
-          {{ cameraStatus.message }}
+        <p v-if="linkStatus?.message" class="camera-message" role="status">
+          {{ linkStatus.message }}
         </p>
       </section>
     </div>
@@ -701,8 +653,7 @@ onBeforeUnmount(() => {
   color: #fff;
   --ui-button-bg: #1b1e24;
 }
-.hud-action:focus-visible,
-.zone-row:focus-visible {
+.hud-action:focus-visible {
   outline: 1px solid var(--ui-primary);
   outline-offset: -2px;
 }
@@ -715,70 +666,9 @@ onBeforeUnmount(() => {
   gap: 12px;
   pointer-events: none;
 }
-.zone-list {
-  pointer-events: auto;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-.zone-list ol {
+.compact-note {
   margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.zone-list li {
-  border-top: 1px solid #5a606b55;
-}
-.zone-list li:last-child {
-  border-bottom: 1px solid #5a606b55;
-}
-.zone-row {
-  width: 100%;
-  min-height: 36px;
-  padding-inline: 6px;
-  border-radius: 0;
-  color: #e5e5e0;
-  font: 600 11px/1.3 var(--hud-mono);
-  text-align: left;
-  text-transform: uppercase;
-  text-shadow: 0 1px 3px #0c0d0f;
-  --ui-button-bg: transparent;
-  --ui-button-border: transparent;
-}
-.zone-row :deep(.ui-button-inner) {
-  width: 100%;
-}
-.zone-cells {
-  display: grid;
-  grid-template-columns: 2ch minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 8px;
-  overflow: visible;
-  white-space: normal;
-}
-.zone-number,
-.zone-status {
-  color: #c2c7d0;
-  font-weight: 400;
-}
-.zone-status {
-  overflow-wrap: anywhere;
-}
-.zone-row[data-hovered],
-.zone-row[aria-pressed='true'] {
-  color: #fff;
-  --ui-button-bg: #252930d9;
-}
-.zone-row[data-hovered] .zone-number,
-.zone-row[aria-pressed='true'] .zone-number {
-  color: var(--ui-primary);
-}
-.zone-row[aria-pressed='true'] {
-  box-shadow: inset 2px 0 var(--ui-primary);
-}
-.damage-note {
-  margin: 0;
-  padding: 3px 6px 9px 28px;
+  padding: 6px 8px;
   color: #c2c7d0;
   font:
     11px/1.4 system-ui,
@@ -822,11 +712,6 @@ onBeforeUnmount(() => {
     width: auto;
     gap: 6px;
   }
-  .zone-list {
-    max-height: 40dvh;
-    background: #0c0d0feb;
-  }
-  .zone-row,
   .hud-action {
     min-height: 44px;
   }
@@ -839,9 +724,6 @@ onBeforeUnmount(() => {
   }
   .zones-toggle {
     margin-right: auto;
-  }
-  .compact-note {
-    padding: 6px 8px;
   }
   .camera-message {
     text-align: right;
