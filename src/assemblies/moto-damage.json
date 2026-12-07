@@ -1,0 +1,30 @@
+{
+  "crash_bars": {
+    "status": "Replaced with identical",
+    "description": "Left side bent, right side heavily scraped"
+  },
+  "right_mirror": {
+    "status": "Kept as is",
+    "description": "Minor light scuffing"
+  },
+  "case": {
+    "status": "Kept as is",
+    "description": "Minor scuff on the corner"
+  },
+  "exhaust_pipe": {
+    "status": "Kept as is",
+    "description": "Minor scuffing"
+  },
+  "rear_brake_pedal": {
+    "status": "Repaired",
+    "description": "Minor deformation"
+  },
+  "right_footpeg": {
+    "status": "Replaced",
+    "description": "Mount torn off, bracket bent"
+  },
+  "right_pass_footpeg": {
+    "status": "Kept as is",
+    "description": "Scuffing"
+  }
+}

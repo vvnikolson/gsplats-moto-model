@@ -1,4 +1,4 @@
-import type { OutlineControls, UnsubscribeFn } from '@/engine/contracts.ts';
+import type { OutlineControls } from '@/engine/contracts.ts';
 import type { AnnotationSettings } from '../annotations/AnnotationSettings.ts';
 
 /** The mounted panel belongs to one viewer, including while hidden. */
@@ -8,24 +8,22 @@ export interface MountedSettingsInspector {
 }
 
 /** Installs the two browser triggers without loading the panel. */
-export function bindSettingsInspector(
-  outlines: OutlineControls,
-  annotations: AnnotationSettings,
-): UnsubscribeFn {
+export function bindSettingsInspector(outlines: OutlineControls, annotations: AnnotationSettings) {
   const lifetime = new AbortController();
   let visible = false;
+  let suppressed = false;
   let pending: Promise<void> | undefined;
   let panel: MountedSettingsInspector | undefined;
 
-  function setVisible(next: boolean): void {
-    visible = next;
+  function syncVisibility(): void {
+    const show = visible && !suppressed;
     if (panel) {
-      panel.setVisible(next);
-    } else if (next && !pending) {
+      panel.setVisible(show);
+    } else if (show && !pending) {
       pending = import('./settingsInspector/index.ts')
         .then(({ mountSettingsInspector }) => {
           // Import cannot be cancelled. Use the latest request when it resolves.
-          if (visible && !lifetime.signal.aborted) {
+          if (visible && !suppressed && !lifetime.signal.aborted) {
             panel = mountSettingsInspector(outlines, annotations);
           }
         })
@@ -53,19 +51,28 @@ export function bindSettingsInspector(
       }
       event.preventDefault();
       if (!event.repeat) {
-        setVisible(!visible);
+        visible = !visible;
+        syncVisibility();
       }
     },
     { capture: true, signal: lifetime.signal },
   );
 
   if (new URLSearchParams(window.location.search).has('debug')) {
-    setVisible(true);
+    visible = true;
+    syncVisibility();
   }
 
-  return () => {
-    lifetime.abort();
-    panel?.dispose();
-    panel = undefined;
+  return {
+    /** Hiding the HUD preserves the requested panel state and its scroll position. */
+    setSuppressed(next: boolean) {
+      suppressed = next;
+      syncVisibility();
+    },
+    dispose() {
+      lifetime.abort();
+      panel?.dispose();
+      panel = undefined;
+    },
   };
 }

@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { AssemblyLoader, SPZGeometrySource } from '../splats/AssemblyLoader.ts';
-import { CameraRig, type CameraNavigationMode } from './CameraRig.ts';
+import { CameraRig } from './CameraRig.ts';
 import { createStudioFloor } from './studioFloor.ts';
 import { SplatAssembly } from '../splats/SplatAssembly.ts';
 import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
@@ -96,6 +96,7 @@ export class SplatViewer<K extends string> {
       loadAssembly: this.loadAssembly.bind(this),
       setHighlightedParts: this.setHighlightedParts.bind(this),
       focusPart: this.focusPart.bind(this),
+      flyToCameraPose: this.flyToCameraPose.bind(this),
       getCameraPose: this.getCameraPose.bind(this),
       setCameraPose: this.setCameraPose.bind(this),
       onFrame: this.onFrame.bind(this),
@@ -203,6 +204,16 @@ export class SplatViewer<K extends string> {
     return this.#focusedPart;
   }
 
+  /** Starts a free flight and publishes the cleared selection on the next frame. */
+  flyToCameraPose(pose?: CameraPose): void {
+    if (this.#disposed) {
+      return;
+    }
+    this.#rig.flyToPose(pose);
+    this.#focusedPart = null;
+    this.#notifyView('navigation');
+  }
+
   /** Snapshots the displayed orbit without exposing camera or controls. */
   getCameraPose(): CameraPose {
     return this.#rig.getPose();
@@ -257,17 +268,6 @@ export class SplatViewer<K extends string> {
     return !this.#disposed && this.#rig.isInteractive;
   }
 
-  /** Updates the camera's manual input policy without changing gesture ownership. */
-  setNavigationMode(mode: CameraNavigationMode): void {
-    if (!this.#disposed) {
-      const interactive = this.#rig.isInteractive;
-      this.#rig.setNavigationMode(mode);
-      if (interactive !== this.#rig.isInteractive) {
-        this.#notifyView('navigation');
-      }
-    }
-  }
-
   /** Accepts semantic input; motion is applied at the next requested frame. */
   navigate(command: NavigationCommand): void {
     if (!this.#disposed) {
@@ -283,8 +283,8 @@ export class SplatViewer<K extends string> {
     this.#invalidate();
   }
 
-  /** Picking uses normalized device coordinates and the current committed camera. */
-  pick(ndc: { readonly x: number; readonly y: number }): K | null {
+  /** Picks a part, null for the body, or undefined for the background. */
+  pick(ndc: { readonly x: number; readonly y: number }): K | null | undefined {
     if (
       this.#disposed ||
       !this.#assembly ||
@@ -293,10 +293,10 @@ export class SplatViewer<K extends string> {
       Math.abs(ndc.x) > 1 ||
       Math.abs(ndc.y) > 1
     ) {
-      return null;
+      return undefined;
     }
     this.#pointerNdc.set(ndc.x, ndc.y);
-    return this.#assembly.pick(this.#pointerNdc);
+    return this.#assembly.pickPointer(this.#pointerNdc);
   }
 
   /** The host supplies physical scale and logical size; no CSS is touched here. */

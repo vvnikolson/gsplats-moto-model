@@ -1,6 +1,6 @@
 <script setup vapor lang="ts">
 import { ConfigProvider } from 'vael-ui/vapor';
-import { motoAssembly, motoNavigationLimits, motoPartLabels } from './assemblies/moto.ts';
+import { motoAssembly, motoNavigationLimits, motoZones } from './assemblies/moto.ts';
 import WorkspaceCanvas from './ui/workspace/WorkspaceCanvas.vue';
 </script>
 
@@ -8,7 +8,7 @@ import WorkspaceCanvas from './ui/workspace/WorkspaceCanvas.vue';
   <ConfigProvider size="sm" :motion="false">
     <WorkspaceCanvas
       :manifest="motoAssembly"
-      :labels="motoPartLabels"
+      :zones="motoZones"
       :navigation-limits="motoNavigationLimits"
     />
   </ConfigProvider>

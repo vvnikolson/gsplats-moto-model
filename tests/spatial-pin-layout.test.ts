@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  PIN_CORNER_RADIUS,
   SpatialPinLayout,
   type PinSolverParameters,
   type SpatialPinViewport,
@@ -190,7 +191,11 @@ void test('leader meets the rounded button edge for every direction and optical 
         const offset = { x: 200 * Math.cos(angle), y: 200 * Math.sin(angle) };
         const geometry = { ...pin, width, scale };
         const end = layout.leader(geometry, offset);
-        const radius = Math.min(6 * scale, (width * scale) / 2, (pin.height * scale) / 2);
+        const radius = Math.min(
+          PIN_CORNER_RADIUS * scale,
+          (width * scale) / 2,
+          (pin.height * scale) / 2,
+        );
         const qx = Math.abs(end.x - offset.x) - (width * scale) / 2 + radius;
         const qy = Math.abs(end.y - offset.y) - (pin.height * scale) / 2 + radius;
         const signedDistance =

@@ -11,7 +11,7 @@ import {
 import type { Point2 } from '../../math/polygon.ts';
 import type { AnnotationParameters } from './AnnotationSettings.ts';
 
-/** Natural label dimensions, supplied in manifest order by the UI. */
+/** Natural label dimensions, supplied in catalog order by the UI. */
 export interface SpatialPinSize<K extends string> {
   readonly partKey: K;
   readonly width: number;
@@ -25,7 +25,8 @@ export interface AnnotationFrameInput<K extends string> {
   readonly viewport: SpatialPinViewport;
   readonly sizes: readonly SpatialPinSize<K>[];
   readonly selected: K | null;
-  /** Null admits all parts; an empty list admits none. Applied before reserving layout slots. */
+  readonly hovered: K | null;
+  /** Null admits all parts. Any other pin can keep its slot only while fading out. */
   readonly allowedParts: readonly K[] | null;
   readonly reducedMotion: boolean;
 }
@@ -137,7 +138,7 @@ export class AnnotationPresentation<K extends string> {
 
   /** Idle time is not animation time. Repeated timestamps still apply fresh projections. */
   advance(timeMs: number, input: AnnotationFrameInput<K>): AnnotationPresentationResult<K> {
-    const { snapshot, viewport, parameters: p, selected, allowedParts } = input;
+    const { snapshot, viewport, parameters: p, selected, hovered, allowedParts } = input;
     if (snapshot.sourceId !== this.#sourceId) {
       this.reset();
       this.#sourceId = snapshot.sourceId;
@@ -161,8 +162,7 @@ export class AnnotationPresentation<K extends string> {
     const fadeStep = duration === 0 ? 1 : (2 * dt) / duration;
     const layout = new SpatialPinLayout(viewport, snapshot.coverage, p);
     const allowed = allowedParts === null ? null : new Set(allowedParts);
-    const sizes =
-      allowed === null ? input.sizes : input.sizes.filter((size) => allowed.has(size.partKey));
+    const sizes = input.sizes;
     const parts = new Map(snapshot.parts.map((part) => [part.partKey, part]));
     const admittedKeys = new Set(sizes.map((size) => size.partKey));
     for (const key of this.#states.keys()) {
@@ -220,6 +220,7 @@ export class AnnotationPresentation<K extends string> {
       size: SpatialPinSize<K>,
       region: RegionAnnotation,
       state: PlacedPinState | null,
+      admitted: boolean,
     ): PinPlacement | 'retire' | null => {
       let visibility = state
         ? state.visibility + (region.visibility - state.visibility) * amount
@@ -239,7 +240,7 @@ export class AnnotationPresentation<K extends string> {
         height: size.height,
         scale: 1 - p.depthScaleStrength * (1 - prominence),
       };
-      const eligible = region.visibility >= p.quorumThreshold;
+      const eligible = admitted && region.visibility >= p.quorumThreshold;
       const destination = eligible
         ? layout.find(
             geometry,
@@ -274,7 +275,7 @@ export class AnnotationPresentation<K extends string> {
       return { state: placed, geometry, target, depthEffect, eligible };
     };
 
-    // Selected priority changes traversal, not the placement path or output order.
+    // Reserve room for the selection and its preview before any outgoing pins.
     const place = (index: number): void => {
       const size = sizes[index]!;
       const part = parts.get(size.partKey);
@@ -283,17 +284,22 @@ export class AnnotationPresentation<K extends string> {
       }
       const previous = this.#states.get(size.partKey);
       const held = previous?.phase !== 'hidden' ? previous : undefined;
+      const admitted = allowed === null || allowed.has(size.partKey);
       const current = held && part.regions.find((region) => region.regionId === held.regionId);
+      if (!admitted && (!current || duration === 0)) {
+        this.#states.delete(size.partKey);
+        return;
+      }
       let region =
         (duration > 0 ? current : null) ??
         chooseRegion(part, previous?.regionId ?? null, p.quorumThreshold);
       let placement = region
-        ? placeRegion(size, region, held?.regionId === region.regionId ? held : null)
+        ? placeRegion(size, region, held?.regionId === region.regionId ? held : null, admitted)
         : null;
-      if (placement === 'retire') {
+      if (admitted && placement === 'retire') {
         // Only an outgoing region releases its claim. An eligible region can wait for room.
         region = chooseRegion(part, null, p.quorumThreshold);
-        placement = region ? placeRegion(size, region, null) : null;
+        placement = region ? placeRegion(size, region, null, true) : null;
       }
       if (
         !region ||
@@ -301,7 +307,11 @@ export class AnnotationPresentation<K extends string> {
         placement === 'retire' ||
         !layout.isValid(placement.geometry, placement.state.offset)
       ) {
-        this.#states.set(size.partKey, { phase: 'hidden', regionId: region?.regionId ?? null });
+        if (admitted) {
+          this.#states.set(size.partKey, { phase: 'hidden', regionId: region?.regionId ?? null });
+        } else {
+          this.#states.delete(size.partKey);
+        }
         return;
       }
 
@@ -309,8 +319,10 @@ export class AnnotationPresentation<K extends string> {
       const { visibility } = state;
       const leader = layout.leader(geometry, state.offset);
       layout.reserve(geometry, state.offset);
-      const active = size.partKey === selected;
-      const labelOpacity = state.presence * (active ? 1 : visibility);
+      const active = size.partKey === selected || size.partKey === hovered;
+      // Apply the minimum before the fade so admission and occlusion still reach zero.
+      const labelOpacity =
+        state.presence * (eligible ? (active ? 1 : Math.max(0.45, visibility)) : visibility);
       const depthOpacity = p.minOpacity + (1 - p.minOpacity) * (1 - depthEffect);
       drafts[index] = {
         ...geometry,
@@ -342,12 +354,19 @@ export class AnnotationPresentation<K extends string> {
     if (selectedIndex !== -1) {
       place(selectedIndex);
     }
+    const previewIndex =
+      selected !== null && hovered !== selected
+        ? sizes.findIndex((size) => size.partKey === hovered)
+        : -1;
+    if (previewIndex !== -1) {
+      place(previewIndex);
+    }
     for (let index = 0; index < sizes.length; index++) {
-      if (index !== selectedIndex) {
+      if (index !== selectedIndex && index !== previewIndex) {
         place(index);
       }
     }
-    // The stable depth tie-break is the placement order: selected first, then manifest order.
+    // The stable depth tie-break follows placement order.
     depthOrder.sort((a, b) => depths[b]! - depths[a]!);
     for (let rank = 0; rank < depthOrder.length; rank++) {
       const pin = drafts[depthOrder[rank]!]!;

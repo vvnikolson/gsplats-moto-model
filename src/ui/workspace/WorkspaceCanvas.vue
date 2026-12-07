@@ -1,13 +1,13 @@
 <script setup vapor lang="ts" generic="K extends string">
-import { Button, ButtonGroup, Card, Message } from 'vael-ui/vapor';
+import { Button, Message } from 'vael-ui/vapor';
 import {
   computed,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   shallowRef,
   useTemplateRef,
   watch,
-  type WatchStopHandle,
 } from 'vue';
 import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from '@/engine/annotations/index.ts';
 import type {
@@ -16,63 +16,50 @@ import type {
   CameraPose,
   CameraView,
   HighlightState,
-  UnsubscribeFn,
 } from '@/engine/contracts.ts';
 import { AnnotationSettings } from '../annotations/AnnotationSettings.ts';
 import AnnotationsOverlay from '../annotations/AnnotationsOverlay.vue';
-import { CanvasViewer, type CanvasInputMode } from './CanvasViewer.ts';
+import { CanvasViewer } from './CanvasViewer.ts';
 import { bindSettingsInspector } from './settingsInspectorActivation.ts';
 import { useHudViewport } from './useHudViewport.ts';
 
+/** One named inspection zone. Its report may be filled after the scan lands. */
+interface DamageZone {
+  readonly key: K;
+  readonly label: string;
+  readonly status: string | null;
+  readonly description: string | null;
+}
+
 const props = defineProps<{
   manifest: AssemblyManifest<K>;
-  /** Labels belong to this manifest; a pending replacement cannot relabel the displayed scene. */
-  labels: Readonly<Record<K, string>>;
+  /** Zones are ordered for the HUD and belong to this manifest. */
+  zones: readonly DamageZone[];
   navigationLimits?: CameraNavigationLimits;
 }>();
 
-/** One committed scene's presentation. Requested manifests stay inputs until loading succeeds. */
+/** One committed view. Pending loads keep the previous catalog, camera and focus usable. */
 interface SceneView {
   readonly sourceId: string;
-  /** Request identity keeps replacement labels away from the scene still on screen. */
   readonly manifest: AssemblyManifest<K>;
-  readonly parts: readonly { readonly key: K; readonly label: string }[];
+  readonly zones: readonly DamageZone[];
   readonly annotations: AnnotationSnapshot<K>;
   readonly focusedPart: K | null;
-  readonly hover: Readonly<Record<'scene' | 'annotation', K | null>>;
-  /** The label lingers after hover ends. Outlines and the cursor follow live hover. */
-  readonly preview: K | null;
+  readonly returnPose: CameraPose | null;
 }
 
-type ViewMode = 'free' | 'parts';
-type FreeDisplay = 'clean' | 'contextual' | 'all';
-const viewModes = [
-  { value: 'free', label: 'Free' },
-  { value: 'parts', label: 'Parts' },
-] as const;
-const displayModes = [
-  { value: 'clean', label: 'Only model' },
-  { value: 'contextual', label: 'On hover' },
-  { value: 'all', label: 'All annotations' },
-] as const;
-const NO_HOVER = Object.freeze({ scene: null, annotation: null });
-const EMPTY_PARTS = Object.freeze([]);
+const NO_HOVER = { scene: null, pin: null, row: null, keyboard: null } as const;
+const EMPTY_ZONES: readonly DamageZone[] = Object.freeze([]);
 const CAMERA_LINK_VERSION = 'v2';
+const COMPACT_QUERY = '(width < 640px)';
 
-/** Loading and failure may retain a working scene; a ready state always has one. */
-type WorkspaceState = { readonly mode: ViewMode; readonly freeDisplay: FreeDisplay } & (
-  | { readonly phase: 'loading'; readonly scene: SceneView | null }
-  | { readonly phase: 'ready'; readonly scene: SceneView }
-  | { readonly phase: 'error'; readonly scene: SceneView | null }
-);
-
-/** A temporary result belongs to the view on which its operation was performed. */
+/** Clipboard feedback is valid for one displayed pose. */
 interface CameraStatus {
   readonly pose: CameraPose;
   readonly message: string;
 }
 
-/** The committed orbit and position shown in the HUD. */
+/** The committed orbit and actual position shown in the HUD. */
 type CameraCoordinates = Pick<CameraView, 'cameraPose' | 'cameraPosition'>;
 
 function sameCameraPose(a: CameraPose, b: CameraPose): boolean {
@@ -132,236 +119,217 @@ function cameraText(
 }
 const container = useTemplateRef<HTMLElement>('container');
 const canvas = useTemplateRef<HTMLCanvasElement>('canvas');
+const header = useTemplateRef<HTMLElement>('header');
 const partsPanel = useTemplateRef<HTMLElement>('partsPanel');
 const cameraPanel = useTemplateRef<HTMLElement>('cameraPanel');
-const modePanel = useTemplateRef<HTMLElement>('modePanel');
 const annotationSettings = new AnnotationSettings();
-const workspace = shallowRef<WorkspaceState>({
-  mode: 'free',
-  freeDisplay: 'all',
-  phase: 'loading',
-  scene: null,
-});
+const scene = shallowRef<SceneView | null>(null);
+const loadError = shallowRef(false);
+const hudVisible = shallowRef(true);
+const compact = shallowRef(false);
+const zonesOpen = shallowRef(false);
+const hover = shallowRef<Readonly<Record<keyof typeof NO_HOVER, K | null>>>(NO_HOVER);
 const cameraView = shallowRef<CameraCoordinates | null>(null);
 const cameraStatus = shallowRef<CameraStatus | null>(null);
-const cameraLinkStatus = computed(() => cameraStatus.value?.message ?? '');
-const subscriptions: UnsubscribeFn[] = [];
 let viewer: CanvasViewer<K> | null = null;
-let stopLoading: WatchStopHandle | undefined;
+let inspector: ReturnType<typeof bindSettingsInspector> | undefined;
+let stopAnnotations: (() => void) | undefined;
+let cleanup: (() => void) | undefined;
 let copyGeneration = 0;
-let previewTimer: ReturnType<typeof setTimeout> | undefined;
-let stopAnnotations: UnsubscribeFn | undefined;
 
-const scene = computed(() => workspace.value.scene);
-const mode = computed(() => workspace.value.mode);
-const freeDisplay = computed(() => workspace.value.freeDisplay);
-const annotationsEnabled = computed(() => mode.value === 'parts' || freeDisplay.value !== 'clean');
-const inputMode = computed<CanvasInputMode>(() =>
-  mode.value === 'parts'
-    ? 'focus-orbit'
-    : annotationsEnabled.value
-      ? 'free-picking'
-      : 'free-camera',
-);
-const interactiveParts = computed(() => scene.value?.parts ?? EMPTY_PARTS);
+const activeZones = computed(() => scene.value?.zones ?? EMPTY_ZONES);
 const snapshot = computed(() => scene.value?.annotations ?? EMPTY_ANNOTATION_SNAPSHOT);
-const focusedPart = computed(() => scene.value?.focusedPart ?? null);
-const hovered = computed(() =>
-  inputMode.value === 'free-picking' && scene.value ? hoveredPart(scene.value.hover) : null,
+const selected = computed(() => scene.value?.focusedPart ?? null);
+const selectedZone = computed(() => activeZones.value.find(({ key }) => key === selected.value));
+const highlights = computed<HighlightState<K>>(() =>
+  hudVisible.value
+    ? {
+        hovered: hover.value.row ?? hover.value.pin ?? hover.value.scene ?? hover.value.keyboard,
+        selected: selected.value,
+      }
+    : { hovered: null, selected: null },
 );
-const previewPart = computed(() => scene.value?.preview ?? null);
-const highlights = computed<HighlightState<K>>(() => ({
-  hovered: hovered.value,
-  selected: annotationsEnabled.value ? focusedPart.value : null,
-}));
 const allowedParts = computed<readonly K[] | null>((previous) => {
-  const partsMode = mode.value === 'parts';
-  if (!partsMode && freeDisplay.value === 'all') {
+  const { hovered, selected } = highlights.value;
+  if (selected === null) {
     return null;
   }
-  const { hovered, selected } = highlights.value;
-  const candidates = partsMode ? [selected] : [hovered, previewPart.value, selected];
-  const keys = [...new Set(candidates.filter((key): key is K => key !== null))];
-  if (keys.length === 0) {
-    return EMPTY_PARTS;
+  const preview = hovered === selected ? null : hovered;
+  if (previous?.[0] === selected && (previous[1] ?? null) === preview) {
+    return previous;
   }
-  // Leaving a label can move the same key from hover to preview. Only membership matters.
-  return previous?.length === keys.length && keys.every((key) => previous.includes(key))
-    ? previous
-    : keys;
+  return preview === null ? [selected] : [selected, preview];
 });
-const loadError = computed(() => workspace.value.phase === 'error');
-const cameraReady = computed(() => scene.value !== null);
 const cameraDisplay = computed(() => {
-  const camera = cameraView.value;
-  return camera
-    ? cameraText(camera, scene.value?.manifest.studioContacts ? 'm' : 'world units')
-    : loadError.value
-      ? 'Camera unavailable: model loading failed.'
-      : 'Loading camera…';
+  if (cameraView.value) {
+    return cameraText(cameraView.value, scene.value?.manifest.studioContacts ? 'm' : 'world units');
+  }
+  return loadError.value ? 'Camera unavailable.' : 'Loading camera…';
 });
 const viewport = useHudViewport(
   () => container.value,
-  () => [partsPanel.value, cameraPanel.value, modePanel.value],
+  () => [header.value, partsPanel.value, cameraPanel.value],
 );
 
-function hoveredPart(hover: SceneView['hover']): K | null {
-  return hover.annotation ?? hover.scene;
-}
-
+/** Publish immediately so a ray hit and its outline reach the same draw. */
 function publishHighlights(): void {
   viewer?.view.setHighlightedParts(highlights.value);
 }
 
-function cancelPreviewTimer(): void {
-  clearTimeout(previewTimer);
-  previewTimer = undefined;
+function setHover(source: keyof typeof NO_HOVER, key: K | null): void {
+  if (!hudVisible.value || hover.value[source] === key) {
+    return;
+  }
+  hover.value = { ...hover.value, [source]: key };
+  publishHighlights();
 }
 
-function clearPreview(): void {
-  cancelPreviewTimer();
-  const current = scene.value;
-  if (current && current.preview !== null) {
-    updateScene({ ...current, preview: null });
+function previewRow(event: FocusEvent, key: K): void {
+  if (event.currentTarget instanceof HTMLElement && event.currentTarget.matches(':focus-visible')) {
+    setHover('keyboard', key);
   }
 }
 
-/** Keep one subscription across views that show pins. */
-function syncAnnotationSubscription(): void {
-  if (!annotationsEnabled.value) {
+function syncAnnotations(): void {
+  if (!hudVisible.value) {
     stopAnnotations?.();
     stopAnnotations = undefined;
   } else if (viewer && !stopAnnotations) {
-    stopAnnotations = viewer.view.onAnnotations((value) => {
+    stopAnnotations = viewer.view.onAnnotations((annotations) => {
       const current = scene.value;
       if (
-        annotationsEnabled.value &&
         current &&
-        current.annotations !== value &&
-        (value.sourceId === null || value.sourceId === current.sourceId)
+        current.annotations !== annotations &&
+        (annotations.sourceId === null || annotations.sourceId === current.sourceId)
       ) {
-        updateScene({ ...current, annotations: value });
+        scene.value = { ...current, annotations };
       }
     });
   }
 }
 
-function setDisplay(nextMode: ViewMode, nextFreeDisplay: FreeDisplay): void {
-  const state = workspace.value;
-  const modeChanged = nextMode !== state.mode;
-  if (!modeChanged && nextFreeDisplay === state.freeDisplay) {
-    return;
+function toggleZones(): void {
+  zonesOpen.value = !zonesOpen.value;
+  if (!zonesOpen.value) {
+    setHover('row', null);
+    setHover('keyboard', null);
+  } else {
+    void nextTick(() => {
+      partsPanel.value
+        ?.querySelector('[aria-pressed="true"]')
+        ?.scrollIntoView({ block: 'nearest' });
+    });
   }
-  cancelPreviewTimer();
-  const current = state.scene;
-  const clean = nextMode === 'free' && nextFreeDisplay === 'clean';
-  let focusedPart = current?.focusedPart ?? null;
-  if (current && viewer) {
-    if (clean || (modeChanged && nextMode === 'free')) {
-      focusedPart = viewer.view.focusPart(null);
-    } else if (modeChanged && focusedPart === null && current.parts[0]) {
-      focusedPart = viewer.view.focusPart(current.parts[0].key);
+}
+
+function toggleHud(): void {
+  const root = container.value;
+  const restoreFocus = document.activeElement?.matches('[data-hud-toggle]:focus-visible');
+  hudVisible.value = !hudVisible.value;
+  if (!hudVisible.value) {
+    hover.value = NO_HOVER;
+    if (scene.value) {
+      scene.value = { ...scene.value, annotations: EMPTY_ANNOTATION_SNAPSHOT };
     }
   }
-  const display = { mode: nextMode, freeDisplay: nextFreeDisplay };
-  workspace.value = current
-    ? {
-        ...state,
-        ...display,
-        scene: {
-          ...current,
-          focusedPart,
-          annotations: clean ? EMPTY_ANNOTATION_SNAPSHOT : current.annotations,
-          hover: modeChanged || clean ? NO_HOVER : current.hover,
-          preview: null,
-        },
-      }
-    : { ...state, ...display };
-  // Disabling picking can emit a final hover event. The new view must already own it.
-  viewer?.setInputMode(inputMode.value);
-  syncAnnotationSubscription();
+  viewer?.setHudVisible(hudVisible.value);
+  inspector?.setSuppressed(!hudVisible.value);
+  syncAnnotations();
   publishHighlights();
+  if (restoreFocus) {
+    void nextTick(() => {
+      const action = hudVisible.value ? 'hide' : 'show';
+      root?.querySelector<HTMLElement>('[data-hud-toggle="' + action + '"]')?.focus();
+    });
+  }
 }
 
-function updateScene(next: SceneView): void {
-  workspace.value = { ...workspace.value, scene: next };
-}
-
-watch(
-  () => props.labels,
-  (labels) => {
-    const current = scene.value;
-    if (!current || current.manifest !== props.manifest) {
-      return;
-    }
-    const parts = current.parts.map(({ key }) => Object.freeze({ key, label: labels[key] }));
-    if (parts.some((part, index) => part.label !== current.parts[index]!.label)) {
-      updateScene({ ...current, parts: Object.freeze(parts) });
-    }
-  },
-  { deep: true },
-);
-
-function setHover(source: keyof SceneView['hover'], key: K | null): void {
+function selectPart(key: K, event?: MouseEvent): void {
   const current = scene.value;
   if (
+    !viewer ||
     !current ||
-    inputMode.value !== 'free-picking' ||
-    current.hover[source] === key ||
-    (key !== null && !current.parts.some((part) => part.key === key))
-  ) {
-    return;
-  }
-  const hover = { ...current.hover, [source]: key };
-  cancelPreviewTimer();
-  // The overlay can clear its hover after our visibility handler has already run.
-  const preview =
-    !document.hidden && freeDisplay.value === 'contextual' && hoveredPart(hover) === null
-      ? hoveredPart(current.hover)
-      : null;
-  if (preview !== null) {
-    previewTimer = setTimeout(clearPreview, 200);
-  }
-  updateScene({ ...current, hover, preview });
-  publishHighlights();
-}
-
-function activateFreePart(key: K | null): void {
-  const current = scene.value;
-  if (
-    inputMode.value !== 'free-picking' ||
-    !current ||
-    (key !== null && !current.parts.some((part) => part.key === key))
-  ) {
-    return;
-  }
-  focusPart(current, key);
-}
-
-function activateListPart(key: K, event: MouseEvent): void {
-  const current = scene.value;
-  if (
-    mode.value !== 'parts' ||
-    !current ||
-    !(event.currentTarget instanceof HTMLButtonElement) ||
-    event.currentTarget.dataset.source !== current.sourceId ||
+    !hudVisible.value ||
     key === current.focusedPart ||
-    !current.parts.some((part) => part.key === key)
+    (event && (event.currentTarget as HTMLElement).dataset.source !== current.sourceId) ||
+    !current.zones.some((zone) => zone.key === key)
   ) {
     return;
   }
-  focusPart(current, key);
+  // Snapshot before requesting focus. The first accepted part owns the return pose.
+  const returnPose =
+    current.focusedPart === null ? viewer.view.getCameraPose() : current.returnPose;
+  const focusedPart = viewer.view.focusPart(key);
+  if (focusedPart === key) {
+    scene.value = { ...current, focusedPart, returnPose };
+    publishHighlights();
+  }
 }
 
-function focusPart(current: SceneView, key: K | null): void {
-  if (!viewer) {
+function overview(): void {
+  const current = scene.value;
+  if (current?.focusedPart != null && current.returnPose) {
+    flyFromSelection(current.returnPose);
+  }
+}
+
+function resetView(): void {
+  flyFromSelection();
+}
+
+/** Return and reset consume the selection before another part can be chosen. */
+function flyFromSelection(pose?: CameraPose): void {
+  const current = scene.value;
+  if (!viewer || !current) {
     return;
   }
-  cancelPreviewTimer();
-  const focusedPart = viewer.view.focusPart(key);
-  updateScene({ ...current, focusedPart, preview: null });
-  // Canvas clicks run before draw, so the accepted focus and mask reach the same frame.
+  viewer.view.flyToCameraPose(pose);
+  scene.value = { ...current, focusedPart: null, returnPose: null };
+  hover.value = { ...hover.value, scene: null, pin: null };
   publishHighlights();
+}
+
+function onShortcut(event: KeyboardEvent): void {
+  if (
+    event.defaultPrevented ||
+    event.repeat ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    (event.target instanceof HTMLElement &&
+      event.target.closest(
+        'input, textarea, select, [contenteditable], [data-settings-inspector], [data-viewer-inspector]',
+      ))
+  ) {
+    return;
+  }
+  if (event.code === 'KeyH') {
+    event.preventDefault();
+    toggleHud();
+  } else if (event.code === 'KeyR' && scene.value) {
+    event.preventDefault();
+    resetView();
+  } else if (event.key === 'Escape' && selected.value !== null) {
+    event.preventDefault();
+    overview();
+  } else if (
+    hudVisible.value &&
+    selected.value !== null &&
+    (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+  ) {
+    event.preventDefault();
+    const index = activeZones.value.findIndex(({ key }) => key === selected.value);
+    const next = index + (event.key === 'ArrowLeft' ? -1 : 1);
+    const zone = activeZones.value[next];
+    if (zone) {
+      selectPart(zone.key);
+      if (partsPanel.value?.contains(document.activeElement)) {
+        partsPanel.value.querySelectorAll<HTMLButtonElement>('[data-zone]')[next]?.focus();
+      }
+    }
+  }
 }
 
 function clearCameraLink(): void {
@@ -414,96 +382,83 @@ onMounted(() => {
       onPartPointerEvent: (event) => {
         if (event.type === 'hover') {
           setHover('scene', event.partKey);
-        } else {
-          activateFreePart(event.partKey);
+        } else if (event.partKey === undefined) {
+          overview();
+        } else if (event.partKey !== null) {
+          selectPart(event.partKey);
         }
       },
     });
   } catch (error: unknown) {
-    workspace.value = { ...workspace.value, phase: 'error' };
+    loadError.value = true;
     console.error(error);
     return;
   }
+
   viewer = instance;
-  instance.setInputMode(inputMode.value);
-  syncAnnotationSubscription();
-  const hidePreview = () => {
-    if (document.hidden) {
-      clearPreview();
+  syncAnnotations();
+  inspector = bindSettingsInspector(instance.view.outlines, annotationSettings);
+  const lifetime = new AbortController();
+  const media = window.matchMedia(COMPACT_QUERY);
+  const syncCompact = () => {
+    compact.value = media.matches;
+    if (compact.value && !zonesOpen.value) {
+      setHover('row', null);
+      setHover('keyboard', null);
     }
   };
-  document.addEventListener('visibilitychange', hidePreview);
-  subscriptions.push(() => document.removeEventListener('visibilitychange', hidePreview));
+  syncCompact();
+  media.addEventListener('change', syncCompact, { signal: lifetime.signal });
+  document.addEventListener('keydown', onShortcut, { signal: lifetime.signal });
   const params = new URL(window.location.href).searchParams.getAll('cam');
   let initialPose = params.length === 1 ? parseCameraPose(params[0]!) : undefined;
   let invalidLink = params.length > 0 && !initialPose;
-  subscriptions.push(bindSettingsInspector(instance.view.outlines, annotationSettings));
-  subscriptions.push(
-    instance.view.onFrame((frame) => {
-      const current = scene.value;
-      if (!current) {
-        return;
+
+  const stopFrame = instance.view.onFrame((frame) => {
+    if (!scene.value) {
+      return;
+    }
+    cameraView.value = frame;
+    if (frame.focusedPart !== scene.value.focusedPart) {
+      scene.value = { ...scene.value, focusedPart: frame.focusedPart, returnPose: null };
+      publishHighlights();
+    }
+    if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
+      clearCameraLink();
+    }
+  });
+  const stopZones = watch(
+    () => props.zones,
+    () => {
+      if (scene.value?.manifest === props.manifest) {
+        scene.value = { ...scene.value, zones: catalogFor(props.manifest) };
       }
-      const previousCamera = cameraView.value;
-      cameraView.value = frame;
-      const focusChanged = frame.focusedPart !== current.focusedPart;
-      const dropPreview =
-        current.preview !== null &&
-        previousCamera !== null &&
-        !sameCameraPose(previousCamera.cameraPose, frame.cameraPose);
-      if (dropPreview) {
-        cancelPreviewTimer();
-      }
-      if (focusChanged || dropPreview) {
-        updateScene({
-          ...current,
-          focusedPart: frame.focusedPart,
-          preview: dropPreview ? null : current.preview,
-        });
-      }
-      if (focusChanged) {
-        publishHighlights();
-      }
-      if (cameraStatus.value && !sameCameraPose(cameraStatus.value.pose, frame.cameraPose)) {
-        clearCameraLink();
-      }
-    }),
+    },
+    { deep: true },
   );
-  stopLoading = watch(
+  const stopLoading = watch(
     () => props.manifest,
     async (manifest, _previous, onCleanup) => {
-      const lifetime = new AbortController();
-      onCleanup(() => lifetime.abort());
-      const keys = manifest.parts.filter((part) => part.interactive).map((part) => part.key);
-      workspace.value = { ...workspace.value, phase: 'loading' };
+      let cancelled = false;
+      onCleanup(() => {
+        cancelled = true;
+      });
+      loadError.value = false;
       try {
         const loaded = await instance.view.loadAssembly(manifest, initialPose);
-        if (lifetime.signal.aborted) {
+        if (cancelled) {
           return;
         }
-        // Catalog, labels and selection switch only when this exact load has committed.
-        cancelPreviewTimer();
-        const first = keys[0];
-        const focusedPart =
-          mode.value === 'parts' && first !== undefined
-            ? instance.view.focusPart(first)
-            : loaded.focusedPart;
+        // Keep the new source and its numbered catalog in the same commit.
         cameraView.value = loaded;
-        workspace.value = {
-          ...workspace.value,
-          phase: 'ready',
-          scene: {
-            sourceId: loaded.sourceId,
-            manifest,
-            // Labels may change while I/O is pending; use the latest labels for this request.
-            parts: Object.freeze(
-              keys.map((key) => Object.freeze({ key, label: props.labels[key] })),
-            ),
-            annotations: EMPTY_ANNOTATION_SNAPSHOT,
-            focusedPart,
-            preview: null,
-            hover: NO_HOVER,
-          },
+        hover.value = NO_HOVER;
+        scene.value = {
+          sourceId: loaded.sourceId,
+          manifest,
+          zones: catalogFor(manifest),
+          annotations: EMPTY_ANNOTATION_SNAPSHOT,
+          focusedPart: loaded.focusedPart,
+          returnPose: null,
         };
         publishHighlights();
         clearCameraLink();
@@ -516,28 +471,36 @@ onMounted(() => {
         initialPose = undefined;
         invalidLink = false;
       } catch (error: unknown) {
-        if (lifetime.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-          return;
+        if (!cancelled && !(error instanceof Error && error.name === 'AbortError')) {
+          loadError.value = true;
+          console.error(error);
         }
-        workspace.value = { ...workspace.value, phase: 'error' };
-        console.error(error);
       }
     },
     { immediate: true },
   );
+  cleanup = () => {
+    lifetime.abort();
+    stopLoading();
+    stopZones();
+    stopFrame();
+    inspector?.dispose();
+  };
 });
+
+/** The loaded manifest determines which catalog entries can interact with this scene. */
+function catalogFor(manifest: AssemblyManifest<K>): readonly DamageZone[] {
+  const keys = new Set(manifest.parts.filter((part) => part.interactive).map((part) => part.key));
+  return props.zones.filter(({ key }) => keys.has(key)).map((zone) => ({ ...zone }));
+}
 
 onBeforeUnmount(() => {
   const instance = viewer;
   viewer = null;
   try {
-    stopLoading?.();
-    cancelPreviewTimer();
+    cleanup?.();
     stopAnnotations?.();
     clearCameraLink();
-    for (const unsubscribe of subscriptions) {
-      unsubscribe();
-    }
   } finally {
     void instance?.dispose().catch(console.error);
   }
@@ -546,133 +509,345 @@ onBeforeUnmount(() => {
 
 <template>
   <main
-    class="relative flex h-dvh w-full"
-    :data-view-mode="mode"
-    :data-display-mode="mode === 'free' ? freeDisplay : null"
+    ref="container"
+    class="inspection"
+    :data-hovered-part="highlights.hovered"
+    :data-selected-part="highlights.selected"
   >
-    <div
-      ref="container"
-      class="relative min-h-0 w-full flex-1"
+    <canvas
+      ref="canvas"
+      class="block size-full touch-none"
       :class="highlights.hovered ? 'cursor-pointer' : 'cursor-grab'"
-      :data-hovered-part="highlights.hovered"
-      :data-selected-part="highlights.selected"
-    >
-      <canvas ref="canvas" class="block size-full touch-none"></canvas>
-      <Message v-if="loadError" variant="error" class="absolute inset-x-4 top-4 z-4">
-        {{
-          scene
-            ? 'Could not load replacement; showing previous model.'
-            : 'Could not load the model.'
-        }}
-      </Message>
-      <AnnotationsOverlay
-        v-if="annotationsEnabled"
-        :snapshot="snapshot"
-        :settings="annotationSettings"
-        :viewport="viewport"
-        :parts="interactiveParts"
-        :hovered="highlights.hovered"
-        :selected="highlights.selected"
-        :allowed-parts="allowedParts"
-        :interactive="mode === 'free'"
-        @activate="activateFreePart"
-        @hover-change="setHover('annotation', $event)"
-      />
-      <section
-        v-show="annotationsEnabled"
-        ref="cameraPanel"
-        class="absolute right-3 bottom-3 z-3 max-w-[calc(100%-1.5rem)] cursor-auto text-left select-text"
-        aria-label="Camera pose"
-      >
-        <Card
-          :ui="{
-            root: 'border-(--ui-border)',
-            body: 'grid gap-1.5 p-2.5 font-mono text-[11px]/normal',
-          }"
+      aria-label="Triumph Tiger 800 XRx 3D scan"
+    ></canvas>
+
+    <header v-show="hudVisible" ref="header" class="scan-heading">
+      <h1>TRIUMPH TIGER 800 XRx</h1>
+      <p>POST-CRASH 3DGS SCAN · 7 DAMAGED ZONES</p>
+      <div class="scan-actions">
+        <Button v-if="selected !== null" variant="text" class="hud-action" @click="overview">
+          ← OVERVIEW
+        </Button>
+        <Button variant="text" class="hud-action" data-hud-toggle="hide" @click="toggleHud"
+          >HIDE UI</Button
         >
-          <output
-            class="wrap-anywhere whitespace-pre-wrap"
-            aria-label="Camera coordinates"
-            aria-live="off"
-          >
-            {{ cameraDisplay }}
-          </output>
+      </div>
+    </header>
+
+    <AnnotationsOverlay
+      v-if="hudVisible && scene"
+      :snapshot="snapshot"
+      :settings="annotationSettings"
+      :viewport="viewport"
+      :parts="activeZones"
+      :hovered="highlights.hovered"
+      :selected="selected"
+      :allowed-parts="allowedParts"
+      @activate="selectPart"
+      @hover-change="setHover('pin', $event)"
+    />
+
+    <div v-show="hudVisible" class="right-hud">
+      <nav
+        v-show="(!compact || zonesOpen) && activeZones.length"
+        id="damage-zones"
+        ref="partsPanel"
+        class="zone-list"
+        aria-label="Damage zones"
+      >
+        <ol>
+          <li v-for="(zone, index) in activeZones" :key="scene?.sourceId + ':' + zone.key">
+            <Button
+              variant="text"
+              class="zone-row"
+              :ui="{ content: 'w-full', label: 'w-full' }"
+              :data-zone="zone.key"
+              :data-source="scene?.sourceId"
+              :data-hovered="highlights.hovered === zone.key || undefined"
+              :pressed="selected === zone.key"
+              :aria-label="
+                [String(index + 1).padStart(2, '0'), zone.label, zone.status]
+                  .filter(Boolean)
+                  .join(' ')
+              "
+              :aria-describedby="selected === zone.key ? 'damage-note-' + zone.key : undefined"
+              @pointerenter="setHover('row', zone.key)"
+              @pointerleave="setHover('row', null)"
+              @focus="previewRow($event, zone.key)"
+              @blur="setHover('keyboard', null)"
+              @click="selectPart(zone.key, $event)"
+            >
+              <span class="zone-cells">
+                <span class="zone-number">{{ String(index + 1).padStart(2, '0') }}</span>
+                <span>{{ zone.label }}</span>
+                <span class="zone-status">{{ zone.status || '—' }}</span>
+              </span>
+            </Button>
+            <p v-if="selected === zone.key" :id="'damage-note-' + zone.key" class="damage-note">
+              {{ zone.description || 'Damage description pending.' }}
+            </p>
+          </li>
+        </ol>
+      </nav>
+
+      <section ref="cameraPanel" class="camera-hud" aria-label="Camera">
+        <p v-if="compact && !zonesOpen && selectedZone" class="damage-note compact-note">
+          {{ selectedZone.description || 'Damage description pending.' }}
+        </p>
+        <output
+          v-if="!compact"
+          class="camera-coordinates"
+          aria-label="Camera coordinates"
+          aria-live="off"
+        >
+          {{ cameraDisplay }}
+        </output>
+        <div class="camera-actions">
           <Button
-            variant="outline"
-            class="justify-self-start text-[11px]"
-            :disabled="!cameraReady"
-            @click="saveCameraLink"
+            v-if="compact && activeZones.length"
+            variant="text"
+            class="hud-action zones-toggle"
+            :aria-expanded="zonesOpen"
+            aria-controls="damage-zones"
+            @click="toggleZones"
           >
-            Save camera link
+            ZONES ({{ activeZones.length }})
           </Button>
-          <span class="empty:hidden" role="status">{{ cameraLinkStatus }}</span>
-        </Card>
+          <Button variant="text" class="hud-action" :disabled="!scene" @click="saveCameraLink">
+            {{ compact ? 'COPY LINK' : 'COPY CAMERA LINK' }}
+          </Button>
+          <Button variant="text" class="hud-action" :disabled="!scene" @click="resetView">
+            {{ compact ? 'RESET' : 'RESET VIEW' }}
+          </Button>
+        </div>
+        <p v-if="cameraStatus?.message" class="camera-message" role="status">
+          {{ cameraStatus.message }}
+        </p>
       </section>
     </div>
-    <section
-      ref="modePanel"
-      class="absolute top-3 right-3 z-3 grid max-w-[calc(50%-1.125rem)] gap-2"
+
+    <Button
+      v-show="!hudVisible"
+      variant="text"
+      class="hud-action restore-hud"
+      data-hud-toggle="show"
+      @click="toggleHud"
+      >SHOW UI</Button
     >
-      <ButtonGroup
-        :model-value="mode"
-        :allow-empty="false"
-        aria-label="View mode"
-        @update:model-value="
-          ($event === 'free' || $event === 'parts') && setDisplay($event, freeDisplay)
-        "
-      >
-        <Button
-          v-for="item in viewModes"
-          :key="item.value"
-          :value="item.value"
-          :data-mode="item.value"
-          variant="secondary"
-          class="min-w-0 flex-1 px-1.5 font-mono text-xs aria-pressed:text-(--ui-primary)"
-        >
-          {{ item.label }}
-        </Button>
-      </ButtonGroup>
-      <ButtonGroup
-        v-if="mode === 'free'"
-        :model-value="freeDisplay"
-        :allow-empty="false"
-        orientation="vertical"
-        aria-label="Annotation display"
-        @update:model-value="
-          ($event === 'clean' || $event === 'contextual' || $event === 'all') &&
-          setDisplay('free', $event)
-        "
-      >
-        <Button
-          v-for="item in displayModes"
-          :key="item.value"
-          :value="item.value"
-          :data-mode="item.value"
-          variant="secondary"
-          class="h-auto min-h-7 justify-start px-2 py-1.5 text-left font-mono text-xs aria-pressed:text-(--ui-primary)"
-        >
-          {{ item.label }}
-        </Button>
-      </ButtonGroup>
-    </section>
-    <nav
-      v-show="mode === 'parts' && interactiveParts.length > 0"
-      ref="partsPanel"
-      class="absolute top-3 left-3 z-3 flex max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] flex-col gap-1 overflow-auto max-[600px]:max-h-[calc(50%-1.125rem)] max-[600px]:max-w-[calc(50%-1.125rem)]"
-      aria-label="Motorcycle parts"
-    >
-      <Button
-        v-for="part in interactiveParts"
-        :key="`${scene?.sourceId}:${part.key}`"
-        variant="outline"
-        class="h-auto min-h-7 shrink-0 justify-start px-2.5 py-1.5 text-left font-mono text-xs [--ui-button-bg:var(--ui-surface)] hover:[--ui-button-bg:var(--ui-muted)] aria-pressed:text-(--ui-primary) aria-pressed:[--ui-button-border:var(--ui-primary)] focus-visible:outline-offset-[-2px]"
-        :data-part="part.key"
-        :data-source="scene?.sourceId"
-        :pressed="highlights.selected === part.key"
-        @click.prevent="activateListPart(part.key, $event)"
-      >
-        {{ part.label }}
-      </Button>
-    </nav>
+
+    <Message v-if="hudVisible && loadError" variant="error" class="load-error">
+      {{
+        scene ? 'Could not load replacement; showing previous scan.' : 'Could not load the scan.'
+      }}
+    </Message>
   </main>
 </template>
+
+<style scoped>
+.inspection {
+  position: relative;
+  height: 100dvh;
+  overflow: hidden;
+  color: var(--ui-text);
+  --hud-edge: clamp(12px, 2.2vw, 32px);
+  --hud-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+.scan-heading,
+.right-hud,
+.restore-hud,
+.load-error {
+  position: absolute;
+  z-index: 3;
+}
+.scan-heading {
+  inset: var(--hud-edge) auto auto var(--hud-edge);
+  max-width: min(60%, 34rem);
+  pointer-events: none;
+  text-shadow: 0 1px 5px #0c0d0f;
+}
+.scan-heading h1 {
+  margin: 0;
+  color: #e5e5e0;
+  font:
+    650 clamp(20px, 2.4vw, 34px)/1.08 system-ui,
+    sans-serif;
+  letter-spacing: -0.035em;
+}
+.scan-heading p {
+  margin: 7px 0 6px;
+  color: #c2c7d0;
+  font: 10px/1.5 var(--hud-mono);
+  letter-spacing: 0.06em;
+}
+.scan-actions,
+.camera-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.hud-action {
+  pointer-events: auto;
+  color: #e5e5e0;
+  font: 10px/1.4 var(--hud-mono);
+  letter-spacing: 0.035em;
+  padding-inline: 5px;
+  min-height: 28px;
+  --ui-button-bg: transparent;
+  --ui-button-border: transparent;
+}
+.hud-action:hover,
+.hud-action:focus-visible {
+  color: #fff;
+  --ui-button-bg: #1b1e24;
+}
+.hud-action:focus-visible,
+.zone-row:focus-visible {
+  outline: 1px solid var(--ui-primary);
+  outline-offset: -2px;
+}
+.right-hud {
+  inset: var(--hud-edge) var(--hud-edge) var(--hud-edge) auto;
+  display: flex;
+  width: min(240px, 38vw);
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+}
+.zone-list {
+  pointer-events: auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.zone-list ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.zone-list li {
+  border-top: 1px solid #5a606b55;
+}
+.zone-list li:last-child {
+  border-bottom: 1px solid #5a606b55;
+}
+.zone-row {
+  width: 100%;
+  min-height: 36px;
+  padding-inline: 6px;
+  border-radius: 0;
+  color: #e5e5e0;
+  font: 600 11px/1.3 var(--hud-mono);
+  text-align: left;
+  text-transform: uppercase;
+  text-shadow: 0 1px 3px #0c0d0f;
+  --ui-button-bg: transparent;
+  --ui-button-border: transparent;
+}
+.zone-row :deep(.ui-button-inner) {
+  width: 100%;
+}
+.zone-cells {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  overflow: visible;
+  white-space: normal;
+}
+.zone-number,
+.zone-status {
+  color: #c2c7d0;
+  font-weight: 400;
+}
+.zone-status {
+  overflow-wrap: anywhere;
+}
+.zone-row[data-hovered],
+.zone-row[aria-pressed='true'] {
+  color: #fff;
+  --ui-button-bg: #252930d9;
+}
+.zone-row[data-hovered] .zone-number,
+.zone-row[aria-pressed='true'] .zone-number {
+  color: var(--ui-primary);
+}
+.zone-row[aria-pressed='true'] {
+  box-shadow: inset 2px 0 var(--ui-primary);
+}
+.damage-note {
+  margin: 0;
+  padding: 3px 6px 9px 28px;
+  color: #c2c7d0;
+  font:
+    11px/1.4 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 4px #0c0d0f;
+}
+.camera-hud {
+  pointer-events: auto;
+  color: #c2c7d0;
+  font: 10px/1.55 var(--hud-mono);
+  text-shadow: 0 1px 5px #0c0d0f;
+}
+.camera-coordinates {
+  display: block;
+  padding-inline: 5px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.camera-message {
+  margin: 0 5px;
+}
+.restore-hud {
+  inset: auto var(--hud-edge) var(--hud-edge) auto;
+  --ui-button-bg: #0c0d0fb8;
+}
+.restore-hud:hover,
+.restore-hud:focus-visible {
+  --ui-button-bg: #111317;
+}
+.load-error {
+  inset: auto auto var(--hud-edge) var(--hud-edge);
+  max-width: min(360px, calc(100% - 2 * var(--hud-edge)));
+}
+@media (width < 640px) {
+  .scan-heading {
+    max-width: calc(100% - 2 * var(--hud-edge));
+  }
+  .right-hud {
+    inset: auto var(--hud-edge) var(--hud-edge);
+    width: auto;
+    gap: 6px;
+  }
+  .zone-list {
+    max-height: 40dvh;
+    background: #0c0d0feb;
+  }
+  .zone-row,
+  .hud-action {
+    min-height: 44px;
+  }
+  .camera-actions {
+    justify-content: flex-end;
+    column-gap: 8px;
+  }
+  .camera-hud {
+    background: #0c0d0fdb;
+  }
+  .zones-toggle {
+    margin-right: auto;
+  }
+  .compact-note {
+    padding: 6px 8px;
+  }
+  .camera-message {
+    text-align: right;
+  }
+  .load-error {
+    bottom: 64px;
+  }
+}
+</style>

@@ -71,7 +71,15 @@ export class SplatAssembly<K extends string> {
 
   /** Pointer queries always pick at the current pose. */
   pick(ndc: Vector2): K | null {
-    return this.preparePick()(ndc);
+    return this.pickPointer(ndc) ?? null;
+  }
+
+  /** Scene input distinguishes a body hit from a ray that missed the bike. */
+  pickPointer(ndc: Vector2): K | null | undefined {
+    if (!this.#disposed) {
+      this.#pickQuery.prepare();
+    }
+    return this.#pickPrepared(ndc);
   }
 
   /** Borrows a picker for one synchronous batch at the current pose. */
@@ -79,12 +87,14 @@ export class SplatAssembly<K extends string> {
     if (!this.#disposed) {
       this.#pickQuery.prepare();
     }
-    return this.#pickPrepared;
+    return this.#pickPart;
   };
 
-  readonly #pickPrepared = (ndc: Vector2): K | null => {
+  readonly #pickPart = (ndc: Vector2): K | null => this.#pickPrepared(ndc) ?? null;
+
+  #pickPrepared(ndc: Vector2): K | null | undefined {
     if (this.#disposed) {
-      return null;
+      return undefined;
     }
 
     this.#pickQuery.setRay(ndc);
@@ -93,8 +103,8 @@ export class SplatAssembly<K extends string> {
       this.#pickQuery.containsCenter,
     );
     // Noninteractive hits still occlude parts on the far side.
-    return hit === null ? null : this.#compiled.partKeyAt(hit);
-  };
+    return hit === null ? undefined : this.#compiled.partKeyAt(hit);
+  }
 
   /** Copies the complete splat bounds into target in current world coordinates. */
   getWorldBounds(target = new Sphere()): Sphere {

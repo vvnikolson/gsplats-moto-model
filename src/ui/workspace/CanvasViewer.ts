@@ -7,14 +7,10 @@ import type {
 } from '@/engine/contracts.ts';
 import { SplatViewer } from '@/engine/core/SplatViewer.ts';
 
-/** Free navigation with optional picking, or orbit and zoom around a reached part. */
-export type CanvasInputMode = 'free-picking' | 'free-camera' | 'focus-orbit';
-
-/** Scene hit for the UI. A miss or a noninteractive part yields null. */
-export interface PartPointerEvent<K extends string> {
-  readonly type: 'hover' | 'click';
-  readonly partKey: K | null;
-}
+/** Hover reports a part or clears it. Click also distinguishes body from background. */
+type PartPointerEvent<K extends string> =
+  | { readonly type: 'hover'; readonly partKey: K | null }
+  | { readonly type: 'click'; readonly partKey: K | null | undefined };
 
 /** Connects a mounted canvas to one scene and its UI interaction handler. */
 interface CanvasViewerOptions<K extends string> {
@@ -51,7 +47,8 @@ export class CanvasViewer<K extends string> {
   readonly #clicks: PointerPosition[] = [];
   #observer: ResizeObserver | null = null;
   #disposePromise: Promise<void> | null = null;
-  #mode: CanvasInputMode = 'free-picking';
+  #hudVisible = true;
+  #setInspectorVisible?: (visible: boolean) => void;
   #pointer: (PointerPosition & { readonly pointerId: number }) | null = null;
   #pressed: { pointerId: number; origin: PointerPosition; maxDistanceSquared: number } | null =
     null;
@@ -69,7 +66,13 @@ export class CanvasViewer<K extends string> {
       loadInspector: inspector
         ? async () => {
             const { Inspector } = await import('three/addons/inspector/Inspector.js');
-            return () => new Inspector();
+            return () => {
+              const panel = new Inspector();
+              panel.domElement.dataset.viewerInspector = '';
+              this.#setInspectorVisible = (visible) => panel.setVisible(visible);
+              panel.setVisible(this.#hudVisible);
+              return panel;
+            };
           }
         : undefined,
       viewport: this.#viewport(),
@@ -114,15 +117,15 @@ export class CanvasViewer<K extends string> {
     }
   }
 
-  /** Applies the UI's navigation and picking policy together. */
-  setInputMode(mode: CanvasInputMode): void {
-    if (this.#listeners.signal.aborted || this.#mode === mode) {
+  /** Hides browser diagnostics and pauses picking while camera gestures stay active. */
+  setHudVisible(visible: boolean): void {
+    if (this.#listeners.signal.aborted || this.#hudVisible === visible) {
       return;
     }
-    this.#mode = mode;
-    this.#engine.setNavigationMode(mode === 'focus-orbit' ? mode : 'free');
+    this.#hudVisible = visible;
+    this.#setInspectorVisible?.(visible);
     this.#resetPicking();
-    if (mode === 'free-picking' && this.#engine.isInteractive) {
+    if (visible && this.#engine.isInteractive) {
       this.#engine.requestFrame();
     }
   }
@@ -173,7 +176,7 @@ export class CanvasViewer<K extends string> {
     return this.#canvas.ownerDocument.elementFromPoint(clientX, clientY) === this.#canvas;
   }
 
-  #pick({ clientX, clientY }: PointerPosition): K | null {
+  #pick({ clientX, clientY }: PointerPosition): K | null | undefined {
     const rect = this.#canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
       return null;
@@ -186,11 +189,12 @@ export class CanvasViewer<K extends string> {
 
   /** Runs after camera motion so selection and highlights can reach the same draw. */
   #updatePicking = (): void => {
-    if (this.#listeners.signal.aborted || this.#mode !== 'free-picking') {
+    if (this.#listeners.signal.aborted || !this.#hudVisible) {
       return;
     }
     const pointer = this.#pointer;
     let hoverHit: K | null | undefined;
+    let sampledHover = false;
     if (!this.#engine.isInteractive) {
       // Keep a pending query until motion and inertia settle.
       this.#setHovered(null);
@@ -198,15 +202,16 @@ export class CanvasViewer<K extends string> {
       this.#hoverPending = false;
       if (pointer && this.#isOverCanvas(pointer)) {
         hoverHit = this.#pick(pointer);
+        sampledHover = true;
       }
       this.#setHovered(hoverHit ?? null);
     }
 
     try {
-      // A callback can reset the view or change modes. Those operations clear this queue.
+      // Match the exact pixel so the same pointer position needs one query per frame.
       for (const position of this.#clicks) {
         const partKey =
-          hoverHit !== undefined &&
+          sampledHover &&
           position.clientX === pointer?.clientX &&
           position.clientY === pointer.clientY
             ? hoverHit
@@ -250,11 +255,18 @@ export class CanvasViewer<K extends string> {
   }
 
   #onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType !== 'touch' && ![0, 1, 2].includes(event.button)) {
+      return;
+    }
     this.#pressed =
-      this.#mode === 'free-picking' &&
+      this.#hudVisible &&
       this.#contacts.size === 0 &&
       event.isPrimary &&
-      event.button === 0
+      event.button === 0 &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.altKey
         ? {
             pointerId: event.pointerId,
             origin: { clientX: event.clientX, clientY: event.clientY },
@@ -262,9 +274,6 @@ export class CanvasViewer<K extends string> {
           }
         : null;
 
-    if (event.pointerType !== 'touch' && ![0, 1, 2].includes(event.button)) {
-      return;
-    }
     this.#canvas.setPointerCapture(event.pointerId);
     if (this.#contacts.size === 0) {
       this.#engine.navigate({ type: 'start' });
@@ -279,20 +288,27 @@ export class CanvasViewer<K extends string> {
 
   #onPointerMove = (event: PointerEvent): void => {
     this.#recordMovement(event);
-    if (event.isPrimary && event.target === this.#canvas) {
+    if (event.isPrimary && event.pointerType !== 'touch' && event.target === this.#canvas) {
       this.#pointer = {
         pointerId: event.pointerId,
         clientX: event.clientX,
         clientY: event.clientY,
       };
       this.#hoverPending = true;
-      if (this.#mode === 'free-picking' && this.#engine.isInteractive) {
+      if (this.#hudVisible && this.#engine.isInteractive) {
         this.#engine.requestFrame();
       }
     }
 
     const contact = this.#contacts.get(event.pointerId);
     if (contact) {
+      // Hold the first delta until the same threshold that disqualifies a click.
+      if (
+        this.#pressed?.pointerId === event.pointerId &&
+        this.#pressed.maxDistanceSquared <= CLICK_DISTANCE_SQUARED
+      ) {
+        return;
+      }
       this.#moveContact(event, contact);
     }
   };
@@ -399,6 +415,7 @@ export class CanvasViewer<K extends string> {
 
   #onWheel = (event: WheelEvent): void => {
     event.preventDefault();
+    this.#pressed = null;
     const units =
       event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.#canvas.clientHeight : 1;
     this.#engine.navigate({ type: 'dolly', scale: 0.95 ** ((-event.deltaY * units) / 100) });

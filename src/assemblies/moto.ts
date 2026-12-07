@@ -7,6 +7,7 @@ import RIGHT_FOOTPEG_URL from '/models/moto/Right_footpeg.spz?url';
 import RIGHT_MIRROR_URL from '/models/moto/Right_mirror.spz?url';
 import RIGHT_PASS_FOOTPEG_URL from '/models/moto/Right_pass_footpeg.spz?url';
 import type { AssemblyManifest, CameraNavigationLimits } from '../engine/contracts.ts';
+import damage from './moto-damage.json' with { type: 'json' };
 
 /** The photo set covers the sides, so keep both manual and animated views near the horizon. */
 export const motoNavigationLimits: CameraNavigationLimits = {
@@ -77,13 +78,23 @@ export const motoAssembly = {
 /** Domain names come from the manifest; numeric GPU IDs remain inside the viewer. */
 export type MotoPartKey = (typeof motoAssembly.parts)[number]['key'];
 
-export const motoPartLabels: Readonly<Record<MotoPartKey, string>> = {
-  body: 'Body',
-  case: 'Case',
-  crash_bars: 'Crash bars',
-  exhaust_pipe: 'Exhaust pipe',
-  rear_brake_pedal: 'Rear brake pedal',
-  right_footpeg: 'Right footpeg',
-  right_mirror: 'Right mirror',
-  right_pass_footpeg: 'Passenger footpeg',
-};
+/** Report text can be filled independently of the scan and its camera presets. */
+interface DamageReport {
+  readonly status: string | null;
+  readonly description: string | null;
+}
+
+const reports: Readonly<Record<Exclude<MotoPartKey, 'body'>, DamageReport>> = damage;
+
+/** When the same zone appears in two places, both use this inspection order and label. */
+const zoneLabels = [
+  ['crash_bars', 'Crash bars'],
+  ['right_mirror', 'Right mirror'],
+  ['case', 'Case'],
+  ['exhaust_pipe', 'Exhaust pipe'],
+  ['rear_brake_pedal', 'Rear brake pedal'],
+  ['right_footpeg', 'Right footpeg'],
+  ['right_pass_footpeg', 'Passenger footpeg'],
+] as const satisfies readonly (readonly [keyof typeof reports, string])[];
+
+export const motoZones = zoneLabels.map(([key, label]) => ({ key, label, ...reports[key] }));

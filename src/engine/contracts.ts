@@ -180,15 +180,16 @@ export interface ViewerPort<K extends string> {
   setHighlightedParts(state: HighlightState<K>): void;
   /**
    * Returns the accepted focus. An unknown or noninteractive key keeps the current focus.
-   * Null cancels the flight and clears focus at the displayed pose.
+   * Null clears part focus and its flight at the displayed pose.
    */
   focusPart(key: K | null): K | null;
+  /** Clears part focus and flies to a pose or to the fitted overview when omitted. */
+  flyToCameraPose(pose?: CameraPose): void;
   /** Returns an independent, deeply frozen snapshot of the displayed orbit. */
   getCameraPose(): CameraPose;
   /**
    * Replaces a loaded scene's view, cancelling flight and inertia. Wraps azimuth and clamps polar.
    * Moving the look-at clears part focus, even when the world position is unchanged.
-   * Throws Error if the host has restricted navigation to the focused part.
    * Throws RangeError for malformed data, invalid numbers or an unrepresentable pose.
    * Requires a loaded assembly.
    */

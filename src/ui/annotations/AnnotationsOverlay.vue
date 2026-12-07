@@ -22,12 +22,12 @@ import type { AnnotationSettings } from './AnnotationSettings.ts';
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;
 const pinButtonUi = {
-  root: 'box-border h-(--pin-height) w-max max-w-(--pin-max-width) -translate-1/2 rounded-(--pin-corner-radius) px-2 py-0 font-mono text-[11px]/5 font-normal uppercase text-[color:var(--pin-accent,#b8bdc7)] [--ui-button-bg:rgba(12,13,15,0.9)] [--ui-button-border:var(--pin-accent,var(--ui-border))] focus-visible:outline-offset-[-2px] focus-visible:outline-(--ui-text) disabled:opacity-100',
+  root: 'box-border h-(--pin-height) w-max max-w-(--pin-max-width) -translate-1/2 rounded-(--pin-corner-radius) px-2 py-0 font-mono text-[11px]/5 font-normal uppercase text-[color:var(--pin-accent,#c2c7d0)] [--ui-button-bg:rgba(12,13,15,0.92)] [--ui-button-border:var(--pin-accent,var(--ui-border))] focus-visible:outline-offset-[-2px] focus-visible:outline-(--ui-text) disabled:opacity-100',
   content: 'min-w-0',
   label: 'truncate [text-box:initial]',
 };
 
-/** Application-owned text and identity, in manifest order. */
+/** Application-owned text and identity, in catalog order. */
 interface AnnotationLabel {
   readonly key: K;
   readonly label: string;
@@ -48,13 +48,11 @@ interface OverlayProps {
   parts: readonly AnnotationLabel[];
   hovered: K | null;
   selected: K | null;
-  /** Null or omitted admits every part; each still needs a valid slot. */
-  allowedParts?: readonly K[] | null;
-  /** Passive labels keep their placement and let pointer input reach the canvas. */
-  interactive?: boolean;
+  /** Null admits every part; each still needs a valid slot. */
+  allowedParts: readonly K[] | null;
 }
 
-const props = withDefaults(defineProps<OverlayProps>(), { interactive: true });
+const props = defineProps<OverlayProps>();
 const emit = defineEmits<{
   activate: [key: K];
   hoverChange: [key: K | null];
@@ -89,7 +87,8 @@ const frameInput = computed<AnnotationFrameInput<K>>(() => ({
   viewport: props.viewport,
   sizes: sizes.value,
   selected: props.selected,
-  allowedParts: props.allowedParts ?? null,
+  hovered: props.hovered,
+  allowedParts: props.allowedParts,
   reducedMotion: reducedMotion.value,
 }));
 const labels = computed(
@@ -110,16 +109,6 @@ watch(
     }
   },
   { flush: 'pre' },
-);
-
-watch(
-  () => props.interactive,
-  (interactive) => {
-    if (!interactive) {
-      clearInteraction();
-    }
-  },
-  { flush: 'sync' },
 );
 
 function measureLabel(key: K): LabelRegistration['ref'] {
@@ -216,7 +205,7 @@ function syncVisibility(): void {
 function publish(next: AnnotationPresentationResult<K>): void {
   const sourceChanged = next.sourceId !== presentation.value.sourceId;
   presentation.value = next;
-  clearInteraction(sourceChanged || !props.interactive ? undefined : next);
+  clearInteraction(sourceChanged ? undefined : next);
 }
 
 /** Check the old DOM against the newly committed result before Vue patches the buttons. */
@@ -250,7 +239,6 @@ function ownsEvent(event: Event): boolean {
 /** Frame DTOs are replaceable; part identity and current eligibility decide interaction. */
 function isInteractive(event: Event, key: K): boolean {
   return (
-    props.interactive &&
     ownsEvent(event) &&
     presentation.value.pins.some((pin) => pin.partKey === key && pin.interactive)
   );
@@ -385,7 +373,7 @@ onBeforeUnmount(() => {
           :data-source="presentation.sourceId"
           :style="{ width: `${item.width}px` }"
           :pressed="selected === item.partKey"
-          :disabled="!interactive || !item.interactive"
+          :disabled="!item.interactive"
           :title="labels.get(item.partKey) ?? item.partKey"
           @pointerenter="isInteractive($event, item.partKey) && setHovered(item.partKey)"
           @pointerleave="leave($event, item.partKey)"
