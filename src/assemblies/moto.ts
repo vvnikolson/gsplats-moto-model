@@ -1,13 +1,13 @@
-import BODY_URL from '/models/moto/body.spz?url';
-import CASE_URL from '/models/moto/Case.spz?url';
-import CRASH_BARS_URL from '/models/moto/Crash_bars.spz?url';
-import EXHAUST_PIPE_URL from '/models/moto/Exhaust_pipe.spz?url';
-import REAR_BRAKE_PEDAL_URL from '/models/moto/Rear_brake_pedal.spz?url';
-import RIGHT_FOOTPEG_URL from '/models/moto/Right_footpeg.spz?url';
-import RIGHT_MIRROR_URL from '/models/moto/Right_mirror.spz?url';
-import RIGHT_PASS_FOOTPEG_URL from '/models/moto/Right_pass_footpeg.spz?url';
 import type { AssemblyManifest, CameraNavigationLimits } from '../engine/contracts.ts';
 import damage from './moto-damage.json' with { type: 'json' };
+
+const modelBaseUrl = (
+  import.meta.env.VITE_MODEL_BASE_URL?.trim() || `${import.meta.env.BASE_URL}models/moto`
+).replace(/\/+$/, '');
+
+function modelUrl(filename: string): string {
+  return `${modelBaseUrl}/${filename}`;
+}
 
 /** The photo set covers the sides, so keep both manual and animated views near the horizon. */
 export const motoNavigationLimits: CameraNavigationLimits = {
@@ -18,46 +18,46 @@ export const motoNavigationLimits: CameraNavigationLimits = {
 /** All parts share the SPZ axes and the studio calibration. */
 export const motoAssembly = {
   parts: [
-    { key: 'body', url: BODY_URL, interactive: false },
+    { key: 'body', url: modelUrl('body.spz'), interactive: false },
     {
       key: 'crash_bars',
-      url: CRASH_BARS_URL,
+      url: modelUrl('Crash_bars.spz'),
       interactive: true,
       viewPreset: { direction: [-1, -0.12, -0.35] },
     },
     {
       key: 'case',
-      url: CASE_URL,
+      url: modelUrl('Case.spz'),
       interactive: true,
       viewPreset: { direction: [-0.6, -0.18, 1] },
     },
     {
       key: 'exhaust_pipe',
-      url: EXHAUST_PIPE_URL,
+      url: modelUrl('Exhaust_pipe.spz'),
       interactive: true,
       viewPreset: { direction: [-1, -0.08, 0.25] },
     },
     {
       key: 'rear_brake_pedal',
-      url: REAR_BRAKE_PEDAL_URL,
+      url: modelUrl('Rear_brake_pedal.spz'),
       interactive: true,
       viewPreset: { direction: [-1, -0.18, -0.2], distanceFactor: 1.35 },
     },
     {
       key: 'right_footpeg',
-      url: RIGHT_FOOTPEG_URL,
+      url: modelUrl('Right_footpeg.spz'),
       interactive: true,
       viewPreset: { direction: [-1, -0.12, -0.1], distanceFactor: 1.6 },
     },
     {
       key: 'right_mirror',
-      url: RIGHT_MIRROR_URL,
+      url: modelUrl('Right_mirror.spz'),
       interactive: true,
       viewPreset: { direction: [-1, -0.1, -0.15], distanceFactor: 1.2 },
     },
     {
       key: 'right_pass_footpeg',
-      url: RIGHT_PASS_FOOTPEG_URL,
+      url: modelUrl('Right_pass_footpeg.spz'),
       interactive: true,
       viewPreset: { direction: [-1, -0.12, 0.2] },
     },
