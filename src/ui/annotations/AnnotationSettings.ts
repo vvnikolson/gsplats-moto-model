@@ -1,5 +1,5 @@
-import type { PinSolverParameters } from '../../math/pin-solver.ts';
-import { createChangeSignal } from '../../shared/changeSignal.ts';
+import type { PinSolverParameters } from '@/math/pin-solver';
+import { createChangeSignal } from '@/shared/changeSignal';
 
 /** Live presentation settings. Sampling budgets and geometry compilation stay independent. */
 export interface AnnotationParameters extends PinSolverParameters {

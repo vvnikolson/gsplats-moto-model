@@ -1,8 +1,11 @@
 import type { BufferGeometry } from 'three/webgpu';
 import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
-import type { AssemblyManifest, AssemblyTransform } from '../contracts.ts';
-import { compileSplatAssembly, type CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
-import { PartRegistry } from './PartRegistry.ts';
+import type { AssemblyManifest, AssemblyTransform } from '@/engine/contracts';
+import {
+  compileSplatAssembly,
+  type CompiledSplatAssembly,
+} from '@/engine/splats/CompiledSplatAssembly';
+import { PartRegistry } from '@/engine/splats/PartRegistry';
 
 /** I/O boundary. A successful load transfers one geometry to AssemblyLoader. */
 export interface SplatGeometrySource {

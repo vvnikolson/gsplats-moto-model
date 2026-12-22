@@ -1,4 +1,4 @@
-import type { Bounds3 } from './geometry.ts';
+import type { Bounds3 } from '@/math/geometry';
 
 /** Includes one source Gaussian out to two standard deviations, as in GaussianSplat. */
 export function includeSplatBounds(

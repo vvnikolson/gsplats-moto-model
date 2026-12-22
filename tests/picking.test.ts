@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BufferAttribute, BufferGeometry, Euler, Matrix4, Raycaster, Vector3 } from 'three/webgpu';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { SplatBVH } from '../src/math/index.ts';
+import type { SplatBVH } from '@/math/splat-bvh';
 
-import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
-import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
+import { compileSplatAssembly } from '@/engine/splats/CompiledSplatAssembly';
+import { PartRegistry } from '@/engine/splats/PartRegistry';
 
 function compileSource(geometry: BufferGeometry) {
   return compileSplatAssembly(

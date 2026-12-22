@@ -1,7 +1,7 @@
 <script setup vapor lang="ts">
 import { ConfigProvider } from 'vael-ui/vapor';
-import { motoAssembly, motoNavigationLimits, motoZones } from './assemblies/moto';
-import WorkspaceCanvas from './ui/workspace/WorkspaceCanvas.vue';
+import { motoAssembly, motoNavigationLimits, motoZones } from '@/assemblies/moto';
+import WorkspaceCanvas from '@/ui/workspace/WorkspaceCanvas.vue';
 </script>
 
 <template>

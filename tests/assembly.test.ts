@@ -1,4 +1,4 @@
-import type { MotoPartKey } from '../src/assemblies/moto.ts';
+import type { MotoPartKey } from '@/assemblies/moto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
@@ -14,12 +14,12 @@ import {
   UnsignedByteType,
   Vector3,
 } from 'three/webgpu';
-import { AssemblyLoader, SPZGeometrySource } from '../src/engine/splats/AssemblyLoader.ts';
-import { compileSplatAssembly } from '../src/engine/splats/CompiledSplatAssembly.ts';
-import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
-import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { SplatBVH } from '../src/math/index.ts';
-import type { AssemblyManifest } from '../src/engine/contracts.ts';
+import { AssemblyLoader, SPZGeometrySource } from '@/engine/splats/AssemblyLoader';
+import { compileSplatAssembly } from '@/engine/splats/CompiledSplatAssembly';
+import { PartRegistry } from '@/engine/splats/PartRegistry';
+import { SplatAssembly } from '@/engine/splats/SplatAssembly';
+import { SplatBVH } from '@/math/splat-bvh';
+import type { AssemblyManifest } from '@/engine/contracts';
 
 const manifest: AssemblyManifest<MotoPartKey> = {
   parts: [

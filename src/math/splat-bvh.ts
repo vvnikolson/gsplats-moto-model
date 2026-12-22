@@ -1,10 +1,10 @@
-import type { Ray3 } from './geometry.ts';
+import type { Ray3 } from '@/math/geometry';
 import {
   GAUSSIAN_KERNEL_RADIUS,
   GAUSSIAN_COVARIANCE_FLOOR,
   rayBoxEntry,
   raySplatDistance,
-} from './ray.ts';
+} from '@/math/ray';
 
 const LEAF_SIZE = 32;
 

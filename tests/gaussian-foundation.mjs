@@ -9,8 +9,8 @@ import {
   WebGPURenderer,
 } from 'three/webgpu';
 import { Fn, instanceIndex, storage } from 'three/tsl';
-import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
+import { AssemblyLoader } from '@/engine/splats/AssemblyLoader';
+import { SplatAssembly } from '@/engine/splats/SplatAssembly';
 
 /** Two overlapping, differently colored splats make sorting observable in a pixel. */
 function splat(z, color, opacity) {

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Point3 } from '../src/math/geometry.ts';
+import type { Point3 } from '@/math/geometry';
 import {
   CameraFlight,
   createFlightSample,
   type FlightPose,
   type FlightSample,
-} from '../src/math/camera-flight.ts';
+} from '@/math/camera-flight';
 
 const limits = { minPolarAngle: Math.PI / 3, maxPolarAngle: (2 * Math.PI) / 3 };
 

@@ -1,4 +1,4 @@
-import { partitionSplatIndices } from './spatial-partition.ts';
+import { partitionSplatIndices } from '@/math/spatial-partition';
 
 /** One spatial region with a fixed source anchor included among its probes. */
 export interface SpatialRegion {

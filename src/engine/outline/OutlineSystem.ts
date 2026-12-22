@@ -8,8 +8,13 @@ import type {
   OutlinePatch,
   OutlineSnapshot,
   UnsubscribeFn,
-} from '../contracts.ts';
-import { buildCross4, buildPyramidDoG, type OutlineBuilder, type OutlineGraph } from './filters';
+} from '@/engine/contracts';
+import {
+  buildCross4,
+  buildPyramidDoG,
+  type OutlineBuilder,
+  type OutlineGraph,
+} from '@/engine/outline/filters';
 
 const parameterDescriptors = Object.freeze({
   cross4: Object.freeze({

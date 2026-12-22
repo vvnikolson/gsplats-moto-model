@@ -1,4 +1,4 @@
-import type { Point2, Rectangle } from './polygon.ts';
+import type { Point2, Rectangle } from '@/math/polygon';
 
 export const PIN_CORNER_RADIUS = 2;
 const MARGIN = 12;

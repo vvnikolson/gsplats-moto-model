@@ -1,5 +1,5 @@
-import type { Bounds3 } from './geometry.ts';
-import { clipPolygon, convexHull, type Point2 } from './polygon.ts';
+import type { Bounds3 } from '@/math/geometry';
+import { clipPolygon, convexHull, type Point2 } from '@/math/polygon';
 
 /** Reuses numeric scratch storage while projecting independent boxes through column-major matrices. */
 export class BoxCoverageProjector {

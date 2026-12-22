@@ -9,13 +9,13 @@ import {
   type BufferGeometry,
 } from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { AssemblyTransform } from '../contracts.ts';
-import type { PartRegistry } from './PartRegistry.ts';
-import type { Bounds3 } from '../../math/geometry.ts';
-import { includeSplatBounds } from '../../math/splat-bounds.ts';
-import { SplatBVH } from '../../math/splat-bvh.ts';
-import { partitionSplatIndices } from '../../math/spatial-partition.ts';
-import { sampleSpatialRegions } from '../../math/spatial-sampling.ts';
+import type { AssemblyTransform } from '@/engine/contracts';
+import type { PartRegistry } from '@/engine/splats/PartRegistry';
+import type { Bounds3 } from '@/math/geometry';
+import { includeSplatBounds } from '@/math/splat-bounds';
+import { SplatBVH } from '@/math/splat-bvh';
+import { partitionSplatIndices } from '@/math/spatial-partition';
+import { sampleSpatialRegions } from '@/math/spatial-sampling';
 
 /** Assembly-local projection data. Engine consumers borrow it read-only. */
 export interface CompiledAnnotations<K extends string> {

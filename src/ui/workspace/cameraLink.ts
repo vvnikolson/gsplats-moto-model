@@ -1,4 +1,4 @@
-import type { CameraPose, CameraView } from '../../engine/contracts.ts';
+import type { CameraPose, CameraView } from '@/engine/contracts';
 
 /** The committed orbit and actual position shown in the HUD. */
 export type CameraCoordinates = Pick<CameraView, 'cameraPose' | 'cameraPosition'>;

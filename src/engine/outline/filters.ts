@@ -23,8 +23,8 @@ import {
   vec2,
   vec4,
 } from 'three/tsl';
-import { pyramidLevelSize } from '../../math/geometry.ts';
-import type { PyramidDoGParameters } from '../contracts.ts';
+import { pyramidLevelSize } from '@/math/geometry';
+import type { PyramidDoGParameters } from '@/engine/contracts';
 
 /** Borrowed MRT masks on the same physical pixel grid. RG is [hover, selection]. */
 export interface OutlineSource {

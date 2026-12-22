@@ -23,6 +23,17 @@ export default defineConfig(({ mode }) => ({
     ignorePatterns: ['dist/**'],
     rules: {
       curly: ['error', 'all'],
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: '^(?:\\.{1,2}(?:/|$)|/src(?:/|$))',
+              message: 'Import local modules through @/.',
+            },
+          ],
+        },
+      ],
       'no-unused-vars': [
         'error',
         {

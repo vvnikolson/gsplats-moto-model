@@ -9,15 +9,15 @@ import {
   useTemplateRef,
   watch,
 } from 'vue';
-import type { AnnotationSnapshot } from '@/engine/annotations/index.ts';
-import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/pin-solver.ts';
+import type { AnnotationSnapshot } from '@/engine/annotations/index';
+import { PIN_CORNER_RADIUS, type SpatialPinViewport } from '@/math/pin-solver';
 import {
   AnnotationPresentation,
   EMPTY_ANNOTATION_PRESENTATION,
   type AnnotationFrameInput,
   type AnnotationPresentationResult,
-} from './AnnotationPresentation.ts';
-import type { AnnotationSettings } from './AnnotationSettings.ts';
+} from '@/ui/annotations/AnnotationPresentation';
+import type { AnnotationSettings } from '@/ui/annotations/AnnotationSettings';
 
 const PIN_HEIGHT = 32;
 const PIN_MAX_WIDTH = 160;

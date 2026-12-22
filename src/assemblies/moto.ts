@@ -1,5 +1,5 @@
-import type { AssemblyManifest, CameraNavigationLimits } from '../engine/contracts.ts';
-import damage from './moto-damage.json' with { type: 'json' };
+import type { AssemblyManifest, CameraNavigationLimits } from '@/engine/contracts';
+import damage from '@/assemblies/moto-damage.json' with { type: 'json' };
 
 const modelBaseUrl = (
   import.meta.env.VITE_MODEL_BASE_URL?.trim() || `${import.meta.env.BASE_URL}models/moto`

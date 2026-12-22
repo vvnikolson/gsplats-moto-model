@@ -1,4 +1,4 @@
-import type { Ray3 } from './geometry.ts';
+import type { Ray3 } from '@/math/geometry';
 
 export const GAUSSIAN_KERNEL_RADIUS = 2;
 export const GAUSSIAN_COVARIANCE_FLOOR = 1e-4;

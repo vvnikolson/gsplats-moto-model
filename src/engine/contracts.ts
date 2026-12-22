@@ -1,5 +1,5 @@
-import type { PolarLimits } from '../math/camera-flight.ts';
-import type { AnnotationSnapshot } from './annotations/index.ts';
+import type { PolarLimits } from '@/math/camera-flight';
+import type { AnnotationSnapshot } from '@/engine/annotations/index';
 
 /** Logical canvas size and device scale, supplied by the host. Zero size suspends drawing. */
 export interface RenderViewport {

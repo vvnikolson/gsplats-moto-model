@@ -1,5 +1,5 @@
-import type { OutlineControls } from '@/engine/contracts.ts';
-import type { AnnotationSettings } from '../annotations/AnnotationSettings.ts';
+import type { OutlineControls } from '@/engine/contracts';
+import type { AnnotationSettings } from '@/ui/annotations/AnnotationSettings';
 
 /** The mounted panel belongs to one viewer, including while hidden. */
 export interface MountedSettingsInspector {
@@ -20,7 +20,7 @@ export function bindSettingsInspector(outlines: OutlineControls, annotations: An
     if (panel) {
       panel.setVisible(show);
     } else if (show && !pending) {
-      pending = import('./settingsInspector/index.ts')
+      pending = import('@/ui/workspace/settingsInspector/index')
         .then(({ mountSettingsInspector }) => {
           // Import cannot be cancelled. Use the latest request when it resolves.
           if (visible && !suppressed && !lifetime.signal.aborted) {

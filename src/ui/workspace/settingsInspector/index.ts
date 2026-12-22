@@ -1,12 +1,16 @@
 import { Pane, type FolderApi } from 'tweakpane';
-import type { OutlineControls, OutlineKind } from '@/engine/contracts.ts';
+import type { OutlineControls, OutlineKind } from '@/engine/contracts';
 import {
   ANNOTATION_PARAMETER_DESCRIPTORS,
   type AnnotationNumericParameter,
   type AnnotationSettings,
-} from '../../annotations/AnnotationSettings.ts';
-import type { MountedSettingsInspector } from '../settingsInspectorActivation.ts';
-import { bindNumbers, bindValue, type NumericSettings } from './bindings.ts';
+} from '@/ui/annotations/AnnotationSettings';
+import type { MountedSettingsInspector } from '@/ui/workspace/settingsInspectorActivation';
+import {
+  bindNumbers,
+  bindValue,
+  type NumericSettings,
+} from '@/ui/workspace/settingsInspector/bindings';
 
 const filters = {
   'DoG · contour + glow': 'pyramid-dog',

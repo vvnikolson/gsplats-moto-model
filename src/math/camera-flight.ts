@@ -1,4 +1,4 @@
-import type { Point3 } from './geometry.ts';
+import type { Point3 } from '@/math/geometry';
 
 /** Orbit height limits, in radians measured down from the up axis. */
 export interface PolarLimits {

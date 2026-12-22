@@ -4,8 +4,8 @@ import type {
   RenderViewport,
   UnsubscribeFn,
   ViewerPort,
-} from '@/engine/contracts.ts';
-import { SplatViewer } from '@/engine/core/SplatViewer.ts';
+} from '@/engine/contracts';
+import { SplatViewer } from '@/engine/core/SplatViewer';
 
 /** Hover reports a part or clears it. Click also distinguishes body from background. */
 type PartPointerEvent<K extends string> =

@@ -1,5 +1,5 @@
 import { onBeforeUnmount, onMounted, shallowRef } from 'vue';
-import type { SpatialPinViewport } from '@/math/index.ts';
+import type { SpatialPinViewport } from '@/math/pin-solver';
 
 /** Measures only elements owned by the workspace composition, relative to the canvas host. */
 export function useHudViewport(

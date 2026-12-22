@@ -9,26 +9,26 @@ import {
   useTemplateRef,
   watch,
 } from 'vue';
-import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from '@/engine/annotations/index.ts';
+import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from '@/engine/annotations/index';
 import type {
   AssemblyManifest,
   CameraNavigationLimits,
   CameraPose,
   HighlightState,
-} from '@/engine/contracts.ts';
-import { AnnotationSettings } from '../annotations/AnnotationSettings.ts';
-import AnnotationsOverlay from '../annotations/AnnotationsOverlay.vue';
+} from '@/engine/contracts';
+import { AnnotationSettings } from '@/ui/annotations/AnnotationSettings';
+import AnnotationsOverlay from '@/ui/annotations/AnnotationsOverlay.vue';
 import {
   cameraText,
   formatCameraPose,
   parseCameraPose,
   sameCameraPose,
   type CameraCoordinates,
-} from './cameraLink.ts';
-import { CanvasViewer } from './CanvasViewer.ts';
-import DamageZoneList, { type DamageZone } from './DamageZoneList.vue';
-import { bindSettingsInspector } from './settingsInspectorActivation.ts';
-import { useHudViewport } from './useHudViewport.ts';
+} from '@/ui/workspace/cameraLink';
+import { CanvasViewer } from '@/ui/workspace/CanvasViewer';
+import DamageZoneList, { type DamageZone } from '@/ui/workspace/DamageZoneList.vue';
+import { bindSettingsInspector } from '@/ui/workspace/settingsInspectorActivation';
+import { useHudViewport } from '@/ui/workspace/useHudViewport';
 
 const props = defineProps<{
   manifest: AssemblyManifest<K>;

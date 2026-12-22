@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { SPZLoader } from 'three/addons/loaders/SPZLoader.js';
 import { PerspectiveCamera, Sphere, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
-import { AnnotationSystem } from '../src/engine/annotations/AnnotationSystem.ts';
-import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { AnnotationPresentation } from '../src/ui/annotations/AnnotationPresentation.ts';
-import { DEFAULT_ANNOTATION_PARAMETERS } from '../src/ui/annotations/AnnotationSettings.ts';
+import { AnnotationSystem } from '@/engine/annotations/AnnotationSystem';
+import { AssemblyLoader } from '@/engine/splats/AssemblyLoader';
+import { SplatAssembly } from '@/engine/splats/SplatAssembly';
+import { AnnotationPresentation } from '@/ui/annotations/AnnotationPresentation';
+import { DEFAULT_ANNOTATION_PARAMETERS } from '@/ui/annotations/AnnotationSettings';
 
 // Optional local-model check: the SPZ files are deliberately not part of the unit suite.
 const manifest = {

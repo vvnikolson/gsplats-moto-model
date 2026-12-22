@@ -5,7 +5,7 @@ import {
   type PerspectiveCamera,
   type Vector2,
 } from 'three/webgpu';
-import type { Ray3 } from '../../math/geometry.ts';
+import type { Ray3 } from '@/math/geometry';
 
 /** GaussianSplat rejects centers at or behind this camera-space depth. */
 export const MIN_SPLAT_CENTER_DEPTH = 0.01;

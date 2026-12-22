@@ -1,10 +1,10 @@
 import { Sphere, Vector3, type Node, type PerspectiveCamera, type Vector2 } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { HighlightState } from '../contracts';
-import type { PartFocusTarget } from '../core/CameraRig';
-import { CameraSplatPickQuery } from './CameraSplatPickQuery';
-import type { CompiledSplatAssembly } from './CompiledSplatAssembly';
+import type { HighlightState } from '@/engine/contracts';
+import type { PartFocusTarget } from '@/engine/core/CameraRig';
+import { CameraSplatPickQuery } from '@/engine/splats/CameraSplatPickQuery';
+import type { CompiledSplatAssembly } from '@/engine/splats/CompiledSplatAssembly';
 
 /** One scene object and the resources belonging to its assembly. */
 export class SplatAssembly<K extends string> {

@@ -4,8 +4,8 @@ import {
   createFlightSample,
   type FlightPose,
   type FlightSample,
-} from '../../math/index.ts';
-import type { CameraNavigationLimits, CameraPose, NavigationCommand } from '../contracts.ts';
+} from '@/math/camera-flight';
+import type { CameraNavigationLimits, CameraPose, NavigationCommand } from '@/engine/contracts';
 
 /** A resolved view in world coordinates. The camera copies it when accepting a command. */
 export interface PartFocusTarget {

@@ -20,7 +20,7 @@ import {
   type WebGPURenderer,
 } from 'three/webgpu';
 import { mrt, output, pass, uv, vec4 } from 'three/tsl';
-import type { OutlineBuilder, OutlineGraph, OutlineSource } from '../outline/filters.ts';
+import type { OutlineBuilder, OutlineGraph, OutlineSource } from '@/engine/outline/filters';
 
 /** Fixed dependencies for the scene pass and highlight composite. */
 export interface SplatFramePipelineOptions {

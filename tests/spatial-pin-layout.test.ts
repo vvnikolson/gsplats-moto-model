@@ -5,8 +5,8 @@ import {
   SpatialPinLayout,
   type PinSolverParameters,
   type SpatialPinViewport,
-} from '../src/math/pin-solver.ts';
-import type { Point2 } from '../src/math/polygon.ts';
+} from '@/math/pin-solver';
+import type { Point2 } from '@/math/polygon';
 
 function setup() {
   const parameters: PinSolverParameters = Object.freeze({

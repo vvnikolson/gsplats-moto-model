@@ -1,4 +1,4 @@
-import type { PartDescriptor, PartViewPreset } from '../contracts.ts';
+import type { PartDescriptor, PartViewPreset } from '@/engine/contracts';
 
 /** Identity and optional view data share the lifetime of the loaded assembly. */
 interface PartEntry {

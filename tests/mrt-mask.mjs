@@ -10,10 +10,10 @@ import {
   RenderTarget,
   Scene,
 } from 'three/webgpu';
-import { OutlineSystem } from '../src/engine/outline/OutlineSystem.ts';
-import { SplatFramePipeline } from '../src/engine/pipeline/SplatFramePipeline.ts';
-import { AssemblyLoader } from '../src/engine/splats/AssemblyLoader.ts';
-import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
+import { OutlineSystem } from '@/engine/outline/OutlineSystem';
+import { SplatFramePipeline } from '@/engine/pipeline/SplatFramePipeline';
+import { AssemblyLoader } from '@/engine/splats/AssemblyLoader';
+import { SplatAssembly } from '@/engine/splats/SplatAssembly';
 
 const size = 64;
 

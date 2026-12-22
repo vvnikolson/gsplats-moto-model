@@ -1,12 +1,12 @@
 import * as THREE from 'three/webgpu';
-import { AssemblyLoader, SPZGeometrySource } from '../splats/AssemblyLoader.ts';
-import { CameraRig } from './CameraRig.ts';
-import { createStudioFloor } from './studioFloor.ts';
-import { SplatAssembly } from '../splats/SplatAssembly.ts';
-import { SplatFramePipeline } from '../pipeline/SplatFramePipeline.ts';
-import { OutlineSystem } from '../outline/OutlineSystem.ts';
-import { AnnotationSystem } from '../annotations/AnnotationSystem.ts';
-import type { AnnotationSnapshot } from '../annotations/index.ts';
+import { AssemblyLoader, SPZGeometrySource } from '@/engine/splats/AssemblyLoader';
+import { CameraRig } from '@/engine/core/CameraRig';
+import { createStudioFloor } from '@/engine/core/studioFloor';
+import { SplatAssembly } from '@/engine/splats/SplatAssembly';
+import { SplatFramePipeline } from '@/engine/pipeline/SplatFramePipeline';
+import { OutlineSystem } from '@/engine/outline/OutlineSystem';
+import { AnnotationSystem } from '@/engine/annotations/AnnotationSystem';
+import type { AnnotationSnapshot } from '@/engine/annotations/index';
 import type {
   AssemblyManifest,
   AssemblyLoadResult,
@@ -20,7 +20,7 @@ import type {
   NavigationCommand,
   ViewChange,
   UnsubscribeFn,
-} from '../contracts.ts';
+} from '@/engine/contracts';
 
 /** Graphics setup and initial camera policy for one viewer. */
 export interface SplatViewerOptions {

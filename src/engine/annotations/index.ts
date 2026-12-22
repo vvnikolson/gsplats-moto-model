@@ -1,5 +1,5 @@
 // UI imports the empty snapshot at runtime; keep projection and GPU implementations out of this entry.
-import type { Point2 } from '../../math/polygon.ts';
+import type { Point2 } from '@/math/polygon';
 
 /** One fixed regional anchor projected in the current camera, with its last measured score. */
 export interface RegionAnnotation {

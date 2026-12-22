@@ -11,18 +11,15 @@ import {
   WebGPUCoordinateSystem,
   WebGLCoordinateSystem,
 } from 'three/webgpu';
-import { AnnotationSystem } from '../src/engine/annotations/AnnotationSystem.ts';
-import {
-  EMPTY_ANNOTATION_SNAPSHOT,
-  type AnnotationSnapshot,
-} from '../src/engine/annotations/index.ts';
+import { AnnotationSystem } from '@/engine/annotations/AnnotationSystem';
+import { EMPTY_ANNOTATION_SNAPSHOT, type AnnotationSnapshot } from '@/engine/annotations/index';
 import {
   compileSplatAssembly,
   type CompiledSplatAssembly,
-} from '../src/engine/splats/CompiledSplatAssembly.ts';
-import { PartRegistry } from '../src/engine/splats/PartRegistry.ts';
-import { SplatAssembly } from '../src/engine/splats/SplatAssembly.ts';
-import { sampleSpatialRegions } from '../src/math/spatial-sampling.ts';
+} from '@/engine/splats/CompiledSplatAssembly';
+import { PartRegistry } from '@/engine/splats/PartRegistry';
+import { SplatAssembly } from '@/engine/splats/SplatAssembly';
+import { sampleSpatialRegions } from '@/math/spatial-sampling';
 
 void test('compiled annotations own coordinates and retain normalized attribute precision', (t) => {
   const input = geometry([0, 0, 0, 0, 0, 0]);

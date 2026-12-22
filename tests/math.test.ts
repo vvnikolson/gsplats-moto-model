@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BoxCoverageProjector } from '../src/math/box-projection.ts';
+import { BoxCoverageProjector } from '@/math/box-projection';
 
-import { clipPolygon, convexHull } from '../src/math/polygon.ts';
-import { pyramidLevelSize, type Bounds3, type Ray3 } from '../src/math/geometry.ts';
-import { rayBoxEntry, raySplatDistance } from '../src/math/ray.ts';
-import { partitionSplatIndices } from '../src/math/spatial-partition.ts';
-import { sampleSpatialRegions } from '../src/math/spatial-sampling.ts';
-import { includeSplatBounds } from '../src/math/splat-bounds.ts';
-import { SplatBVH } from '../src/math/splat-bvh.ts';
+import { clipPolygon, convexHull } from '@/math/polygon';
+import { pyramidLevelSize, type Bounds3, type Ray3 } from '@/math/geometry';
+import { rayBoxEntry, raySplatDistance } from '@/math/ray';
+import { partitionSplatIndices } from '@/math/spatial-partition';
+import { sampleSpatialRegions } from '@/math/spatial-sampling';
+import { includeSplatBounds } from '@/math/splat-bounds';
+import { SplatBVH } from '@/math/splat-bvh';
 
 void test('convex hull removes duplicates, interior points and collinear vertices without mutating input', () => {
   const points = [

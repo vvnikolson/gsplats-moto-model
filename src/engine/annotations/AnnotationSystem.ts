@@ -7,20 +7,20 @@ import {
   type Object3D,
   type PerspectiveCamera,
 } from 'three/webgpu';
-import { BoxCoverageProjector } from '../../math/box-projection.ts';
-import type { Point2 } from '../../math/polygon.ts';
-import type { UnsubscribeFn } from '../contracts.ts';
+import { BoxCoverageProjector } from '@/math/box-projection';
+import type { Point2 } from '@/math/polygon';
+import type { UnsubscribeFn } from '@/engine/contracts';
 import {
   MIN_SPLAT_CENTER_DEPTH,
   isSplatCenterDepthVisible,
-} from '../splats/CameraSplatPickQuery.ts';
-import type { CompiledAnnotations } from '../splats/CompiledSplatAssembly.ts';
+} from '@/engine/splats/CameraSplatPickQuery';
+import type { CompiledAnnotations } from '@/engine/splats/CompiledSplatAssembly';
 import {
   EMPTY_ANNOTATION_SNAPSHOT,
   type AnnotationPart,
   type AnnotationSnapshot,
   type RegionAnnotation,
-} from './index.ts';
+} from '@/engine/annotations/index';
 
 const SAMPLE_INTERVAL_MS = 50;
 const SAMPLE_BUDGET_MS = 1;
