@@ -8,6 +8,7 @@ import {
   NoColorSpace,
   OneFactor,
   OneMinusSrcColorFactor,
+  RGBAFormat,
   RGFormat,
   RenderPipeline,
   Vector2,
@@ -18,8 +19,7 @@ import {
   type Scene,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { output, pass, uv, vec4 } from 'three/tsl';
-import { SplatMRT } from './SplatMRT.ts';
+import { mrt, output, pass, uv, vec4 } from 'three/tsl';
 import type { OutlineBuilder, OutlineGraph, OutlineSource } from '../outline/filters.ts';
 
 /** Fixed dependencies for the scene pass and highlight composite. */
@@ -56,9 +56,10 @@ export class SplatFramePipeline {
     this.#scenePass.name = 'Splats MRT';
     const visibleMask = this.#scenePass.getTextureNode('visibleMask');
     const fullMask = this.#scenePass.getTextureNode('fullMask');
-    // PassNode clones the color attachment, so override RG explicitly before GPU allocation.
+    // MRTNode derives the shader output width from the texture. SrcAlpha requires vec4.
+    visibleMask.value.format = RGBAFormat;
+    fullMask.value.format = RGFormat;
     for (const { value } of [fullMask, visibleMask]) {
-      value.format = RGFormat;
       value.type = HalfFloatType;
       value.colorSpace = NoColorSpace;
       value.generateMipmaps = false;
@@ -74,7 +75,7 @@ export class SplatFramePipeline {
     fullBlending.blendSrcAlpha = OneFactor;
     fullBlending.blendDstAlpha = ZeroFactor;
     this.#scenePass.setMRT(
-      new SplatMRT({ output, visibleMask: vec4(0), fullMask: vec4(0) })
+      mrt({ output, visibleMask: vec4(0), fullMask: vec4(0) })
         // Extra MRT outputs default to NoBlending in Three.js.
         .setBlendMode('visibleMask', new BlendMode(MaterialBlending))
         .setBlendMode('fullMask', fullBlending)

@@ -1,10 +1,10 @@
 import { Sphere, Vector3, type Node, type PerspectiveCamera, type Vector2 } from 'three/webgpu';
 import { ivec2, mrt, output, textureLoad, uint, uniform, vec2, vec4 } from 'three/tsl';
 import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
-import type { HighlightState } from '../contracts.ts';
-import type { PartFocusTarget } from '../core/CameraRig.ts';
-import { CameraSplatPickQuery } from './CameraSplatPickQuery.ts';
-import type { CompiledSplatAssembly } from './CompiledSplatAssembly.ts';
+import type { HighlightState } from '../contracts';
+import type { PartFocusTarget } from '../core/CameraRig';
+import { CameraSplatPickQuery } from './CameraSplatPickQuery';
+import type { CompiledSplatAssembly } from './CompiledSplatAssembly';
 
 /** One scene object and the resources belonging to its assembly. */
 export class SplatAssembly<K extends string> {
@@ -18,10 +18,12 @@ export class SplatAssembly<K extends string> {
   #disposed = false;
   readonly #pickQuery: CameraSplatPickQuery;
 
-  /** Takes ownership of compiled data only if construction succeeds. */
   constructor(compiled: CompiledSplatAssembly<K>, camera: PerspectiveCamera) {
     this.#compiled = compiled;
-    this.object = new GaussianSplat(compiled.mergedGeometry);
+    this.object = new GaussianSplat(compiled.mergedGeometry, {
+      antialiased: true,
+      filterSize: 0.3,
+    });
     const partId = this.partIdNode(this.object.sourceIndexNode);
     const interactive = partId.notEqual(0);
     // Classify in the vertex stage. Every pixel of a splat keeps the same flags.
@@ -138,15 +140,13 @@ export class SplatAssembly<K extends string> {
     };
   }
 
-  /** Releases all publicly owned scene, geometry, material, and lookup resources. */
   dispose(): void {
     if (this.#disposed) {
       return;
     }
     this.#disposed = true;
     this.object.removeFromParent();
-    this.object.geometry.dispose();
-    this.object.material.dispose();
+    this.object.dispose();
     this.#compiled.dispose();
   }
 }

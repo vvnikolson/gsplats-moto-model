@@ -83,6 +83,9 @@ export async function runMrtMaskChecks(renderer) {
     },
     onError,
   });
+  // The pixel checks below look for cyan regardless of the viewer's default color.
+  outline.configure({ color: '#00ffff' });
+  drawRequests = 0;
   const subscriberError = new Error('Outline subscriber failed.');
   const cleanupError = new Error('Previous graph cleanup failed.');
   const stopThrowing = outline.onChange(() => {
@@ -114,10 +117,15 @@ export async function runMrtMaskChecks(renderer) {
       await renderer.readRenderTargetPixelsAsync(target, 0, 0, size, size, attachment),
       (value) => DataUtils.fromHalfFloat(value),
     );
+  // Only RG encode highlights. The visible attachment also stores the splat alpha.
+  const readMask = async (attachment) => {
+    const data = await read(mrt, attachment);
+    return attachment === 1 ? data.filter((_, i) => i % 4 < 2) : data;
+  };
   const checkEmptyMasks = async (message) => {
     for (const attachment of [1, 2]) {
       check(
-        (await read(mrt, attachment)).every((value) => value === 0),
+        (await readMask(attachment)).every((value) => value === 0),
         message,
       );
     }
@@ -180,8 +188,8 @@ export async function runMrtMaskChecks(renderer) {
 
     await draw('near', 'far', 7);
     const center = (size / 2) * (size + 1) * 2;
-    const visible = await read(mrt, 1);
-    const full = await read(mrt, 2);
+    const visible = await readMask(1);
+    const full = await readMask(2);
     check(visible[center] > 0.5, 'The hovered near splat must contribute to the visible mask.');
     check(
       visible[center + 1] < 0.05 && full[center + 1] > 0.5,

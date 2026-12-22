@@ -1,6 +1,10 @@
+minimumReleaseAgeExclude:
+  - '@types/three@0.188.0'
+  - three@0.188.0
+
 overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@1.6.0
   vitest@*: 5.1.0
 
 patchedDependencies:
-  three@0.187.0: patches/three@0.187.0.patch
+  three@0.188.0: patches/three@0.188.0.patch
